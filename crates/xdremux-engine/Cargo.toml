@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 half = "2.7"
-sha2 = "=0.11.1"
+sha2 = "=0.11.2"
 serde = { version = "1", features = ["derive"] }
 xdremux-format = { path = "../xdremux-format" }
 xdremux-metadata = { path = "../xdremux-metadata" }
