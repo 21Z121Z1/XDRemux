@@ -1,1 +1,0 @@
-"""Apple-platform validation helpers."""

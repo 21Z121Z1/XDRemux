@@ -3,31 +3,19 @@ use std::collections::BTreeSet;
 use xdremux_format::isobmff::{
     make_box, make_full_box, make_iinf_box, make_iloc_box, make_infe_box, make_ipma_box,
     make_iref_box, make_ispe_box, parse_boxes, parse_meta_box, scan_top_level_boxes, BoxHeader,
-    IlocEntry, IlocExtent, IpmaAssociation, IpmaEntry, IrefEntry, ParsedMeta, PropertyInfo, FTYP,
-    IDAT, IINF, ILOC, IPCO, IPMA, IPRP, IREF, MDAT, META,
+    IlocEntry, IlocExtent, IpmaAssociation, IpmaEntry, IrefEntry, ParsedMeta, FTYP, IDAT, IINF,
+    ILOC, IPCO, IPMA, IPRP, IREF, MDAT, META,
 };
 use xdremux_format::FourCC;
 
-use crate::error::{HeifError, Result};
-
-const GRID: FourCC = FourCC::new(*b"grid");
-const HVC1: FourCC = FourCC::new(*b"hvc1");
-const HVCC: FourCC = FourCC::new(*b"hvcC");
+use crate::error::Result;
 #[cfg(test)]
-const TMAP: FourCC = FourCC::new(*b"tmap");
-const URI: FourCC = FourCC::new(*b"uri ");
-const IROT: FourCC = FourCC::new(*b"irot");
-const IMIR: FourCC = FourCC::new(*b"imir");
-const COLR: FourCC = FourCC::new(*b"colr");
-const PIXI: FourCC = FourCC::new(*b"pixi");
-const AUXC: FourCC = FourCC::new(*b"auxC");
-const DIMG: FourCC = FourCC::new(*b"dimg");
-const AUXL: FourCC = FourCC::new(*b"auxl");
-const CDSC: FourCC = FourCC::new(*b"cdsc");
-const HDLR: FourCC = FourCC::new(*b"hdlr");
-const DINF: FourCC = FourCC::new(*b"dinf");
-const PITM: FourCC = FourCC::new(*b"pitm");
-const GRPL: FourCC = FourCC::new(*b"grpl");
+use crate::graph::TMAP;
+use crate::graph::{
+    child, invalid, one_top_level, property_index_of_kind as associated_property_index, raw_box,
+    raw_property, AUXC, AUXL, CDSC, COLR, DIMG, DINF, GRID, GRPL, HDLR, HVC1, HVCC, IMIR, IROT,
+    PITM, PIXI, URI,
+};
 
 const STYLE_METADATA_URI: &[u8] = b"tag:apple.com,2023:photo:metadata:styles";
 const STYLE_DELTA_AUX_TYPE: &[u8] = b"tag:apple.com,2023:photo:aux:styledeltamap";
@@ -35,12 +23,6 @@ const LINEAR_THUMBNAIL_AUX_TYPE: &[u8] = b"tag:apple.com,2023:photo:aux:linearth
 const STYLE_DELTA_TILE_COUNT: u32 = 30;
 
 /// Rust-owned inputs for the incremental Photographic Styles HEIF graph.
-///
-/// The style solver, metadata policy, and codec producers live above this
-/// type. This layer only assembles their already-produced resources into the
-/// ISO-BMFF item graph. The source base/Gain Map mdat prefix is preserved
-/// byte-for-byte and all existing file-backed iloc extents are relocated in a
-/// checked two-pass rewrite.
 #[derive(Debug, Clone, Copy)]
 pub struct PhotographicStylesAssembly<'a> {
     pub style_property_list: &'a [u8],
@@ -56,40 +38,6 @@ pub struct PhotographicStylesAssembly<'a> {
     pub linear_thumbnail_payload: &'a [u8],
     pub linear_thumbnail_width: u32,
     pub linear_thumbnail_height: u32,
-}
-
-fn invalid(message: impl Into<String>) -> HeifError {
-    HeifError::invalid(message)
-}
-
-fn raw_box<'a>(source: &'a [u8], header: &BoxHeader, context: &str) -> Result<&'a [u8]> {
-    source
-        .get(header.box_range())
-        .ok_or_else(|| invalid(format!("{context} box is outside source")))
-}
-
-fn raw_property<'a>(source: &'a [u8], property: &PropertyInfo) -> Result<&'a [u8]> {
-    source
-        .get(property.box_range.clone())
-        .ok_or_else(|| invalid(format!("property {} is outside source", property.index)))
-}
-
-fn one_top_level<'a>(boxes: &'a [BoxHeader], kind: FourCC, context: &str) -> Result<&'a BoxHeader> {
-    let mut matches = boxes.iter().filter(|header| header.kind == kind);
-    let Some(first) = matches.next() else {
-        return Err(invalid(format!("{context} is missing")));
-    };
-    if matches.next().is_some() {
-        return Err(invalid(format!("{context} appears more than once")));
-    }
-    Ok(first)
-}
-
-fn child<'a>(children: &'a [BoxHeader], kind: FourCC, context: &str) -> Result<&'a BoxHeader> {
-    children
-        .iter()
-        .find(|header| header.kind == kind)
-        .ok_or_else(|| invalid(format!("{context}/{} is missing", kind)))
 }
 
 fn validate_assembly(assembly: &PhotographicStylesAssembly<'_>) -> Result<()> {
@@ -160,21 +108,6 @@ fn find_style_metadata_item(source: &[u8], meta: &ParsedMeta) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn associated_property_index(meta: &ParsedMeta, item_id: u32, kind: FourCC) -> Option<u16> {
-    let entry = meta
-        .ipma
-        .entries
-        .iter()
-        .find(|entry| entry.item_id == item_id)?;
-    entry.associations.iter().find_map(|association| {
-        meta.properties
-            .iter()
-            .find(|property| property.index == u32::from(association.property_index))
-            .filter(|property| property.kind == kind)
-            .map(|_| association.property_index)
-    })
 }
 
 fn style_delta_color_property_index(meta: &ParsedMeta) -> Result<u16> {

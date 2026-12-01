@@ -14,7 +14,9 @@ use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
 use rustix::process::{kill_process_group, Pid, Signal};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use xdremux_engine::{
     apple_style_scene_scores_from_vision_observations, AppleAuxiliaryKind, AppleAuxiliaryPayload,
     AppleGainMapFacts, AppleImageAuxiliaryFacts, AppleL8Mask, AppleMetadataValue,
@@ -37,7 +39,7 @@ const MAX_APPLE_ADAPTER_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_APPLE_ADAPTER_DIAGNOSTIC_BYTES: usize = 64 * 1024;
 const MAX_APPLE_L8_MASK_BYTES: usize = 128 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub(super) struct AppleImageProperties {
     pub width: u32,
     pub height: u32,
@@ -47,10 +49,11 @@ pub(super) struct AppleImageProperties {
     pub digital_zoom_ratio: Option<f64>,
     pub lens_model: Option<String>,
     pub f_number: Option<f64>,
+    #[serde(default)]
     pub maker_apple_integer_dictionaries: BTreeMap<String, BTreeMap<String, i64>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct AppleStylePropertiesFacts {
     pub framework_loaded: bool,
     pub class_available: bool,
@@ -93,7 +96,7 @@ pub(super) struct AppleVideoToolboxMain10Facts {
     pub frame_lengths: Option<Vec<usize>>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub(super) struct AppleCinematicEnvelopeFacts {
     pub processed_frames: u64,
     pub focal_length_35mm: f32,
@@ -112,6 +115,40 @@ pub(super) struct AppleVideoToolboxMain10Encode<'a> {
     pub component_bits: u32,
     pub quality: f64,
     pub frame_count: Option<usize>,
+}
+
+#[derive(Debug)]
+pub(super) struct SystemHeifHdrWrite<'a> {
+    pub output: &'a Path,
+    pub sdr_rgba8: &'a Path,
+    pub hdr_rgba_f16: &'a Path,
+    pub readback: &'a Path,
+    pub width: u32,
+    pub height: u32,
+    pub content_headroom: f32,
+    pub gain_map_as_rgb: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(super) struct SystemHeifHdrFacts {
+    pub width: u32,
+    pub height: u32,
+    pub content_headroom_sent: Option<f32>,
+    pub decoded_content_headroom: f32,
+    pub decoded_width: u32,
+    pub decoded_height: u32,
+    pub readback_byte_count: usize,
+    pub gain_map_as_rgb: Option<bool>,
+    pub apple_hdr_gain_map: SystemHeifAuxiliaryPlane,
+    pub iso_gain_map: SystemHeifAuxiliaryPlane,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(super) struct SystemHeifAuxiliaryPlane {
+    pub present: bool,
+    pub pixel_format: Option<u32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,7 +217,6 @@ impl<R: Read + AsFd> Read for AdapterPipe<R> {
         loop {
             let stopping = self.stop.load(Ordering::Acquire);
             if stopping {
-                // Retain small diagnostics already buffered before the child exited.
                 if self.final_reads == 0 {
                     return Ok(0);
                 }
@@ -236,7 +272,6 @@ fn stop_adapter_child(mut child: Child) -> Option<ExitStatus> {
             Err(_) => break,
         }
     }
-    // Reaping is still owned even if the kernel cannot stop the child promptly.
     thread::spawn(move || {
         let _ = child.wait();
     });
@@ -254,17 +289,17 @@ impl AppleAdapterSession {
             .spawn()
             .map_err(|error| RuntimeError::external("Apple adapter launch", error))?;
 
-        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-        let (stdin, stdout, stderr) = match pipes {
-            (Some(stdin), Some(stdout), Some(stderr)) => (stdin, stdout, stderr),
-            _ => {
-                stop_adapter_child(child);
-                return Err(RuntimeError::new(
-                    "Apple adapter launch",
-                    "persistent helper pipes are unavailable",
-                ));
-            }
-        };
+        let (stdin, stdout, stderr) =
+            match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
+                (Some(stdin), Some(stdout), Some(stderr)) => (stdin, stdout, stderr),
+                _ => {
+                    stop_adapter_child(child);
+                    return Err(RuntimeError::new(
+                        "Apple adapter launch",
+                        "persistent helper pipes are unavailable",
+                    ));
+                }
+            };
 
         if let Err(error) = nonblocking(&stdin)
             .and_then(|()| nonblocking(&stdout))
@@ -288,20 +323,14 @@ impl AppleAdapterSession {
         let stdout_reader = thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             loop {
-                match read_bounded_adapter_frame(&mut reader) {
-                    Ok(Some(frame)) => {
-                        if sender.try_send(AdapterStreamEvent::Frame(frame)).is_err() {
-                            break;
-                        }
-                    }
-                    Ok(None) => {
-                        let _ = sender.try_send(AdapterStreamEvent::Eof);
-                        break;
-                    }
-                    Err(error) => {
-                        let _ = sender.try_send(AdapterStreamEvent::Error(error));
-                        break;
-                    }
+                let event = match read_bounded_adapter_frame(&mut reader) {
+                    Ok(Some(frame)) => AdapterStreamEvent::Frame(frame),
+                    Ok(None) => AdapterStreamEvent::Eof,
+                    Err(error) => AdapterStreamEvent::Error(error),
+                };
+                let done = !matches!(event, AdapterStreamEvent::Frame(_));
+                if sender.try_send(event).is_err() || done {
+                    break;
                 }
             }
         });
@@ -328,7 +357,6 @@ impl AppleAdapterSession {
         {
             return Ok(true);
         }
-        // Once reaped, this numeric PID no longer proves process-group ownership.
         self.child.take();
         Ok(false)
     }
@@ -416,15 +444,16 @@ impl Drop for AppleAdapterSession {
 }
 
 impl AppleAdapterClient {
-    pub(super) fn styles_primitive(
-        &self,
-        request: &serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        let bytes = serde_json::to_vec(request)
-            .map_err(|e| RuntimeError::external("Styles adapter request", e))?;
-        let response = self.invoke(&bytes, APPLE_COMPUTE_TIMEOUT)?;
-        let value: serde_json::Value = serde_json::from_slice(&response)
-            .map_err(|e| RuntimeError::external("Styles adapter response", e))?;
+    pub(super) fn new(executable: impl Into<PathBuf>) -> Self {
+        Self {
+            executable: executable.into(),
+            timeout: DEFAULT_TIMEOUT,
+            session: Mutex::new(None),
+        }
+    }
+
+    pub(super) fn styles_primitive(&self, request: &Value) -> Result<Value> {
+        let value: Value = self.invoke_value(request, APPLE_COMPUTE_TIMEOUT)?;
         if value["schema_version"] != APPLE_ADAPTER_SCHEMA_VERSION {
             return Err(RuntimeError::new(
                 "Styles adapter",
@@ -434,31 +463,14 @@ impl AppleAdapterClient {
         Ok(value)
     }
 
-    pub(super) fn new(executable: impl Into<PathBuf>) -> Self {
-        Self {
-            executable: executable.into(),
-            timeout: DEFAULT_TIMEOUT,
-            session: Mutex::new(None),
-        }
-    }
     pub(super) fn capabilities(&self) -> Result<AppleAdapterCapabilities> {
-        let output = self.invoke_request(AdapterRequest {
-            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-            operation: "capabilities".to_owned(),
-            input_path: None,
-            output_path: None,
-            roles: None,
-            orientation: None,
-            metadata_source_path: None,
-            lossy_quality: None,
-        })?;
-        let response: CapabilitiesResponse = serde_json::from_slice(&output)
-            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))?;
-        validate_schema(response.schema_version)?;
-
-        let mut photographic_styles = false;
-        let mut portrait = false;
-        for capability in response.capabilities {
+        let capabilities: Vec<String> = self.invoke_field(
+            &json!({ "schema_version": APPLE_ADAPTER_SCHEMA_VERSION, "operation": "capabilities" }),
+            "capabilities",
+            self.timeout,
+        )?;
+        let (mut photographic_styles, mut portrait) = (false, false);
+        for capability in capabilities {
             match capability.as_str() {
                 "photographic-styles" => photographic_styles = true,
                 "portrait" => portrait = true,
@@ -487,108 +499,110 @@ impl AppleAdapterClient {
         focal_length_35mm: f32,
         aperture: f32,
     ) -> Result<AppleCinematicEnvelopeFacts> {
-        let request = CinematicEnvelopeAdapterRequest {
-            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-            operation: "cinematic-envelope",
-            input_path: input_path(input)?,
-            output_path: input_path(output)?,
-            cinematic_envelope: CinematicEnvelopeWire {
-                focal_length_35mm,
-                aperture,
-            },
-        };
-        let bytes = serde_json::to_vec(&request)
-            .map_err(|error| RuntimeError::external("Cinematic adapter request encoding", error))?;
-        let output_bytes = self.invoke(&bytes, Duration::from_secs(3600))?;
-        let response: CinematicEnvelopeAdapterResponse = serde_json::from_slice(&output_bytes)
-            .map_err(|error| {
-                RuntimeError::external("Cinematic adapter response decoding", error)
-            })?;
-        validate_schema(response.schema_version)?;
-        if response.cinematic_envelope.processed_frames == 0 {
+        let facts: AppleCinematicEnvelopeFacts = self.invoke_field(
+            &json!({
+                "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+                "operation": "cinematic-envelope",
+                "input_path": input_path(input)?,
+                "output_path": input_path(output)?,
+                "cinematic_envelope": {
+                    "focal_length_35mm": focal_length_35mm,
+                    "aperture": aperture,
+                },
+            }),
+            "cinematic_envelope",
+            Duration::from_secs(3600),
+        )?;
+        if facts.processed_frames == 0 {
             return Err(RuntimeError::new(
                 "Cinematic adapter protocol",
                 "adapter completed without processing a video frame",
             ));
         }
-        if response.cinematic_envelope.disparity_track_written {
+        if facts.disparity_track_written {
             return Err(RuntimeError::new(
                 "Cinematic adapter protocol",
                 "pending Cinematic envelope unexpectedly materialized a disparity track",
             ));
         }
-        Ok(AppleCinematicEnvelopeFacts {
-            processed_frames: response.cinematic_envelope.processed_frames,
-            focal_length_35mm: response.cinematic_envelope.focal_length_35mm,
-            aperture: response.cinematic_envelope.aperture,
-            disparity_track_written: response.cinematic_envelope.disparity_track_written,
-        })
+        Ok(facts)
     }
 
     pub(super) fn imageio_auxiliary_facts(&self, input: &Path) -> Result<AppleImageAuxiliaryFacts> {
-        let output = self.invoke_request(AdapterRequest {
-            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-            operation: "imageio-auxiliary-facts".to_owned(),
-            input_path: Some(input_path(input)?),
-            output_path: None,
-            roles: None,
-            orientation: None,
-            metadata_source_path: None,
-            lossy_quality: None,
-        })?;
-        let response: AuxiliaryResponse = serde_json::from_slice(&output)
-            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))?;
-        validate_schema(response.schema_version)?;
-        Ok(response.auxiliary.into())
+        #[derive(Deserialize)]
+        struct AuxiliaryWire {
+            iso_gain_map: bool,
+            disparity: bool,
+            portrait_effects_matte: bool,
+            skin_matte: bool,
+            hair_matte: bool,
+            teeth_matte: bool,
+            glasses_matte: bool,
+            focus_metadata: bool,
+        }
+        let wire: AuxiliaryWire = self.invoke_field(
+            &json!({
+                "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+                "operation": "imageio-auxiliary-facts",
+                "input_path": input_path(input)?,
+            }),
+            "auxiliary",
+            self.timeout,
+        )?;
+        Ok(AppleImageAuxiliaryFacts {
+            iso_gain_map: wire.iso_gain_map,
+            disparity: wire.disparity,
+            portrait_effects_matte: wire.portrait_effects_matte,
+            skin_matte: wire.skin_matte,
+            hair_matte: wire.hair_matte,
+            teeth_matte: wire.teeth_matte,
+            glasses_matte: wire.glasses_matte,
+            focus_metadata: wire.focus_metadata,
+        })
     }
 
     pub(super) fn imageio_gain_map_facts(&self, input: &Path) -> Result<AppleGainMapFacts> {
-        let output = self.invoke_request(AdapterRequest {
-            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-            operation: "imageio-gain-map-facts".to_owned(),
-            input_path: Some(input_path(input)?),
-            output_path: None,
-            roles: None,
-            orientation: None,
-            metadata_source_path: None,
-            lossy_quality: None,
-        })?;
-        let response: GainMapResponse = serde_json::from_slice(&output)
-            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))?;
-        validate_schema(response.schema_version)?;
+        #[derive(Deserialize)]
+        struct GainMapWire {
+            pixel_format: u32,
+            width: u32,
+            height: u32,
+        }
+        let wire: GainMapWire = self.invoke_field(
+            &json!({
+                "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+                "operation": "imageio-gain-map-facts",
+                "input_path": input_path(input)?,
+            }),
+            "gain_map",
+            self.timeout,
+        )?;
         Ok(AppleGainMapFacts {
-            pixel_format: FourCC::new(response.gain_map.pixel_format.to_be_bytes()),
-            width: response.gain_map.width,
-            height: response.gain_map.height,
+            pixel_format: FourCC::new(wire.pixel_format.to_be_bytes()),
+            width: wire.width,
+            height: wire.height,
         })
     }
 
     pub(super) fn imageio_image_properties(&self, input: &Path) -> Result<AppleImageProperties> {
-        let output = self.invoke_request(AdapterRequest {
-            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-            operation: "imageio-image-properties".to_owned(),
-            input_path: Some(input_path(input)?),
-            output_path: None,
-            roles: None,
-            orientation: None,
-            metadata_source_path: None,
-            lossy_quality: None,
-        })?;
-        let response: ImagePropertiesResponse = serde_json::from_slice(&output)
-            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))?;
-        validate_schema(response.schema_version)?;
-        if response.image_properties.width == 0 || response.image_properties.height == 0 {
+        let props: AppleImageProperties = self.invoke_field(
+            &json!({
+                "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+                "operation": "imageio-image-properties",
+                "input_path": input_path(input)?,
+            }),
+            "image_properties",
+            self.timeout,
+        )?;
+        if props.width == 0 || props.height == 0 {
             return Err(RuntimeError::new(
                 "Apple adapter protocol",
                 "ImageIO image properties contain zero geometry",
             ));
         }
-        Ok(response.image_properties.into())
+        Ok(props)
     }
 
-    /// Ask the private Apple metadata consumer to parse a Rust-produced Styles
-    /// property list and round-trip its key-1 style data. The adapter reports
-    /// framework facts; Rust owns the expected bytes and acceptance policy.
     pub(super) fn semantic_style_properties_facts(
         &self,
         metadata: &[u8],
@@ -607,20 +621,16 @@ impl AppleAdapterClient {
         let readback_path = sidecars.path().join("style-data-readback.bin");
         fs::write(&metadata_path, metadata)
             .map_err(|error| RuntimeError::external("Apple semantic Styles metadata", error))?;
-        let output = self.invoke_request(AdapterRequest {
-            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-            operation: "semantic-style-properties-facts".to_owned(),
-            input_path: Some(input_path(&metadata_path)?),
-            output_path: Some(input_path(&readback_path)?),
-            roles: None,
-            orientation: None,
-            metadata_source_path: None,
-            lossy_quality: None,
-        })?;
-        let response: StylePropertiesResponse = serde_json::from_slice(&output)
-            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))?;
-        validate_schema(response.schema_version)?;
-        let facts: AppleStylePropertiesFacts = response.style_properties.into();
+        let facts: AppleStylePropertiesFacts = self.invoke_field(
+            &json!({
+                "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+                "operation": "semantic-style-properties-facts",
+                "input_path": input_path(&metadata_path)?,
+                "output_path": input_path(&readback_path)?,
+            }),
+            "style_properties",
+            self.timeout,
+        )?;
         if !facts.framework_loaded || !facts.class_available || !facts.parse_succeeded {
             return Err(RuntimeError::new(
                 "Apple semantic Styles validation",
@@ -644,57 +654,50 @@ impl AppleAdapterClient {
         Ok(facts)
     }
 
-    /// Return raw Vision classification facts and derive the four XDRemux scene
-    /// confidence buckets in Rust. Vision identifiers are platform output;
-    /// identifier grouping, thresholds, priority, and scene type are product policy.
     pub(super) fn vision_scene_scores(&self, input: &Path) -> Result<AppleStyleSceneScores> {
-        let output = self.invoke_request_with_timeout(
-            AdapterRequest {
-                schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-                operation: "vision-scene-classification".to_owned(),
-                input_path: Some(input_path(input)?),
-                output_path: None,
-                roles: None,
-                orientation: None,
-                metadata_source_path: None,
-                lossy_quality: None,
-            },
+        let wire: SceneClassificationWire = self.invoke_field(
+            &json!({
+                "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+                "operation": "vision-scene-classification",
+                "input_path": input_path(input)?,
+            }),
+            "scene_classification",
             APPLE_COMPUTE_TIMEOUT,
         )?;
-        let response: SceneClassificationResponse = serde_json::from_slice(&output)
-            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))?;
-        validate_schema(response.schema_version)?;
-        scene_scores_from_wire(response.scene_classification)
+        scene_scores_from_wire(wire)
     }
 
-    /// Observe decoded motion frames and native timing for the Styles overlay.
     pub(super) fn observe_live_style_video(
         &self,
         input: &Path,
         output: &Path,
     ) -> Result<AppleLiveStyleVideo> {
-        #[derive(Deserialize)]
-        struct Response {
-            schema_version: u32,
-            live_style_video: AppleLiveStyleVideo,
-        }
-        let request = serde_json::json!({
-            "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
-            "operation": "observe-live-style-video",
-            "input_path": input_path(input)?,
-            "output_path": input_path(output)?,
-        });
-        let bytes = self.invoke(request.to_string().as_bytes(), APPLE_COMPUTE_TIMEOUT)?;
-        let response: Response = serde_json::from_slice(&bytes)
-            .map_err(|error| RuntimeError::external("Apple video observation", error))?;
-        validate_schema(response.schema_version)?;
-        Ok(response.live_style_video)
+        self.invoke_field(
+            &json!({
+                "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+                "operation": "observe-live-style-video",
+                "input_path": input_path(input)?,
+                "output_path": input_path(output)?,
+            }),
+            "live_style_video",
+            APPLE_COMPUTE_TIMEOUT,
+        )
     }
 
     pub(super) fn videotoolbox_encode_main10(
         &self,
         encode: &AppleVideoToolboxMain10Encode<'_>,
     ) -> Result<AppleVideoToolboxMain10Facts> {
+        #[derive(Deserialize)]
+        struct Wire {
+            width: u32,
+            height: u32,
+            annex_b_length: usize,
+            hvcc_length: usize,
+            frame_lengths: Option<Vec<usize>>,
+            color_primaries: Option<String>,
+            ycbcr_matrix: Option<String>,
+        }
         if encode.width == 0
             || encode.height == 0
             || !encode.width.is_multiple_of(2)
@@ -711,8 +714,7 @@ impl AppleAdapterClient {
                 "raster must be 16-bit RGB Apple Log codes",
             ));
         }
-        let bytes_per_pixel = 6_u32;
-        let minimum_row = encode.width.checked_mul(bytes_per_pixel).ok_or_else(|| {
+        let minimum_row = encode.width.checked_mul(6).ok_or_else(|| {
             RuntimeError::new(
                 "Apple VideoToolbox Main10 encode",
                 "RGB16 row geometry overflows",
@@ -730,30 +732,31 @@ impl AppleAdapterClient {
                 "quality must be finite and within 0 through 1",
             ));
         }
-        let wire_request = VideoToolboxMain10Request {
-            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-            operation: "videotoolbox-encode-main10",
-            input_path: input_path(encode.input)?,
-            output_path: input_path(encode.output_annex_b)?,
-            video_toolbox_main10: VideoToolboxMain10Wire {
-                raw_width: encode.width,
-                raw_height: encode.height,
-                raw_bytes_per_row: encode.bytes_per_row,
-                raw_component_bits: encode.component_bits,
-                quality: encode.quality,
-                hvcc_path: input_path(encode.output_hvcc)?,
-                frame_count: encode.frame_count,
-            },
-        };
-        let request = serde_json::to_vec(&wire_request)
-            .map_err(|error| RuntimeError::external("Apple adapter request encoding", error))?;
-        let output = self.invoke(&request, APPLE_COMPUTE_TIMEOUT)?;
-        let response: VideoToolboxMain10Response = serde_json::from_slice(&output)
-            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))?;
-        validate_schema(response.schema_version)?;
+        let mut vt = json!({
+            "raw_width": encode.width,
+            "raw_height": encode.height,
+            "raw_bytes_per_row": encode.bytes_per_row,
+            "raw_component_bits": encode.component_bits,
+            "quality": encode.quality,
+            "hvcc_path": input_path(encode.output_hvcc)?,
+        });
+        if let Some(frame_count) = encode.frame_count {
+            vt["frame_count"] = json!(frame_count);
+        }
+        let wire: Wire = self.invoke_field(
+            &json!({
+                "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+                "operation": "videotoolbox-encode-main10",
+                "input_path": input_path(encode.input)?,
+                "output_path": input_path(encode.output_annex_b)?,
+                "video_toolbox_main10": vt,
+            }),
+            "video_toolbox_main10",
+            APPLE_COMPUTE_TIMEOUT,
+        )?;
         if encode.frame_count.is_some()
-            && (response.video_toolbox_main10.color_primaries.as_deref() != Some("ITU_R_2020")
-                || response.video_toolbox_main10.ycbcr_matrix.as_deref() != Some("ITU_R_2020"))
+            && (wire.color_primaries.as_deref() != Some("ITU_R_2020")
+                || wire.ycbcr_matrix.as_deref() != Some("ITU_R_2020"))
         {
             return Err(RuntimeError::new(
                 "Apple VideoToolbox Main10 encode",
@@ -761,11 +764,11 @@ impl AppleAdapterClient {
             ));
         }
         let facts = AppleVideoToolboxMain10Facts {
-            width: response.video_toolbox_main10.width,
-            height: response.video_toolbox_main10.height,
-            annex_b_length: response.video_toolbox_main10.annex_b_length,
-            hvcc_length: response.video_toolbox_main10.hvcc_length,
-            frame_lengths: response.video_toolbox_main10.frame_lengths,
+            width: wire.width,
+            height: wire.height,
+            annex_b_length: wire.annex_b_length,
+            hvcc_length: wire.hvcc_length,
+            frame_lengths: wire.frame_lengths,
         };
         if facts.width != encode.width
             || facts.height != encode.height
@@ -781,8 +784,6 @@ impl AppleAdapterClient {
         Ok(facts)
     }
 
-    /// Ask Core Image to calculate a gain map from an SDR primary and a linear
-    /// HDR image. Raster selection and headroom stay in Rust.
     pub(super) fn coreimage_write_heif_hdr(
         &self,
         encode: &SystemHeifHdrWrite<'_>,
@@ -802,53 +803,45 @@ impl AppleAdapterClient {
             8,
             "HDR RGBAh",
         )?;
-        let request = SystemHeifHdrWriteRequest {
-            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-            operation: "coreimage-write-heif-hdr",
-            output_path: input_path(encode.output)?,
-            system_heif_hdr: SystemHeifHdrWriteWire {
-                sdr_path: input_path(encode.sdr_rgba8)?,
-                hdr_path: input_path(encode.hdr_rgba_f16)?,
-                readback_path: input_path(encode.readback)?,
-                width: encode.width,
-                height: encode.height,
-                content_headroom: encode.content_headroom,
-                gain_map_as_rgb: encode.gain_map_as_rgb,
+        self.decode_system_heif_hdr(&json!({
+            "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+            "operation": "coreimage-write-heif-hdr",
+            "output_path": input_path(encode.output)?,
+            "system_heif_hdr": {
+                "sdr_path": input_path(encode.sdr_rgba8)?,
+                "hdr_path": input_path(encode.hdr_rgba_f16)?,
+                "readback_path": input_path(encode.readback)?,
+                "width": encode.width,
+                "height": encode.height,
+                "content_headroom": encode.content_headroom,
+                "gain_map_as_rgb": encode.gain_map_as_rgb,
             },
-        };
-        decode_system_heif_hdr(
-            self.invoke(
-                &serde_json::to_vec(&request).map_err(|error| {
-                    RuntimeError::external("Apple adapter request encoding", error)
-                })?,
-                APPLE_COMPUTE_TIMEOUT,
-            )?,
-        )
+        }))
     }
 
-    /// Read the gain-map auxiliary images and the HDR rendition back from a
-    /// HEIF Core Image or Styles assembly already wrote.
     pub(super) fn imageio_read_system_hdr(
         &self,
         input: &Path,
         readback: &Path,
     ) -> Result<SystemHeifHdrFacts> {
-        let request = SystemHeifHdrReadRequest {
-            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-            operation: "imageio-read-system-hdr",
-            input_path: input_path(input)?,
-            system_heif_hdr: SystemHeifHdrReadWire {
-                readback_path: input_path(readback)?,
-            },
-        };
-        decode_system_heif_hdr(
-            self.invoke(
-                &serde_json::to_vec(&request).map_err(|error| {
-                    RuntimeError::external("Apple adapter request encoding", error)
-                })?,
-                APPLE_COMPUTE_TIMEOUT,
-            )?,
-        )
+        self.decode_system_heif_hdr(&json!({
+            "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+            "operation": "imageio-read-system-hdr",
+            "input_path": input_path(input)?,
+            "system_heif_hdr": { "readback_path": input_path(readback)? },
+        }))
+    }
+
+    fn decode_system_heif_hdr(&self, request: &Value) -> Result<SystemHeifHdrFacts> {
+        let facts: SystemHeifHdrFacts =
+            self.invoke_field(request, "system_heif_hdr", APPLE_COMPUTE_TIMEOUT)?;
+        if facts.decoded_width == 0 || facts.decoded_height == 0 || facts.readback_byte_count == 0 {
+            return Err(RuntimeError::new(
+                "system HEIF HDR readback",
+                format!("adapter returned empty HDR geometry: {facts:?}"),
+            ));
+        }
+        Ok(facts)
     }
 
     pub(super) fn imageio_write_auxiliary(
@@ -873,7 +866,6 @@ impl AppleAdapterClient {
                 "auxiliary payload set is empty",
             ));
         }
-
         let sidecars = tempfile::tempdir().map_err(|error| {
             RuntimeError::external("Apple ImageIO auxiliary sidecar directory", error)
         })?;
@@ -885,28 +877,19 @@ impl AppleAdapterClient {
             })?;
             wire_payloads.push(auxiliary_payload_wire(payload, &sidecar)?);
         }
-
-        let request = WriteAuxiliaryRequest {
-            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-            operation: "imageio-write-auxiliary",
-            input_path: input_path(input)?,
-            output_path: input_path(output)?,
-            auxiliary_payloads: wire_payloads,
-            maker_apple_integer_dictionaries,
-        };
-        let request = serde_json::to_vec(&request)
-            .map_err(|error| RuntimeError::external("Apple adapter request encoding", error))?;
-        let output = self.invoke(&request, self.timeout)?;
-        let response: AckResponse = serde_json::from_slice(&output)
-            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))?;
-        validate_schema(response.schema_version)
+        let mut request = json!({
+            "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+            "operation": "imageio-write-auxiliary",
+            "input_path": input_path(input)?,
+            "output_path": input_path(output)?,
+            "auxiliary_payloads": wire_payloads,
+        });
+        if !maker_apple_integer_dictionaries.is_empty() {
+            request["maker_apple_integer_dictionaries"] = json!(maker_apple_integer_dictionaries);
+        }
+        self.invoke_ack(&request, self.timeout)
     }
 
-    /// Ask ImageIO to encode an adjacent base/Gain Map source image as HEIF.
-    ///
-    /// The Rust runtime owns source selection, metadata policy, and quality.
-    /// The adapter only performs the framework operation that preserves the
-    /// source Gain Map while creating an HEIF carrier.
     pub(super) fn imageio_encode_source_image(
         &self,
         source_image: &Path,
@@ -919,19 +902,16 @@ impl AppleAdapterClient {
                 "lossy quality must be finite and within 0 through 1",
             ));
         }
-        let request = EncodeSourceImageRequest {
-            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-            operation: "imageio-encode-source-image",
-            input_path: input_path(source_image)?,
-            output_path: input_path(output)?,
-            lossy_quality,
-        };
-        let request = serde_json::to_vec(&request)
-            .map_err(|error| RuntimeError::external("Apple adapter request encoding", error))?;
-        let output = self.invoke(&request, self.timeout)?;
-        let response: AckResponse = serde_json::from_slice(&output)
-            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))?;
-        validate_schema(response.schema_version)
+        self.invoke_ack(
+            &json!({
+                "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+                "operation": "imageio-encode-source-image",
+                "input_path": input_path(source_image)?,
+                "output_path": input_path(output)?,
+                "lossy_quality": lossy_quality,
+            }),
+            self.timeout,
+        )
     }
 
     pub(super) fn imageio_merge_metadata(
@@ -940,14 +920,16 @@ impl AppleAdapterClient {
         metadata_source: &Path,
         output: &Path,
     ) -> Result<()> {
-        let request = MergeMetadataRequest {
-            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-            operation: "imageio-merge-metadata",
-            input_path: input_path(input)?,
-            output_path: input_path(output)?,
-            metadata_source_path: input_path(metadata_source)?,
-        };
-        self.invoke_ack(request)
+        self.invoke_ack(
+            &json!({
+                "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+                "operation": "imageio-merge-metadata",
+                "input_path": input_path(input)?,
+                "output_path": input_path(output)?,
+                "metadata_source_path": input_path(metadata_source)?,
+            }),
+            self.timeout,
+        )
     }
 
     pub(super) fn imageio_merge_xmp_metadata(
@@ -961,23 +943,16 @@ impl AppleAdapterClient {
         let xmp_path = sidecar.path().join("primary-metadata.xmp");
         fs::write(&xmp_path, xmp)
             .map_err(|error| RuntimeError::external("Apple ImageIO XMP sidecar write", error))?;
-        let request = XmpMergeRequest {
-            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-            operation: "imageio-merge-xmp",
-            input_path: input_path(input)?,
-            output_path: input_path(output)?,
-            primary_metadata_xmp_path: input_path(&xmp_path)?,
-        };
-        self.invoke_ack(request)
-    }
-
-    fn invoke_ack<T: Serialize>(&self, request: T) -> Result<()> {
-        let request = serde_json::to_vec(&request)
-            .map_err(|error| RuntimeError::external("Apple adapter request encoding", error))?;
-        let output = self.invoke(&request, self.timeout)?;
-        let response: AckResponse = serde_json::from_slice(&output)
-            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))?;
-        validate_schema(response.schema_version)
+        self.invoke_ack(
+            &json!({
+                "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+                "operation": "imageio-merge-xmp",
+                "input_path": input_path(input)?,
+                "output_path": input_path(output)?,
+                "primary_metadata_xmp_path": input_path(&xmp_path)?,
+            }),
+            self.timeout,
+        )
     }
 
     pub(super) fn coreimage_render_l8(
@@ -987,71 +962,27 @@ impl AppleAdapterClient {
         target_height: u32,
         orientation: u8,
     ) -> Result<AppleL8Mask> {
-        let source_bytes =
-            checked_l8_byte_count(mask.width, mask.height, "Apple CoreImage L8 render input")?;
-        if mask.pixels.len() != source_bytes {
-            return Err(RuntimeError::new(
-                "Apple CoreImage L8 render input",
-                format!(
-                    "mask has {} bytes; expected {source_bytes}",
-                    mask.pixels.len()
-                ),
-            ));
-        }
         if !(1..=8).contains(&orientation) {
             return Err(RuntimeError::new(
                 "Apple CoreImage L8 render",
                 format!("orientation {orientation} is outside 1 through 8"),
             ));
         }
-        let target_bytes = checked_l8_byte_count(
-            target_width,
-            target_height,
-            "Apple CoreImage L8 render output",
-        )?;
-
-        let sidecars = tempfile::tempdir()
-            .map_err(|error| RuntimeError::external("Apple CoreImage L8 sidecars", error))?;
-        let mask_path = sidecars.path().join("input.l8");
-        let output_path = sidecars.path().join("output.l8");
-        fs::write(&mask_path, &mask.pixels)
-            .map_err(|error| RuntimeError::external("Apple CoreImage L8 input write", error))?;
-
-        let request = CoreImageRenderL8Request {
-            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-            operation: "coreimage-render-l8",
-            output_path: input_path(&output_path)?,
-            render_l8: RenderL8Wire {
-                mask_path: input_path(&mask_path)?,
-                source_width: mask.width,
-                source_height: mask.height,
-                target_width,
-                target_height,
-                orientation,
-            },
-        };
-        let request = serde_json::to_vec(&request)
-            .map_err(|error| RuntimeError::external("Apple adapter request encoding", error))?;
-        let output = self.invoke(&request, APPLE_COMPUTE_TIMEOUT)?;
-        let response: AckResponse = serde_json::from_slice(&output)
-            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))?;
-        validate_schema(response.schema_version)?;
-
-        let metadata = fs::metadata(&output_path)
-            .map_err(|error| RuntimeError::external("Apple CoreImage L8 output metadata", error))?;
-        if metadata.len() != u64::try_from(target_bytes).unwrap_or(u64::MAX) {
-            return Err(RuntimeError::new(
-                "Apple CoreImage L8 render output",
-                format!(
-                    "sidecar has {} bytes; expected {target_bytes}",
-                    metadata.len()
-                ),
-            ));
-        }
-        let pixels = fs::read(&output_path)
-            .map_err(|error| RuntimeError::external("Apple CoreImage L8 output read", error))?;
-        AppleL8Mask::new(target_width, target_height, pixels)
-            .map_err(|error| RuntimeError::external("Apple CoreImage L8 render output", error))
+        self.run_coreimage_l8(mask, target_width, target_height, |in_path, out_path| {
+            Ok(json!({
+                "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+                "operation": "coreimage-render-l8",
+                "output_path": input_path(out_path)?,
+                "render_l8": {
+                    "mask_path": input_path(in_path)?,
+                    "source_width": mask.width,
+                    "source_height": mask.height,
+                    "target_width": target_width,
+                    "target_height": target_height,
+                    "orientation": orientation,
+                },
+            }))
+        })
     }
 
     pub(super) fn coreimage_edge_preserve_upsample_l8(
@@ -1063,22 +994,6 @@ impl AppleAdapterClient {
         spatial_sigma: f32,
         luma_sigma: f32,
     ) -> Result<AppleL8Mask> {
-        let small_bytes = checked_l8_byte_count(
-            small_mask.width,
-            small_mask.height,
-            "Apple CoreImage L8 input",
-        )?;
-        if small_mask.pixels.len() != small_bytes {
-            return Err(RuntimeError::new(
-                "Apple CoreImage L8 input",
-                format!(
-                    "mask has {} bytes; expected {small_bytes}",
-                    small_mask.pixels.len()
-                ),
-            ));
-        }
-        let target_bytes =
-            checked_l8_byte_count(target_width, target_height, "Apple CoreImage L8 output")?;
         if !spatial_sigma.is_finite()
             || spatial_sigma <= 0.0
             || !luma_sigma.is_finite()
@@ -1089,37 +1004,59 @@ impl AppleAdapterClient {
                 "spatial and luma sigma must be finite and positive",
             ));
         }
+        self.run_coreimage_l8(
+            small_mask,
+            target_width,
+            target_height,
+            |in_path, out_path| {
+                Ok(json!({
+                    "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+                    "operation": "coreimage-edge-preserve-upsample-l8",
+                    "input_path": input_path(guide)?,
+                    "output_path": input_path(out_path)?,
+                    "edge_preserve_upsample": {
+                        "small_mask_path": input_path(in_path)?,
+                        "small_width": small_mask.width,
+                        "small_height": small_mask.height,
+                        "target_width": target_width,
+                        "target_height": target_height,
+                        "spatial_sigma": spatial_sigma,
+                        "luma_sigma": luma_sigma,
+                    },
+                }))
+            },
+        )
+    }
 
+    fn run_coreimage_l8(
+        &self,
+        mask: &AppleL8Mask,
+        target_width: u32,
+        target_height: u32,
+        build_request: impl FnOnce(&Path, &Path) -> Result<Value>,
+    ) -> Result<AppleL8Mask> {
+        let source_bytes =
+            checked_l8_byte_count(mask.width, mask.height, "Apple CoreImage L8 input")?;
+        if mask.pixels.len() != source_bytes {
+            return Err(RuntimeError::new(
+                "Apple CoreImage L8 input",
+                format!(
+                    "mask has {} bytes; expected {source_bytes}",
+                    mask.pixels.len()
+                ),
+            ));
+        }
+        let target_bytes =
+            checked_l8_byte_count(target_width, target_height, "Apple CoreImage L8 output")?;
         let sidecars = tempfile::tempdir()
             .map_err(|error| RuntimeError::external("Apple CoreImage L8 sidecars", error))?;
-        let small_path = sidecars.path().join("small.l8");
-        let output_path = sidecars.path().join("output.l8");
-        fs::write(&small_path, &small_mask.pixels)
+        let in_path = sidecars.path().join("input.l8");
+        let out_path = sidecars.path().join("output.l8");
+        fs::write(&in_path, &mask.pixels)
             .map_err(|error| RuntimeError::external("Apple CoreImage L8 input write", error))?;
-
-        let request = CoreImageEdgePreserveUpsampleRequest {
-            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-            operation: "coreimage-edge-preserve-upsample-l8",
-            input_path: input_path(guide)?,
-            output_path: input_path(&output_path)?,
-            edge_preserve_upsample: EdgePreserveUpsampleWire {
-                small_mask_path: input_path(&small_path)?,
-                small_width: small_mask.width,
-                small_height: small_mask.height,
-                target_width,
-                target_height,
-                spatial_sigma,
-                luma_sigma,
-            },
-        };
-        let request = serde_json::to_vec(&request)
-            .map_err(|error| RuntimeError::external("Apple adapter request encoding", error))?;
-        let output = self.invoke(&request, APPLE_COMPUTE_TIMEOUT)?;
-        let response: AckResponse = serde_json::from_slice(&output)
-            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))?;
-        validate_schema(response.schema_version)?;
-
-        let metadata = fs::metadata(&output_path)
+        let request = build_request(&in_path, &out_path)?;
+        self.invoke_ack(&request, APPLE_COMPUTE_TIMEOUT)?;
+        let metadata = fs::metadata(&out_path)
             .map_err(|error| RuntimeError::external("Apple CoreImage L8 output metadata", error))?;
         if metadata.len() != u64::try_from(target_bytes).unwrap_or(u64::MAX) {
             return Err(RuntimeError::new(
@@ -1130,7 +1067,7 @@ impl AppleAdapterClient {
                 ),
             ));
         }
-        let pixels = fs::read(&output_path)
+        let pixels = fs::read(&out_path)
             .map_err(|error| RuntimeError::external("Apple CoreImage L8 output read", error))?;
         AppleL8Mask::new(target_width, target_height, pixels)
             .map_err(|error| RuntimeError::external("Apple CoreImage L8 output", error))
@@ -1142,6 +1079,13 @@ impl AppleAdapterClient {
         roles: &[AppleSemanticRole],
         orientation: Option<u32>,
     ) -> Result<BTreeMap<AppleSemanticRole, AppleL8Mask>> {
+        #[derive(Deserialize)]
+        struct SemanticMaskWire {
+            role: String,
+            width: u32,
+            height: u32,
+            pixel_format: u32,
+        }
         if roles.is_empty() {
             return Err(RuntimeError::new(
                 "Apple Vision semantic mattes",
@@ -1158,30 +1102,21 @@ impl AppleAdapterClient {
 
         let output_directory = tempfile::tempdir()
             .map_err(|error| RuntimeError::external("Apple Vision temporary directory", error))?;
-        let output = self.invoke_request_with_timeout(
-            AdapterRequest {
-                schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-                operation: "vision-semantic-mattes".to_owned(),
-                input_path: Some(input_path(input)?),
-                output_path: Some(input_path(output_directory.path())?),
-                roles: Some(
-                    roles
-                        .iter()
-                        .map(|role| semantic_role_wire(*role).to_owned())
-                        .collect(),
-                ),
-                orientation,
-                metadata_source_path: None,
-                lossy_quality: None,
-            },
-            APPLE_COMPUTE_TIMEOUT,
-        )?;
-        let response: SemanticResponse = serde_json::from_slice(&output)
-            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))?;
-        validate_schema(response.schema_version)?;
+        let mut request = json!({
+            "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+            "operation": "vision-semantic-mattes",
+            "input_path": input_path(input)?,
+            "output_path": input_path(output_directory.path())?,
+            "roles": roles.iter().map(|role| semantic_role_wire(*role)).collect::<Vec<_>>(),
+        });
+        if let Some(orientation) = orientation {
+            request["orientation"] = json!(orientation);
+        }
+        let semantic_masks: Vec<SemanticMaskWire> =
+            self.invoke_field(&request, "semantic_masks", APPLE_COMPUTE_TIMEOUT)?;
 
         let mut masks = BTreeMap::new();
-        for wire in response.semantic_masks {
+        for wire in semantic_masks {
             let role = parse_semantic_role(&wire.role)?;
             if !expected.contains(&role) {
                 return Err(RuntimeError::new(
@@ -1195,31 +1130,8 @@ impl AppleAdapterClient {
                     format!("role {:?} is not L008", role),
                 ));
             }
-            if wire.width == 0 || wire.height == 0 {
-                return Err(RuntimeError::new(
-                    "Apple Vision semantic mattes",
-                    format!("role {:?} has zero geometry", role),
-                ));
-            }
-            let expected_bytes = usize::try_from(wire.width)
-                .ok()
-                .and_then(|width| {
-                    usize::try_from(wire.height)
-                        .ok()
-                        .and_then(|height| width.checked_mul(height))
-                })
-                .ok_or_else(|| {
-                    RuntimeError::new(
-                        "Apple Vision semantic mattes",
-                        format!("role {:?} geometry overflows", role),
-                    )
-                })?;
-            if expected_bytes > MAX_APPLE_L8_MASK_BYTES {
-                return Err(RuntimeError::new(
-                    "Apple Vision semantic mattes",
-                    format!("role {:?} exceeds semantic mask safety limit", role),
-                ));
-            }
+            let expected_bytes =
+                checked_l8_byte_count(wire.width, wire.height, "Apple Vision semantic mattes")?;
             let path = output_directory
                 .path()
                 .join(format!("{}.l8", semantic_role_wire(role)));
@@ -1261,18 +1173,51 @@ impl AppleAdapterClient {
         Ok(masks)
     }
 
-    fn invoke_request(&self, request: AdapterRequest) -> Result<Vec<u8>> {
-        self.invoke_request_with_timeout(request, self.timeout)
+    fn invoke_value<T: DeserializeOwned>(
+        &self,
+        request: &impl Serialize,
+        timeout: Duration,
+    ) -> Result<T> {
+        let bytes = serde_json::to_vec(request)
+            .map_err(|error| RuntimeError::external("Apple adapter request encoding", error))?;
+        let output = self.invoke(&bytes, timeout)?;
+        serde_json::from_slice(&output)
+            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))
     }
 
-    fn invoke_request_with_timeout(
+    fn invoke_field<T: DeserializeOwned>(
         &self,
-        request: AdapterRequest,
+        request: &impl Serialize,
+        field: &str,
         timeout: Duration,
-    ) -> Result<Vec<u8>> {
-        let request = serde_json::to_vec(&request)
-            .map_err(|error| RuntimeError::external("Apple adapter request encoding", error))?;
-        self.invoke(&request, timeout)
+    ) -> Result<T> {
+        let mut envelope: Value = self.invoke_value(request, timeout)?;
+        let schema = envelope["schema_version"]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| {
+                RuntimeError::new(
+                    "Apple adapter protocol",
+                    "missing schema_version in response",
+                )
+            })?;
+        validate_schema(schema)?;
+        let value = envelope
+            .as_object_mut()
+            .and_then(|map| map.remove(field))
+            .ok_or_else(|| {
+                RuntimeError::new(
+                    "Apple adapter response decoding",
+                    format!("missing field {field:?}"),
+                )
+            })?;
+        serde_json::from_value(value)
+            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))
+    }
+
+    fn invoke_ack(&self, request: &impl Serialize, timeout: Duration) -> Result<()> {
+        let response: AckResponse = self.invoke_value(request, timeout)?;
+        validate_schema(response.schema_version)
     }
 
     fn invoke(&self, request: &[u8], timeout: Duration) -> Result<Vec<u8>> {
@@ -1406,96 +1351,34 @@ fn auxiliary_kind_wire(kind: AppleAuxiliaryKind) -> Result<&'static str> {
     }
 }
 
-fn auxiliary_payload_wire(
-    payload: &AppleAuxiliaryPayload,
-    data_path: &Path,
-) -> Result<AuxiliaryPayloadWire> {
+fn auxiliary_payload_wire(payload: &AppleAuxiliaryPayload, data_path: &Path) -> Result<Value> {
     let metadata = payload
         .metadata
         .iter()
         .map(|tag| match &tag.value {
-            AppleMetadataValue::Text(value) => MetadataTagWire {
-                path: tag.path.to_owned(),
-                text: Some(value.clone()),
-                numbers: None,
-            },
-            AppleMetadataValue::Numbers(values) => MetadataTagWire {
-                path: tag.path.to_owned(),
-                text: None,
-                numbers: Some(values.clone()),
-            },
+            AppleMetadataValue::Text(value) => json!({ "path": tag.path, "text": value }),
+            AppleMetadataValue::Numbers(values) => json!({ "path": tag.path, "numbers": values }),
         })
-        .collect();
-    Ok(AuxiliaryPayloadWire {
-        kind: auxiliary_kind_wire(payload.kind)?.to_owned(),
-        data_path: input_path(data_path)?,
-        width: payload.description.width,
-        height: payload.description.height,
-        bytes_per_row: payload.description.bytes_per_row,
-        pixel_format: u32::from_be_bytes(*payload.description.pixel_format.as_bytes()),
-        orientation: payload.description.orientation.map(u32::from),
-        namespaces: payload
-            .namespaces
-            .iter()
-            .map(|namespace| MetadataNamespaceWire {
-                uri: namespace.uri.to_owned(),
-                prefix: namespace.prefix.to_owned(),
-            })
-            .collect(),
-        metadata,
-    })
-}
-
-#[derive(Debug, Serialize)]
-struct AdapterRequest {
-    schema_version: u32,
-    operation: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    input_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    output_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    roles: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    orientation: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    metadata_source_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    lossy_quality: Option<f64>,
-}
-
-#[derive(Debug)]
-pub(super) struct SystemHeifHdrWrite<'a> {
-    pub output: &'a Path,
-    pub sdr_rgba8: &'a Path,
-    pub hdr_rgba_f16: &'a Path,
-    pub readback: &'a Path,
-    pub width: u32,
-    pub height: u32,
-    pub content_headroom: f32,
-    pub gain_map_as_rgb: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct SystemHeifHdrFacts {
-    pub width: u32,
-    pub height: u32,
-    pub content_headroom_sent: Option<f32>,
-    pub decoded_content_headroom: f32,
-    pub decoded_width: u32,
-    pub decoded_height: u32,
-    pub readback_byte_count: usize,
-    pub gain_map_as_rgb: Option<bool>,
-    pub apple_hdr_gain_map: SystemHeifAuxiliaryPlane,
-    pub iso_gain_map: SystemHeifAuxiliaryPlane,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct SystemHeifAuxiliaryPlane {
-    pub present: bool,
-    pub pixel_format: Option<u32>,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
+        .collect::<Vec<_>>();
+    let namespaces = payload
+        .namespaces
+        .iter()
+        .map(|ns| json!({ "uri": ns.uri, "prefix": ns.prefix }))
+        .collect::<Vec<_>>();
+    let mut obj = json!({
+        "kind": auxiliary_kind_wire(payload.kind)?,
+        "data_path": input_path(data_path)?,
+        "width": payload.description.width,
+        "height": payload.description.height,
+        "bytes_per_row": payload.description.bytes_per_row,
+        "pixel_format": u32::from_be_bytes(*payload.description.pixel_format.as_bytes()),
+        "namespaces": namespaces,
+        "metadata": metadata,
+    });
+    if let Some(orientation) = payload.description.orientation {
+        obj["orientation"] = json!(u32::from(orientation));
+    }
+    Ok(obj)
 }
 
 fn validate_system_heif_geometry(width: u32, height: u32, content_headroom: f32) -> Result<()> {
@@ -1540,340 +1423,9 @@ fn expect_raster_file(
     Ok(())
 }
 
-fn decode_system_heif_hdr(output: Vec<u8>) -> Result<SystemHeifHdrFacts> {
-    let response: SystemHeifHdrResponse = serde_json::from_slice(&output)
-        .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))?;
-    validate_schema(response.schema_version)?;
-    let facts = response.system_heif_hdr;
-    if facts.decoded_width == 0 || facts.decoded_height == 0 || facts.readback_byte_count == 0 {
-        return Err(RuntimeError::new(
-            "system HEIF HDR readback",
-            format!("adapter returned empty HDR geometry: {facts:?}"),
-        ));
-    }
-    Ok(SystemHeifHdrFacts {
-        width: facts.width,
-        height: facts.height,
-        content_headroom_sent: facts.content_headroom_sent,
-        decoded_content_headroom: facts.decoded_content_headroom,
-        decoded_width: facts.decoded_width,
-        decoded_height: facts.decoded_height,
-        readback_byte_count: facts.readback_byte_count,
-        gain_map_as_rgb: facts.gain_map_as_rgb,
-        apple_hdr_gain_map: facts.apple_hdr_gain_map.into(),
-        iso_gain_map: facts.iso_gain_map.into(),
-    })
-}
-
-#[derive(Debug, Serialize)]
-struct VideoToolboxMain10Request {
-    schema_version: u32,
-    operation: &'static str,
-    input_path: String,
-    output_path: String,
-    video_toolbox_main10: VideoToolboxMain10Wire,
-}
-
-#[derive(Debug, Serialize)]
-struct VideoToolboxMain10Wire {
-    raw_width: u32,
-    raw_height: u32,
-    raw_bytes_per_row: u32,
-    raw_component_bits: u32,
-    quality: f64,
-    hvcc_path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    frame_count: Option<usize>,
-}
-
-#[derive(Debug, Serialize)]
-struct SystemHeifHdrWriteRequest {
-    schema_version: u32,
-    operation: &'static str,
-    output_path: String,
-    system_heif_hdr: SystemHeifHdrWriteWire,
-}
-
-#[derive(Debug, Serialize)]
-struct SystemHeifHdrWriteWire {
-    sdr_path: String,
-    hdr_path: String,
-    readback_path: String,
-    width: u32,
-    height: u32,
-    content_headroom: f32,
-    gain_map_as_rgb: bool,
-}
-
-#[derive(Debug, Serialize)]
-struct SystemHeifHdrReadRequest {
-    schema_version: u32,
-    operation: &'static str,
-    input_path: String,
-    system_heif_hdr: SystemHeifHdrReadWire,
-}
-
-#[derive(Debug, Serialize)]
-struct SystemHeifHdrReadWire {
-    readback_path: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct SystemHeifHdrResponse {
-    schema_version: u32,
-    system_heif_hdr: SystemHeifHdrWireFacts,
-}
-
-#[derive(Debug, Deserialize)]
-struct SystemHeifHdrWireFacts {
-    width: u32,
-    height: u32,
-    content_headroom_sent: Option<f32>,
-    decoded_content_headroom: f32,
-    decoded_width: u32,
-    decoded_height: u32,
-    readback_byte_count: usize,
-    gain_map_as_rgb: Option<bool>,
-    apple_hdr_gain_map: SystemHeifAuxiliaryPlaneWire,
-    iso_gain_map: SystemHeifAuxiliaryPlaneWire,
-}
-
-#[derive(Debug, Deserialize)]
-struct SystemHeifAuxiliaryPlaneWire {
-    present: bool,
-    pixel_format: Option<u32>,
-    width: Option<u32>,
-    height: Option<u32>,
-}
-
-impl From<SystemHeifAuxiliaryPlaneWire> for SystemHeifAuxiliaryPlane {
-    fn from(value: SystemHeifAuxiliaryPlaneWire) -> Self {
-        Self {
-            present: value.present,
-            pixel_format: value.pixel_format,
-            width: value.width,
-            height: value.height,
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-struct EncodeSourceImageRequest {
-    schema_version: u32,
-    operation: &'static str,
-    input_path: String,
-    output_path: String,
-    lossy_quality: f64,
-}
-
-#[derive(Debug, Serialize)]
-struct CinematicEnvelopeAdapterRequest {
-    schema_version: u32,
-    operation: &'static str,
-    input_path: String,
-    output_path: String,
-    cinematic_envelope: CinematicEnvelopeWire,
-}
-
-#[derive(Debug, Serialize)]
-struct CinematicEnvelopeWire {
-    focal_length_35mm: f32,
-    aperture: f32,
-}
-
-#[derive(Debug, Deserialize)]
-struct CinematicEnvelopeAdapterResponse {
-    schema_version: u32,
-    cinematic_envelope: CinematicEnvelopeResponseFacts,
-}
-
-#[derive(Debug, Deserialize)]
-struct CinematicEnvelopeResponseFacts {
-    processed_frames: u64,
-    focal_length_35mm: f32,
-    aperture: f32,
-    disparity_track_written: bool,
-}
-
-#[derive(Debug, Serialize)]
-struct WriteAuxiliaryRequest {
-    schema_version: u32,
-    operation: &'static str,
-    input_path: String,
-    output_path: String,
-    auxiliary_payloads: Vec<AuxiliaryPayloadWire>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    maker_apple_integer_dictionaries: BTreeMap<String, BTreeMap<String, i64>>,
-}
-
-#[derive(Debug, Serialize)]
-struct MergeMetadataRequest {
-    schema_version: u32,
-    operation: &'static str,
-    input_path: String,
-    output_path: String,
-    metadata_source_path: String,
-}
-
-#[derive(Debug, Serialize)]
-struct XmpMergeRequest {
-    schema_version: u32,
-    operation: &'static str,
-    input_path: String,
-    output_path: String,
-    primary_metadata_xmp_path: String,
-}
-
-#[derive(Debug, Serialize)]
-struct CoreImageRenderL8Request {
-    schema_version: u32,
-    operation: &'static str,
-    output_path: String,
-    render_l8: RenderL8Wire,
-}
-
-#[derive(Debug, Serialize)]
-struct RenderL8Wire {
-    mask_path: String,
-    source_width: u32,
-    source_height: u32,
-    target_width: u32,
-    target_height: u32,
-    orientation: u8,
-}
-
-#[derive(Debug, Serialize)]
-struct CoreImageEdgePreserveUpsampleRequest {
-    schema_version: u32,
-    operation: &'static str,
-    input_path: String,
-    output_path: String,
-    edge_preserve_upsample: EdgePreserveUpsampleWire,
-}
-
-#[derive(Debug, Serialize)]
-struct EdgePreserveUpsampleWire {
-    small_mask_path: String,
-    small_width: u32,
-    small_height: u32,
-    target_width: u32,
-    target_height: u32,
-    spatial_sigma: f32,
-    luma_sigma: f32,
-}
-
-#[derive(Debug, Serialize)]
-struct AuxiliaryPayloadWire {
-    kind: String,
-    data_path: String,
-    width: u32,
-    height: u32,
-    bytes_per_row: u32,
-    pixel_format: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    orientation: Option<u32>,
-    namespaces: Vec<MetadataNamespaceWire>,
-    metadata: Vec<MetadataTagWire>,
-}
-
-#[derive(Debug, Serialize)]
-struct MetadataNamespaceWire {
-    uri: String,
-    prefix: String,
-}
-
-#[derive(Debug, Serialize)]
-struct MetadataTagWire {
-    path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    numbers: Option<Vec<f64>>,
-}
-
 #[derive(Debug, Deserialize)]
 struct AckResponse {
     schema_version: u32,
-}
-
-#[derive(Debug, Deserialize)]
-struct CapabilitiesResponse {
-    schema_version: u32,
-    capabilities: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct AuxiliaryResponse {
-    schema_version: u32,
-    auxiliary: AuxiliaryWire,
-}
-
-#[derive(Debug, Deserialize)]
-struct GainMapResponse {
-    schema_version: u32,
-    gain_map: GainMapWire,
-}
-
-#[derive(Debug, Deserialize)]
-struct ImagePropertiesResponse {
-    schema_version: u32,
-    image_properties: ImagePropertiesWire,
-}
-
-#[derive(Debug, Deserialize)]
-struct StylePropertiesResponse {
-    schema_version: u32,
-    style_properties: StylePropertiesWire,
-}
-
-#[derive(Debug, Deserialize)]
-struct VideoToolboxMain10Response {
-    schema_version: u32,
-    video_toolbox_main10: VideoToolboxMain10WireResponse,
-}
-
-#[derive(Debug, Deserialize)]
-struct VideoToolboxMain10WireResponse {
-    width: u32,
-    height: u32,
-    annex_b_length: usize,
-    hvcc_length: usize,
-    frame_lengths: Option<Vec<usize>>,
-    color_primaries: Option<String>,
-    ycbcr_matrix: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct StylePropertiesWire {
-    framework_loaded: bool,
-    class_available: bool,
-    parse_succeeded: bool,
-    style_data_length: usize,
-    readback_written: bool,
-}
-
-impl From<StylePropertiesWire> for AppleStylePropertiesFacts {
-    fn from(value: StylePropertiesWire) -> Self {
-        Self {
-            framework_loaded: value.framework_loaded,
-            class_available: value.class_available,
-            parse_succeeded: value.parse_succeeded,
-            style_data_length: value.style_data_length,
-            readback_written: value.readback_written,
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct SemanticResponse {
-    schema_version: u32,
-    semantic_masks: Vec<SemanticMaskWire>,
-}
-
-#[derive(Debug, Deserialize)]
-struct SceneClassificationResponse {
-    schema_version: u32,
-    scene_classification: SceneClassificationWire,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1926,78 +1478,6 @@ fn scene_scores_from_wire(wire: SceneClassificationWire) -> Result<AppleStyleSce
     }
     apple_style_scene_scores_from_vision_observations(&observations)
         .map_err(|error| RuntimeError::new("Apple Vision scene policy", error.to_string()))
-}
-
-#[derive(Debug, Deserialize)]
-struct GainMapWire {
-    pixel_format: u32,
-    width: u32,
-    height: u32,
-}
-
-#[derive(Debug, Deserialize)]
-struct ImagePropertiesWire {
-    width: u32,
-    height: u32,
-    orientation: Option<u32>,
-    focal_length_mm: Option<f64>,
-    focal_length_in_35mm_film: Option<f64>,
-    digital_zoom_ratio: Option<f64>,
-    lens_model: Option<String>,
-    f_number: Option<f64>,
-    #[serde(default)]
-    maker_apple_integer_dictionaries: BTreeMap<String, BTreeMap<String, i64>>,
-}
-
-impl From<ImagePropertiesWire> for AppleImageProperties {
-    fn from(value: ImagePropertiesWire) -> Self {
-        Self {
-            width: value.width,
-            height: value.height,
-            orientation: value.orientation,
-            focal_length_mm: value.focal_length_mm,
-            focal_length_in_35mm_film: value.focal_length_in_35mm_film,
-            digital_zoom_ratio: value.digital_zoom_ratio,
-            lens_model: value.lens_model,
-            f_number: value.f_number,
-            maker_apple_integer_dictionaries: value.maker_apple_integer_dictionaries,
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct SemanticMaskWire {
-    role: String,
-    width: u32,
-    height: u32,
-    pixel_format: u32,
-}
-
-#[derive(Debug, Deserialize)]
-struct AuxiliaryWire {
-    iso_gain_map: bool,
-    disparity: bool,
-    portrait_effects_matte: bool,
-    skin_matte: bool,
-    hair_matte: bool,
-    teeth_matte: bool,
-    glasses_matte: bool,
-    focus_metadata: bool,
-}
-
-impl From<AuxiliaryWire> for AppleImageAuxiliaryFacts {
-    fn from(value: AuxiliaryWire) -> Self {
-        Self {
-            iso_gain_map: value.iso_gain_map,
-            disparity: value.disparity,
-            portrait_effects_matte: value.portrait_effects_matte,
-            skin_matte: value.skin_matte,
-            hair_matte: value.hair_matte,
-            teeth_matte: value.teeth_matte,
-            glasses_matte: value.glasses_matte,
-            focus_metadata: value.focus_metadata,
-        }
-    }
 }
 
 fn validate_schema(schema_version: u32) -> Result<()> {
@@ -2070,18 +1550,24 @@ fn read_bounded_diagnostic(mut reader: impl Read) -> Vec<u8> {
     }
     diagnostic
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn image_properties_wire_is_platform_facts_only() {
-        let response: ImagePropertiesResponse = serde_json::from_slice(
+        #[derive(Deserialize)]
+        struct Envelope {
+            schema_version: u32,
+            image_properties: AppleImageProperties,
+        }
+        let response: Envelope = serde_json::from_slice(
             br#"{"schema_version":2,"image_properties":{"width":4032,"height":3024,"orientation":6,"focal_length_mm":8.67,"focal_length_in_35mm_film":48,"digital_zoom_ratio":2,"lens_model":"OPPO camera 24mm","f_number":1.8}}"#,
         )
         .unwrap();
         assert_eq!(response.schema_version, 2);
-        let properties: AppleImageProperties = response.image_properties.into();
+        let properties = response.image_properties;
         assert_eq!(properties.width, 4032);
         assert_eq!(properties.height, 3024);
         assert_eq!(properties.orientation, Some(6));
@@ -2091,7 +1577,11 @@ mod tests {
 
     #[test]
     fn scene_classification_wire_is_raw_and_rust_owns_bucketing() {
-        let response: SceneClassificationResponse = serde_json::from_slice(
+        #[derive(Deserialize)]
+        struct Envelope {
+            scene_classification: SceneClassificationWire,
+        }
+        let response: Envelope = serde_json::from_slice(
             br#"{"schema_version":2,"scene_classification":{"observations":[{"identifier":"meal","confidence":0.31},{"identifier":"dish","confidence":0.74},{"identifier":"sunrise","confidence":0.42},{"identifier":"room","confidence":0.55},{"identifier":"outdoor","confidence":0.63},{"identifier":"cat","confidence":0.99}],"request_class":"VNClassifyImageRequest","revision":3}}"#,
         )
         .unwrap();
@@ -2194,8 +1684,6 @@ done
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
 
         let client = AppleAdapterClient::new(&executable);
-        // Measure cleanup from a running session. Starting a shell under
-        // test-suite load must not consume the cleanup check's budget.
         assert_eq!(client.invoke(b"{}", DEFAULT_TIMEOUT).unwrap(), b"ready");
         let started = Instant::now();
         let failure = client.invoke(b"{}", DEFAULT_TIMEOUT).unwrap_err();

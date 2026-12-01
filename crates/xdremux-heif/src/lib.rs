@@ -4,6 +4,7 @@ mod canonical;
 mod data_information;
 mod direct;
 pub mod error;
+mod graph;
 mod hdr_metadata;
 mod native;
 mod orientation;
