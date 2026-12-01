@@ -1,4 +1,5 @@
 use crate::i18n::{message, Language};
+use crate::CliOutcome;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
@@ -12,28 +13,22 @@ const VALIDATE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Args)]
 pub(crate) struct ValidateArgs {
-    #[arg(help = "ISO HDR HEIC/HEIF, an Apple Live Photo pair member, or a PVT directory.")]
+    /// ISO HDR HEIC/HEIF, an Apple Live Photo pair member, or a PVT directory.
     #[arg(value_name = "INPUT")]
     input: PathBuf,
-    #[arg(help = "Emit one stable machine-readable validation document.")]
+    /// Emit one stable machine-readable validation document.
     #[arg(long)]
     json: bool,
-    #[arg(help = "Also require generated Photographic Styles and Texture data (macOS 27).")]
+    /// Also require generated Photographic Styles and Texture data (macOS 27).
     #[arg(long)]
     apple_styles: bool,
-    #[arg(
-        help = "Check numeric tone-map metadata and derived HDR colorimetry as well as the graph."
-    )]
+    /// Check numeric tone-map metadata and derived HDR colorimetry as well as the graph.
     #[arg(long)]
     semantic: bool,
-    #[arg(
-        help = "Validate a selected BT.2020 HDR profile, orientation, color and optional metadata."
-    )]
+    /// Validate a selected BT.2020 HDR profile, orientation, color and optional metadata.
     #[arg(long, value_name = "bt2020-pq|bt2020-hlg", value_parser = ["bt2020-pq", "bt2020-hlg"], conflicts_with = "apple_styles")]
     hdr_profile: Option<String>,
-    #[arg(
-        help = "Decode final-file samples and reconstruct relative linear BT.2020 pixels; requires an HDR profile."
-    )]
+    /// Decode final-file samples and reconstruct relative linear BT.2020 pixels; requires an HDR profile.
     #[arg(long, requires = "hdr_profile")]
     decode_hdr: bool,
 }
@@ -320,7 +315,7 @@ pub(crate) fn run(
     arguments: ValidateArgs,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
-) -> u8 {
+) -> CliOutcome {
     let profile = if let Some(name) = &arguments.hdr_profile {
         GainMapValidationProfile::Bt2020 {
             transfer: if name == "bt2020-pq" {
@@ -379,9 +374,9 @@ pub(crate) fn run(
                         "错误：无法写入验证结果：{error}"
                     )
                 );
-                return 1;
+                return CliOutcome::Failure;
             }
-            0
+            CliOutcome::Success
         }
         Err(error) if arguments.json => {
             let value = json!({
@@ -402,7 +397,7 @@ pub(crate) fn run(
                     )
                 );
             }
-            1
+            CliOutcome::Failure
         }
         Err(error) => {
             let _ = writeln!(
@@ -410,7 +405,7 @@ pub(crate) fn run(
                 "{}",
                 message!(language, "error: {error}", "错误：{error}")
             );
-            1
+            CliOutcome::Failure
         }
     }
 }

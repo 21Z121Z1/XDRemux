@@ -31,6 +31,31 @@ use xdremux_source::{
     SourceInspection,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CliOutcome {
+    Success,
+    Failure,
+    Usage,
+}
+
+impl CliOutcome {
+    pub(crate) const fn exit_code(self) -> u8 {
+        match self {
+            Self::Success => 0,
+            Self::Failure => 1,
+            Self::Usage => 2,
+        }
+    }
+
+    pub(crate) const fn from_success(success: bool) -> Self {
+        if success {
+            Self::Success
+        } else {
+            Self::Failure
+        }
+    }
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "xdremux",
@@ -39,7 +64,7 @@ use xdremux_source::{
     disable_help_subcommand = true
 )]
 struct Cli {
-    #[arg(help = "Human-readable language (en or zh-CN); JSON is never translated.")]
+    /// Human-readable language (en or zh-CN); JSON is never translated.
     #[arg(long, global = true, value_name = "LANG", value_parser = Language::parse)]
     lang: Option<Language>,
     #[command(subcommand)]
@@ -48,88 +73,74 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum RootCommand {
-    #[command(
-        about = "Redesign the HDR look of original Photographic Styles photos or a directory (macOS)."
-    )]
+    /// Redesign the HDR look of original Photographic Styles photos or a directory (macOS).
     HdrLook(hdr_look::HdrLookArgs),
-    #[command(
-        about = "Reconstruct relative scene HDR using a photo's embedded Photographic Styles resources (macOS)."
-    )]
+    /// Reconstruct relative scene HDR using a photo's embedded Photographic Styles resources (macOS).
     ReconstructStyles(reconstruct_styles::ReconstructStylesArgs),
-    #[command(about = "Inspect one input without converting it.")]
+    /// Inspect one input without converting it.
     Inspect(InspectArgs),
-    #[command(about = "Convert one supported source with the unified Rust engine/runtime.")]
+    /// Convert one supported source with the unified Rust engine/runtime.
     Convert(ConvertArgs),
-    #[command(about = "Convert a deterministic batch of supported assets.")]
+    /// Convert a deterministic batch of supported assets.
     Batch(BatchArgs),
-    #[command(about = "Classify photo assets and publish them into deterministic folders.")]
+    /// Classify photo assets and publish them into deterministic folders.
     Categorize(categorize::CategorizeArgs),
-    #[command(about = "Validate one canonical output without converting it.")]
+    /// Validate one canonical output without converting it.
     Validate(validate::ValidateArgs),
 }
 
 #[derive(Debug)]
 struct CinematicEnvelopeArgs {
+    /// Ordinary input video; it is never replaced.
     input: PathBuf,
+    /// New MOV output path; existing files are never replaced.
     output: PathBuf,
     options: xdremux_runtime::CinematicEnvelopeOptions,
 }
 
 #[derive(Debug, Args)]
 struct InspectArgs {
-    #[arg(help = "Input ProXDR HEIC or supported Motion Photo.")]
+    /// Input ProXDR HEIC or supported Motion Photo.
     #[arg(value_name = "INPUT")]
     input: PathBuf,
-    #[arg(help = "Emit the stable machine-readable inspection schema.")]
+    /// Emit the stable machine-readable inspection schema.
     #[arg(long)]
     json: bool,
 }
 
 #[derive(Debug, Args, Default)]
 struct ProductConversionArgs {
-    #[arg(
-        help = "Explicit HDR alternate encoding for ProXDR stills; compatible retains the default layout."
-    )]
+    /// Explicit HDR alternate encoding for ProXDR stills; compatible retains the default layout.
     #[arg(long, default_value = "compatible", value_name = "compatible|bt2020-pq|bt2020-hlg", conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_portrait_oppo", "apple_styles", "apple_cinematic"])]
     hdr_profile: HdrExportProfile,
-    #[arg(
-        help = "Live Photo container: pair (default) or pvt directory; other assets keep their format."
-    )]
+    /// Live Photo container: pair (default) or pvt directory; other assets keep their format.
     #[arg(long, default_value = "pair", value_name = "pair|pvt")]
     live_photo_output: LivePhotoOutput,
-    #[arg(
-        help = "Write the registered APP8 declaration into a two-image JPEG.",
-        long_help = "Write the registered APP8 declaration into a two-image JPEG.\n\nThe reduced-view offset is not yet confirmed by an independent producer sample, so this stays opt-in."
-    )]
+    /// Write the registered APP8 declaration into a two-image JPEG.
+    ///
+    /// The reduced-view offset is not yet confirmed by an independent producer
+    /// sample, so this stays opt-in.
     #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_portrait_oppo", "apple_styles", "apple_cinematic"])]
     jpeg_registered_metadata: bool,
-    #[arg(help = "Preserve compatibility with OPPO Gallery when converting ProXDR still images.")]
+    /// Preserve compatibility with OPPO Gallery when converting ProXDR still images.
     #[arg(long, conflicts_with_all = ["apple_portrait", "apple_portrait_oppo", "apple_styles", "apple_cinematic"])]
     oppo_compatible: bool,
-    #[arg(
-        help = "Preserve the complete Apple Portrait editing resource set using Vision semantics."
-    )]
+    /// Preserve the complete Apple Portrait editing resource set using Vision semantics.
     #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait_oppo", "apple_styles", "apple_cinematic"])]
     apple_portrait: bool,
-    #[arg(
-        help = "Use OPPO depth and available masks without Vision; reduced portrait effects (macOS)."
-    )]
+    /// Use OPPO depth and available masks without Vision; reduced portrait effects (macOS).
     #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_styles", "apple_cinematic"])]
     apple_portrait_oppo: bool,
-    #[arg(
-        help = "Generate Photographic Styles and Texture Styles for supported stills and Live Photos (macOS 27)."
-    )]
+    /// Generate Photographic Styles and Texture Styles for supported stills and Live Photos (macOS 27).
     #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_portrait_oppo", "apple_cinematic"])]
     apple_styles: bool,
-    #[arg(help = "Infer pending Cinematic editing metadata for ordinary video (macOS 27).")]
+    /// Infer pending Cinematic editing metadata for ordinary video (macOS 27).
     #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_portrait_oppo", "apple_styles"])]
     apple_cinematic: bool,
-    #[arg(
-        help = "Override recorded/automatically estimated Cinematic 35mm-equivalent focal length."
-    )]
+    /// Override recorded/automatically estimated Cinematic 35mm-equivalent focal length.
     #[arg(long, value_name = "MM", requires = "apple_cinematic")]
     focal_length_35mm: Option<f32>,
-    #[arg(help = "Assumed capture aperture for Cinematic rendering metadata.")]
+    /// Assumed capture aperture for Cinematic rendering metadata.
     #[arg(long, value_name = "F", requires = "apple_cinematic")]
     aperture: Option<f32>,
 }
@@ -193,15 +204,13 @@ impl ProductConversionArgs {
 #[derive(Debug, Args)]
 #[command(group(ArgGroup::new("motion_destination").multiple(true)))]
 struct ConvertArgs {
-    #[arg(help = "Input ProXDR, Motion Photo, or ordinary video with --apple-cinematic.")]
+    /// Input ProXDR, Motion Photo, or ordinary video with --apple-cinematic.
     #[arg(long, value_name = "INPUT")]
     input: PathBuf,
-    #[arg(help = "Output HEIC, MOV, or Google Motion Photo JPEG; Cinematic uses .xdremux.mov.")]
+    /// Output HEIC, MOV, or Google Motion Photo JPEG; Cinematic uses .xdremux.mov.
     #[arg(long, value_name = "OUTPUT")]
     output: Option<PathBuf>,
-    #[arg(
-        help = "Destination. `standard` and `google` are aliases of `android-standard`. Vendor targets publish a real file."
-    )]
+    /// Destination. `standard` and `google` are aliases of `android-standard`. Vendor targets publish a real file.
     #[arg(
         long,
         value_name = "TARGET",
@@ -209,7 +218,7 @@ struct ConvertArgs {
         conflicts_with_all = ["live_photo_output", "oppo_compatible"]
     )]
     target: Option<ConversionTarget>,
-    #[arg(help = "Motion Photo destination; Google targets produce one file without transcoding.")]
+    /// Motion Photo destination; Google targets produce one file without transcoding.
     #[arg(
         long,
         value_name = "apple-pair|apple-pvt|google-jpeg|google-heic",
@@ -217,23 +226,19 @@ struct ConvertArgs {
         conflicts_with = "live_photo_output"
     )]
     motion_target: Option<MotionOutputTarget>,
-    #[arg(help = "Companion Apple Live Photo MOV (requires a Google HEIC-capable destination).")]
+    /// Companion Apple Live Photo MOV (requires a Google HEIC-capable destination).
     #[arg(long, value_name = "MOV", requires = "motion_destination")]
     motion_video: Option<PathBuf>,
-    #[arg(help = "Preserve all video container bytes (the only supported mode).")]
+    /// Preserve all video container bytes (the only supported mode).
     #[arg(long, value_name = "preserve", requires = "motion_destination")]
     motion_video_compat: Option<MotionVideoCompatibility>,
-    #[arg(help = "Write a complete Google Motion Photo resource audit as JSON to stdout.")]
+    /// Write a complete Google Motion Photo resource audit as JSON to stdout.
     #[arg(long, requires = "motion_destination")]
     motion_report_json: bool,
-    #[arg(
-        help = "Continue after the unverified-target warning. Does not enable a missing encoder."
-    )]
+    /// Continue after the unverified-target warning. Does not enable a missing encoder.
     #[arg(long, requires = "target")]
     accept_unverified_target: bool,
-    #[arg(
-        help = "Use a source-bound fixed-view camera estimate; explicit --focal-length-35mm takes priority."
-    )]
+    /// Use a source-bound fixed-view camera estimate; explicit --focal-length-35mm takes priority.
     #[arg(long, value_name = "JSON", requires = "apple_cinematic")]
     cinematic_camera_estimate: Option<PathBuf>,
     #[command(flatten)]
@@ -273,24 +278,21 @@ fn parse_batch_jobs(raw: &str) -> Result<usize, String> {
 #[derive(Debug, Args)]
 #[command(group(ArgGroup::new("motion_destination").multiple(true)))]
 struct BatchArgs {
-    #[arg(help = "Explicit input file. Repeat to add multiple files.")]
+    /// Explicit input file. Repeat to add multiple files.
     #[arg(long = "input", value_name = "FILE")]
     inputs: Vec<PathBuf>,
-    #[arg(help = "Discover image inputs, or video inputs with --apple-cinematic. Repeatable.")]
+    /// Discover image inputs, or video inputs with --apple-cinematic. Repeatable.
     #[arg(long = "input-dir", value_name = "DIR")]
     input_dirs: Vec<PathBuf>,
-    #[arg(help = "Recurse below each input directory. Symlinks are never followed.")]
+    /// Recurse below each input directory. Symlinks are never followed.
     #[arg(long)]
     recursive: bool,
-    #[arg(
-        help = "Place generated HEIC or Cinematic MOV outputs in this directory.",
-        long_help = "Place generated HEIC or Cinematic MOV outputs in this directory.\n\nWhen omitted, each output is written beside its source with an .xdremux suffix."
-    )]
+    /// Place generated HEIC or Cinematic MOV outputs in this directory.
+    ///
+    /// When omitted, each output is written beside its source with an .xdremux suffix.
     #[arg(long, value_name = "DIR")]
     output_dir: Option<PathBuf>,
-    #[arg(
-        help = "Destination for every item. `standard` and `google` are aliases of `android-standard`."
-    )]
+    /// Destination for every item. `standard` and `google` are aliases of `android-standard`.
     #[arg(
         long,
         value_name = "TARGET",
@@ -298,7 +300,7 @@ struct BatchArgs {
         conflicts_with_all = ["live_photo_output", "oppo_compatible"]
     )]
     target: Option<ConversionTarget>,
-    #[arg(help = "Motion Photo destination: Apple pair/PVT or one Google JPEG/HEIC file.")]
+    /// Motion Photo destination: Apple pair/PVT or one Google JPEG/HEIC file.
     #[arg(
         long,
         value_name = "apple-pair|apple-pvt|google-jpeg|google-heic",
@@ -306,34 +308,29 @@ struct BatchArgs {
         conflicts_with = "live_photo_output"
     )]
     motion_target: Option<MotionOutputTarget>,
-    #[arg(help = "Preserve all video container bytes (the only supported mode).")]
+    /// Preserve all video container bytes (the only supported mode).
     #[arg(long, value_name = "preserve", requires = "motion_destination")]
     motion_video_compat: Option<MotionVideoCompatibility>,
-    #[arg(
-        help = "Continue after the unverified-target warning. Does not enable a missing encoder."
-    )]
+    /// Continue after the unverified-target warning. Does not enable a missing encoder.
     #[arg(long, requires = "target")]
     accept_unverified_target: bool,
-    #[arg(help = "Reuse a completed Live Photo pair only when durable source provenance matches.")]
+    /// Reuse a completed Live Photo pair only when durable source provenance matches.
     #[arg(long)]
     skip_existing: bool,
-    #[arg(
-        help = "Resume completed Live Photo work from the durable checkpoint and retry remaining items."
-    )]
+    /// Resume completed Live Photo work from the durable checkpoint and retry remaining items.
     #[arg(long)]
     resume: bool,
-    #[arg(
-        help = "Durable Motion Photo checkpoint base path.",
-        long_help = "Durable Motion Photo checkpoint base path.\n\nThe v4 journal is stored at this path with `.motion-photo.v4` appended."
-    )]
+    /// Durable Motion Photo checkpoint base path.
+    ///
+    /// The v4 journal is stored at this path with `.motion-photo.v4` appended.
     #[arg(long, value_name = "FILE")]
     checkpoint: Option<PathBuf>,
-    #[arg(help = "File converted assets by asset type and primary capture mode.")]
+    /// File converted assets by asset type and primary capture mode.
     #[arg(long)]
     categorize: bool,
     #[command(flatten)]
     product: ProductConversionArgs,
-    #[arg(help = "Maximum number of concurrent conversions; must be greater than zero.")]
+    /// Maximum number of concurrent conversions; must be greater than zero.
     #[arg(
         long,
         default_value_t = default_batch_jobs(),
@@ -341,7 +338,7 @@ struct BatchArgs {
         value_parser = parse_batch_jobs
     )]
     jobs: usize,
-    #[arg(help = "Emit one machine-readable JSON receipt instead of human progress.")]
+    /// Emit one machine-readable JSON receipt instead of human progress.
     #[arg(long)]
     json: bool,
 }
@@ -351,12 +348,18 @@ fn write_clap_error(
     error: clap::Error,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
-) -> u8 {
+) -> CliOutcome {
     let kind = error.kind();
-    let code = u8::try_from(error.exit_code()).unwrap_or(2);
+    let outcome = match error.exit_code() {
+        0 => CliOutcome::Success,
+        1 => CliOutcome::Failure,
+        _ => CliOutcome::Usage,
+    };
     let rendered = if language == Language::ZhCn
         && !matches!(kind, ErrorKind::DisplayHelp | ErrorKind::DisplayVersion)
     {
+        // Keep clap's exact argument/value diagnostics intact. Its underlying
+        // formatter is English; this CLI-owned context and help are localized.
         format!(
             "{}\n{error}",
             language.text(
@@ -373,11 +376,15 @@ fn write_clap_error(
         write!(stderr, "{rendered}")
     };
     if result.is_err() {
-        return 1;
+        return CliOutcome::Failure;
     }
-    code
+    outcome
 }
 
+/// Describe the HDR metadata the conversion carried from the source.
+///
+/// Values are reported as preserved source facts. Dynamic metadata is retained
+/// with syntax checks only; its display mapping is a separate capability.
 fn hdr_metadata_report(
     language: Language,
     metadata: &xdremux_engine::HdrMetadataPlan,
@@ -420,14 +427,14 @@ fn parse_cli(args: impl IntoIterator<Item = OsString>) -> Result<Cli, clap::Erro
     parse_cli_language(args, Language::En)
 }
 
-fn write_root_help(language: Language, stdout: &mut impl Write) -> u8 {
+fn write_root_help(language: Language, stdout: &mut impl Write) -> CliOutcome {
     let mut command = i18n::command(Cli::command(), language);
     match command
         .write_long_help(&mut *stdout)
         .and_then(|()| writeln!(stdout))
     {
-        Ok(()) => 0,
-        Err(_) => 1,
+        Ok(()) => CliOutcome::Success,
+        Err(_) => CliOutcome::Failure,
     }
 }
 
@@ -582,7 +589,7 @@ fn run_inspect(
     json: bool,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
-) -> u8 {
+) -> CliOutcome {
     let inspection = match inspect_path(&input) {
         Ok(value) => value,
         Err(error) => {
@@ -591,7 +598,7 @@ fn run_inspect(
                 "{}",
                 message!(language, "error: {error}", "错误：{error}")
             );
-            return 1;
+            return CliOutcome::Failure;
         }
     };
 
@@ -612,11 +619,12 @@ fn run_inspect(
                 "错误：无法写入输出：{error}"
             )
         );
-        return 1;
+        return CliOutcome::Failure;
     }
-    0
+    CliOutcome::Success
 }
 
+/// Convert a standalone ISO dual-layer HEIF through the standard graph path.
 fn convert_iso_heif(
     language: Language,
     source: &[u8],
@@ -625,7 +633,7 @@ fn convert_iso_heif(
     request: ConversionRequest,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
-) -> u8 {
+) -> CliOutcome {
     let output = output.cloned().unwrap_or_else(|| input.to_path_buf());
     let request = ConversionRequest {
         container: container_for_output(&output),
@@ -640,7 +648,7 @@ fn convert_iso_heif(
                 "{}",
                 message!(language, "error: {error}", "错误：{error}")
             );
-            return 1;
+            return CliOutcome::Failure;
         }
     };
     let printed = if output == input {
@@ -671,7 +679,7 @@ fn convert_iso_heif(
         let _ = writeln!(stdout, "{line}");
     }
     match printed {
-        Ok(()) => 0,
+        Ok(()) => CliOutcome::Success,
         Err(error) => {
             let _ = writeln!(
                 stderr,
@@ -682,11 +690,15 @@ fn convert_iso_heif(
                     "错误：无法写入输出：{error}"
                 )
             );
-            1
+            CliOutcome::Failure
         }
     }
 }
 
+/// Select the output container from the requested file extension.
+///
+/// Every other extension keeps the historical HEIF output, so an existing
+/// command that writes an unusual suffix keeps its behavior.
 fn container_for_output(output: &Path) -> xdremux_engine::OutputContainer {
     match output.extension().and_then(|value| value.to_str()) {
         Some(extension)
@@ -826,7 +838,7 @@ fn emit_android_motion_receipt(
     receipt: AndroidMotionPhotoFileReceipt,
     json_report: bool,
     stdout: &mut impl Write,
-) -> u8 {
+) -> CliOutcome {
     if json_report {
         let resources = receipt
             .resources
@@ -886,9 +898,9 @@ fn emit_android_motion_receipt(
             "motion_video_copies": 1,
         });
         if serde_json::to_writer_pretty(&mut *stdout, &document).is_err() {
-            return 1;
+            return CliOutcome::Failure;
         }
-        return if writeln!(stdout).is_ok() { 0 } else { 1 };
+        return CliOutcome::from_success(writeln!(stdout).is_ok());
     }
     if writeln!(
         stdout,
@@ -903,7 +915,7 @@ fn emit_android_motion_receipt(
     )
     .is_err()
     {
-        return 1;
+        return CliOutcome::Failure;
     }
     let carried = if receipt.vendor_metadata.carried_attributes.is_empty() {
         message!(language, "none", "无")
@@ -924,9 +936,9 @@ fn emit_android_motion_receipt(
     )
     .is_ok()
     {
-        0
+        CliOutcome::Success
     } else {
-        1
+        CliOutcome::Failure
     }
 }
 
@@ -1035,9 +1047,9 @@ fn plan_cli_motion(
     plan
 }
 
-fn confirm_target(language: Language, accept: bool, stderr: &mut impl Write) -> u8 {
+fn confirm_target(language: Language, accept: bool, stderr: &mut impl Write) -> CliOutcome {
     if accept {
-        return 0;
+        return CliOutcome::Success;
     }
     if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         let _ = writeln!(
@@ -1053,7 +1065,7 @@ fn confirm_target(language: Language, accept: bool, stderr: &mut impl Write) -> 
         if std::io::stdin().read_line(&mut answer).is_ok() {
             let answer = answer.trim();
             if answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes") {
-                return 0;
+                return CliOutcome::Success;
             }
         }
     }
@@ -1066,7 +1078,7 @@ fn confirm_target(language: Language, accept: bool, stderr: &mut impl Write) -> 
             "写入前已停止。非交互运行需要 --accept-unverified-target 才接受此风险。该选项不能启用尚不存在的编码器"
         )
     );
-    1
+    CliOutcome::Failure
 }
 
 fn run_convert(
@@ -1074,7 +1086,7 @@ fn run_convert(
     arguments: ConvertArgs,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
-) -> u8 {
+) -> CliOutcome {
     let selected_motion_target = arguments.motion_target.or_else(|| {
         arguments
             .target
@@ -1095,7 +1107,7 @@ fn run_convert(
                 "错误：Apple 编辑功能需要 --target apple"
             )
         );
-        return 1;
+        return CliOutcome::Failure;
     }
     if (arguments.motion_video.is_some()
         && !matches!(
@@ -1115,7 +1127,7 @@ fn run_convert(
         let _ = writeln!(stderr, "{}", message!(language,
             "error: --motion-video requires google-heic; video compatibility and JSON reports require a Google target",
             "错误：--motion-video 必须使用 google-heic；视频兼容策略及 JSON 报告仅支持 Google 输出目标"));
-        return 1;
+        return CliOutcome::Failure;
     }
     if arguments.product.apple_cinematic && arguments.motion_target.is_some() {
         let _ = writeln!(
@@ -1127,7 +1139,7 @@ fn run_convert(
                 "错误：--motion-target 仅适用于 Motion Photo 输入"
             )
         );
-        return 1;
+        return CliOutcome::Failure;
     }
     if let Err(error) = reject_package_input(&arguments.input) {
         let _ = writeln!(
@@ -1135,7 +1147,7 @@ fn run_convert(
             "{}",
             message!(language, "error: {error}", "错误：{error}")
         );
-        return 1;
+        return CliOutcome::Failure;
     }
     if arguments.product.apple_cinematic {
         let options = arguments.cinematic_options();
@@ -1183,7 +1195,7 @@ fn run_convert(
                     input.display()
                 )
             );
-            return 1;
+            return CliOutcome::Failure;
         }
     };
 
@@ -1199,8 +1211,10 @@ fn run_convert(
             target_preflight(ConversionTarget::Huawei, true, true),
             stderr,
         );
-        if confirm_target(language, arguments.accept_unverified_target, stderr) != 0 {
-            return 1;
+        if confirm_target(language, arguments.accept_unverified_target, stderr)
+            != CliOutcome::Success
+        {
+            return CliOutcome::Failure;
         }
         let output = output.unwrap_or_else(|| {
             default_google_motion_output(&input, MotionOutputTarget::GoogleHeic)
@@ -1228,7 +1242,7 @@ fn run_convert(
                     "{}",
                     message!(language, "error: {error}", "错误：{error}")
                 );
-                1
+                CliOutcome::Failure
             }
         };
     }
@@ -1241,18 +1255,18 @@ fn run_convert(
                     "{}",
                     message!(language, "error: {error}", "错误：{error}")
                 );
-                return 1;
+                return CliOutcome::Failure;
             }
         };
         if apple_portrait || apple_styles || request.apple_features.any() {
             let _ = writeln!(stderr, "{}", message!(language,
                 "error: Apple editing features cannot be combined with an Android Motion Photo output",
                 "错误：Apple 编辑功能不能与 Android Motion Photo 输出组合"));
-            return 1;
+            return CliOutcome::Failure;
         }
         if let Err(error) = reject_package_input(&movie_path) {
             let _ = writeln!(stderr, "error: {error}");
-            return 1;
+            return CliOutcome::Failure;
         }
         if input == movie_path
             || (fs::canonicalize(&input).is_ok()
@@ -1262,7 +1276,7 @@ fn run_convert(
                 stderr,
                 "error: Apple still and movie inputs must be distinct files"
             );
-            return 1;
+            return CliOutcome::Failure;
         }
         let movie = match fs::read(&movie_path) {
             Ok(value) => value,
@@ -1272,7 +1286,7 @@ fn run_convert(
                     "error: could not read {}: {error}",
                     movie_path.display()
                 );
-                return 1;
+                return CliOutcome::Failure;
             }
         };
         let target = MotionOutputTarget::GoogleHeic;
@@ -1286,8 +1300,10 @@ fn run_convert(
                 stderr,
             );
             print_target_preflight(language, destination, plan, stderr);
-            if confirm_target(language, arguments.accept_unverified_target, stderr) != 0 {
-                return 1;
+            if confirm_target(language, arguments.accept_unverified_target, stderr)
+                != CliOutcome::Success
+            {
+                return CliOutcome::Failure;
             }
         }
         let output = output.unwrap_or_else(|| default_google_motion_output(&input, target));
@@ -1323,7 +1339,7 @@ fn run_convert(
                     "{}",
                     message!(language, "error: {error}", "错误：{error}")
                 );
-                1
+                CliOutcome::Failure
             }
         };
     }
@@ -1331,6 +1347,8 @@ fn run_convert(
     let asset = match probe_bytes(&source) {
         Ok(value) => value,
         Err(error) => {
+            // A standalone ISO dual-layer HEIF has no vendor extension block,
+            // so vendor detection fails before the standard graph is tried.
             if xdremux_runtime::analyze_iso_heif(&source).is_ok() {
                 return convert_iso_heif(
                     language,
@@ -1347,7 +1365,7 @@ fn run_convert(
                 "{}",
                 message!(language, "error: {error}", "错误：{error}")
             );
-            return 1;
+            return CliOutcome::Failure;
         }
     };
     let result = match &asset {
@@ -1361,7 +1379,7 @@ fn run_convert(
                         "{}",
                         message!(language, "error: {error}", "错误：{error}")
                     );
-                    return 1;
+                    return CliOutcome::Failure;
                 }
             };
             if apple_portrait {
@@ -1374,7 +1392,7 @@ fn run_convert(
                         "错误：Apple Portrait 需要 ProXDR 静态照片"
                     )
                 );
-                return 1;
+                return CliOutcome::Failure;
             }
             if let Some(destination) = arguments.target {
                 let heic =
@@ -1388,8 +1406,10 @@ fn run_convert(
                     stderr,
                 );
                 print_target_preflight(language, destination, plan, stderr);
-                if confirm_target(language, arguments.accept_unverified_target, stderr) != 0 {
-                    return 1;
+                if confirm_target(language, arguments.accept_unverified_target, stderr)
+                    != CliOutcome::Success
+                {
+                    return CliOutcome::Failure;
                 }
             }
             let resolved_motion_target = match motion_target {
@@ -1401,7 +1421,7 @@ fn run_convert(
                             "{}",
                             message!(language, "error: {error}", "错误：{error}")
                         );
-                        return 1;
+                        return CliOutcome::Failure;
                     }
                 },
                 None => None,
@@ -1442,7 +1462,7 @@ fn run_convert(
                             "{}",
                             message!(language, "error: {error}", "错误：{error}")
                         );
-                        1
+                        CliOutcome::Failure
                     }
                 };
             }
@@ -1468,7 +1488,7 @@ fn run_convert(
                                 "{}",
                                 message!(language, "error: {error}", "错误：{error}")
                             );
-                            return 1;
+                            return CliOutcome::Failure;
                         }
                     }
                 }
@@ -1483,7 +1503,7 @@ fn run_convert(
                             "错误：实况风格需要 Apple 适配器"
                         )
                     );
-                    return 1;
+                    return CliOutcome::Failure;
                 }
             } else {
                 runtime.convert_motion_photo_file_with_request(&source, &input, &output, request)
@@ -1509,8 +1529,8 @@ fn run_convert(
                                 package.display()
                             )
                         ) {
-                            Ok(()) => 0,
-                            Err(_) => 1,
+                            Ok(()) => CliOutcome::Success,
+                            Err(_) => CliOutcome::Failure,
                         };
                     }
                     writeln!(
@@ -1532,7 +1552,7 @@ fn run_convert(
                         "{}",
                         message!(language, "error: {error}", "错误：{error}")
                     );
-                    return 1;
+                    return CliOutcome::Failure;
                 }
             }
         }
@@ -1550,7 +1570,7 @@ fn run_convert(
                         "错误：--motion-target 仅适用于 Motion Photo 输入"
                     )
                 );
-                return 1;
+                return CliOutcome::Failure;
             }
             request = match target_request(arguments.target, TargetAssetKind::ProXdr, request) {
                 Ok(request) => request,
@@ -1560,7 +1580,7 @@ fn run_convert(
                         "{}",
                         message!(language, "error: {error}", "错误：{error}")
                     );
-                    return 1;
+                    return CliOutcome::Failure;
                 }
             };
             if let Some(path) = &output {
@@ -1570,7 +1590,7 @@ fn run_convert(
                         "{}",
                         message!(language, "error: {error}", "错误：{error}")
                     );
-                    return 1;
+                    return CliOutcome::Failure;
                 }
             }
             let output = output.unwrap_or_else(|| {
@@ -1595,7 +1615,7 @@ fn run_convert(
                                 "{}",
                                 message!(language, "error: {error}", "错误：{error}")
                             );
-                            return 1;
+                            return CliOutcome::Failure;
                         }
                     };
                     match runtime.convert_apple_portrait_file_with_profile(
@@ -1633,14 +1653,14 @@ fn run_convert(
                                 "{}",
                                 message!(language, "error: {error}", "错误：{error}")
                             );
-                            return 1;
+                            return CliOutcome::Failure;
                         }
                     }
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
                     let _ = writeln!(stderr, "{}", message!(language, "error: Portrait conversion requires macOS ImageIO/Core Image; the complete profile also requires Vision semantics", "错误：Portrait 转换需要 macOS ImageIO/Core Image；完整模式还需要 Vision 语义能力"));
-                    return 1;
+                    return CliOutcome::Failure;
                 }
             } else if apple_styles {
                 #[cfg(target_os = "macos")]
@@ -1653,7 +1673,7 @@ fn run_convert(
                                 "{}",
                                 message!(language, "error: {error}", "错误：{error}")
                             );
-                            return 1;
+                            return CliOutcome::Failure;
                         }
                     };
                     match runtime.convert_apple_photographic_styles_file(&adapter, &source, &output)
@@ -1687,7 +1707,7 @@ fn run_convert(
                                 "{}",
                                 message!(language, "error: {error}", "错误：{error}")
                             );
-                            return 1;
+                            return CliOutcome::Failure;
                         }
                     }
                 }
@@ -1702,7 +1722,7 @@ fn run_convert(
                             "错误：--apple-styles 需要 macOS ImageIO/Vision 能力"
                         )
                     );
-                    return 1;
+                    return CliOutcome::Failure;
                 }
             } else {
                 let receipt = match runtime.convert_proxdr_file(&source, &output, request, |_| {}) {
@@ -1713,7 +1733,7 @@ fn run_convert(
                             "{}",
                             message!(language, "error: {error}", "错误：{error}")
                         );
-                        return 1;
+                        return CliOutcome::Failure;
                     }
                 };
                 let printed = if output == input {
@@ -1757,9 +1777,9 @@ fn run_convert(
                 "错误：无法写入输出：{error}"
             )
         );
-        return 1;
+        return CliOutcome::Failure;
     }
-    0
+    CliOutcome::Success
 }
 
 fn run_cinematic_envelope(
@@ -1767,7 +1787,7 @@ fn run_cinematic_envelope(
     arguments: CinematicEnvelopeArgs,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
-) -> u8 {
+) -> CliOutcome {
     #[cfg(target_os = "macos")]
     {
         let adapter = match resolve_apple_adapter_executable() {
@@ -1778,7 +1798,7 @@ fn run_cinematic_envelope(
                     "{}",
                     message!(language, "error: {error}", "错误：{error}")
                 );
-                return 1;
+                return CliOutcome::Failure;
             }
         };
         match PortableRuntime::new().generate_cinematic_envelope_file(
@@ -1845,7 +1865,7 @@ fn run_cinematic_envelope(
                         receipt.disparity_track_written
                     )
                 );
-                0
+                CliOutcome::Success
             }
             Err(error) => {
                 let _ = writeln!(
@@ -1853,7 +1873,7 @@ fn run_cinematic_envelope(
                     "{}",
                     message!(language, "error: {error}", "错误：{error}")
                 );
-                1
+                CliOutcome::Failure
             }
         }
     }
@@ -1874,7 +1894,7 @@ fn run_cinematic_envelope(
                 "错误：--apple-cinematic 需要 macOS 和 Apple Cinematic 框架"
             )
         );
-        1
+        CliOutcome::Failure
     }
 }
 
@@ -2058,7 +2078,7 @@ fn run_batch(
     arguments: BatchArgs,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
-) -> u8 {
+) -> CliOutcome {
     let selected_motion_target = arguments.motion_target.or_else(|| {
         arguments
             .target
@@ -2079,7 +2099,7 @@ fn run_batch(
                 "错误：Apple 编辑功能需要 --target apple"
             )
         );
-        return 2;
+        return CliOutcome::Usage;
     }
     if arguments.motion_video_compat.is_some()
         && !matches!(
@@ -2100,7 +2120,7 @@ fn run_batch(
                 "错误：--motion-video-compat 需要 Google Motion Photo 输出目标"
             )
         );
-        return 2;
+        return CliOutcome::Usage;
     }
     if arguments.product.apple_cinematic && arguments.motion_target.is_some() {
         let _ = writeln!(
@@ -2112,7 +2132,7 @@ fn run_batch(
                 "错误：--motion-target 不能与 --apple-cinematic 组合"
             )
         );
-        return 2;
+        return CliOutcome::Usage;
     }
     if arguments.product.apple_cinematic
         && (arguments.resume
@@ -2124,7 +2144,7 @@ fn run_batch(
             stderr,
             "{}", message!(language, "error: --apple-cinematic does not support photo categorization or Live Photo checkpoint/resume options", "错误：--apple-cinematic 不支持照片分类或 Live Photo 检查点/恢复选项")
         );
-        return 2;
+        return CliOutcome::Usage;
     }
     let inputs = match discover_batch_inputs(&arguments) {
         Ok(inputs) => inputs,
@@ -2134,7 +2154,7 @@ fn run_batch(
                 "{}",
                 message!(language, "error: {error}", "错误：{error}")
             );
-            return 2;
+            return CliOutcome::Usage;
         }
     };
     if let Some(destination) = arguments.target {
@@ -2164,9 +2184,10 @@ fn run_batch(
             print_target_preflight(language, destination, plan, stderr);
         }
         if requires_confirmation
-            && confirm_target(language, arguments.accept_unverified_target, stderr) != 0
+            && confirm_target(language, arguments.accept_unverified_target, stderr)
+                != CliOutcome::Success
         {
-            return 1;
+            return CliOutcome::Failure;
         }
     }
     let reuse_existing = arguments.skip_existing || arguments.resume;
@@ -2180,7 +2201,7 @@ fn run_batch(
     };
     if reuse_existing && checkpoint_path.is_none() {
         let _ = writeln!(stderr, "{}", message!(language, "error: --skip-existing/--resume requires --output-dir or --checkpoint for durable provenance", "错误：--skip-existing/--resume 需要 --output-dir 或 --checkpoint 来保存持久化来源记录"));
-        return 2;
+        return CliOutcome::Usage;
     }
     let plan_options = BatchPlanOptions {
         output_dir: arguments.output_dir.clone(),
@@ -2206,7 +2227,7 @@ fn run_batch(
                 "{}",
                 message!(language, "error: {error}", "错误：{error}")
             );
-            return 2;
+            return CliOutcome::Usage;
         }
     };
 
@@ -2226,14 +2247,14 @@ fn run_batch(
                         "{}",
                         message!(language, "error: {error}", "错误：{error}")
                     );
-                    return 1;
+                    return CliOutcome::Failure;
                 }
             }
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = writeln!(stderr, "{}", message!(language, "error: Apple feature intents require macOS ImageIO/Vision/Core Image capabilities", "错误：Apple 功能需要 macOS ImageIO/Vision/Core Image 能力"));
-            return 1;
+            return CliOutcome::Failure;
         }
     } else {
         None
@@ -2309,7 +2330,7 @@ fn run_batch(
                         "错误：无法写入 batch JSON：{error}"
                     )
                 );
-                return 1;
+                return CliOutcome::Failure;
             }
         }
     } else {
@@ -2388,7 +2409,7 @@ fn run_batch(
         );
     }
 
-    u8::from(!receipt.is_success())
+    CliOutcome::from_success(receipt.is_success())
 }
 
 pub fn run_from<I, S>(args: I, stdout: &mut impl Write, stderr: &mut impl Write) -> u8
@@ -2399,14 +2420,14 @@ where
     let args = args.into_iter().map(Into::into).collect::<Vec<_>>();
     let language = i18n::resolve(&args, |name| std::env::var_os(name));
     if args.is_empty() {
-        return write_root_help(language, stdout);
+        return write_root_help(language, stdout).exit_code();
     }
     let cli = match parse_cli_language(args, language) {
         Ok(cli) => cli,
-        Err(error) => return write_clap_error(language, error, stdout, stderr),
+        Err(error) => return write_clap_error(language, error, stdout, stderr).exit_code(),
     };
     let language = cli.lang.unwrap_or(language);
-    match cli.command {
+    let outcome = match cli.command {
         RootCommand::HdrLook(arguments) => hdr_look::run(language, arguments, stdout, stderr),
         RootCommand::ReconstructStyles(arguments) => {
             reconstruct_styles::run(arguments, stdout, stderr)
@@ -2418,7 +2439,8 @@ where
         RootCommand::Batch(arguments) => run_batch(language, arguments, stdout, stderr),
         RootCommand::Categorize(arguments) => categorize::run(language, arguments, stdout, stderr),
         RootCommand::Validate(arguments) => validate::run(language, arguments, stdout, stderr),
-    }
+    };
+    outcome.exit_code()
 }
 
 #[cfg(test)]
@@ -3035,5 +3057,14 @@ mod tests {
     #[test]
     fn clap_command_definition_is_internally_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn cli_outcome_maps_to_expected_exit_codes() {
+        assert_eq!(CliOutcome::Success.exit_code(), 0);
+        assert_eq!(CliOutcome::Failure.exit_code(), 1);
+        assert_eq!(CliOutcome::Usage.exit_code(), 2);
+        assert_eq!(CliOutcome::from_success(true), CliOutcome::Success);
+        assert_eq!(CliOutcome::from_success(false), CliOutcome::Failure);
     }
 }

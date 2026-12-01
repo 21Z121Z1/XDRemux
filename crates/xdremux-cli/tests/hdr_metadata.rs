@@ -35,14 +35,9 @@ const HDRGM_XMP: &[u8] = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
 </x:xmpmeta>
 <?xpacket end="w"?>"#;
 
-fn fixture(path: &str) -> Vec<u8> {
-    fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures")
-            .join(path),
-    )
-    .unwrap()
-}
+#[path = "../../test_support/fixture_bytes.rs"]
+mod fixture_bytes;
+use fixture_bytes::fixture;
 
 fn unique_dir() -> PathBuf {
     let stamp = SystemTime::now()

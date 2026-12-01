@@ -2,33 +2,30 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use crate::i18n::Language;
+use crate::CliOutcome;
 use clap::Args;
 
 #[derive(Debug, Args)]
 pub(super) struct HdrLookArgs {
-    #[arg(help = "Original Photographic Styles HEIC/HEIF photos or directories.")]
+    /// Original Photographic Styles HEIC/HEIF photos or directories.
     #[arg(required = true, value_name = "INPUT")]
     inputs: Vec<PathBuf>,
-    #[arg(help = "New output directory; default is a new HDR-Look folder beside the first input.")]
+    /// New output directory; default is a new HDR-Look folder beside the first input.
     #[arg(long, value_name = "DIR")]
     output_dir: Option<PathBuf>,
-    #[arg(
-        help = "Search subdirectories without following symlinks or processing generated outputs."
-    )]
+    /// Search subdirectories without following symlinks or processing generated outputs.
     #[arg(long)]
     recursive: bool,
-    #[arg(help = "HDR display headroom, as a peak/reference-white ratio.")]
+    /// HDR display headroom, as a peak/reference-white ratio.
     #[arg(long,default_value_t=8,value_parser=clap::value_parser!(u32).range(2..=8))]
     headroom: u32,
-    #[arg(help = "Zero uses original pixels; otherwise limit processing and Gain Map long edge.")]
+    /// Zero uses original pixels; otherwise limit processing and Gain Map long edge.
     #[arg(long, default_value_t = 0, value_name = "PIXELS")]
     max_edge: u32,
-    #[arg(
-        help = "List planned inputs and outputs without writing files or calling the native adapter."
-    )]
+    /// List planned inputs and outputs without writing files or calling the native adapter.
     #[arg(long)]
     dry_run: bool,
-    #[arg(help = "Emit results as JSON on stdout; no report files are saved.")]
+    /// Emit results as JSON on stdout; no report files are saved.
     #[arg(long)]
     json: bool,
 }
@@ -38,7 +35,7 @@ pub(super) fn run(
     args: HdrLookArgs,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
-) -> u8 {
+) -> CliOutcome {
     let plan = match xdremux_runtime::plan_hdr_look(
         &args.inputs,
         args.output_dir.as_deref(),
@@ -49,13 +46,13 @@ pub(super) fn run(
         Ok(plan) => plan,
         Err(e) => {
             let _ = writeln!(stderr, "error: {e}");
-            return 2;
+            return CliOutcome::Usage;
         }
     };
     if args.dry_run {
-        return u8::from(
-            serde_json::to_writer_pretty(&mut *stdout, &plan).is_err() || writeln!(stdout).is_err(),
-        );
+        let ok =
+            serde_json::to_writer_pretty(&mut *stdout, &plan).is_ok() && writeln!(stdout).is_ok();
+        return CliOutcome::from_success(ok);
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -67,7 +64,7 @@ pub(super) fn run(
                 "HDR look 需要 Apple Silicon 和 macOS 27 或更新版本"
             )
         );
-        1
+        CliOutcome::Failure
     }
     #[cfg(target_os = "macos")]
     {
@@ -75,15 +72,14 @@ pub(super) fn run(
             Ok(path) => path,
             Err(e) => {
                 let _ = writeln!(stderr, "error: {e}");
-                return 1;
+                return CliOutcome::Failure;
             }
         };
         let receipt = match xdremux_runtime::render_hdr_look(&plan, &adapter, |index, row| {
             if !args.json {
-                let status = if row.status == "success" {
-                    language.text("done", "完成")
-                } else {
-                    language.text("failed", "失败")
+                let status = match row.status {
+                    xdremux_runtime::HdrLookStatus::Success => language.text("done", "完成"),
+                    xdremux_runtime::HdrLookStatus::Failed => language.text("failed", "失败"),
                 };
                 let _ = writeln!(
                     stderr,
@@ -101,7 +97,7 @@ pub(super) fn run(
             Ok(receipt) => receipt,
             Err(e) => {
                 let _ = writeln!(stderr, "error: {e}");
-                return 1;
+                return CliOutcome::Failure;
             }
         };
         let written = if args.json {
@@ -118,7 +114,7 @@ pub(super) fn run(
                 receipt.failures
             )
         };
-        u8::from(receipt.failures > 0 || written.is_err())
+        CliOutcome::from_success(receipt.failures == 0 && written.is_ok())
     }
 }
 

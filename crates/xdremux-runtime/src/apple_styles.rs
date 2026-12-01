@@ -60,6 +60,11 @@ fn profile_stage(profile: &mut Option<Instant>, stage: &'static str) {
     }
 }
 
+// Apple ImageIO accepts the Styles auxiliary graph only when these resources
+// use the Main10 4:2:0 contract. These bytes are the checked-in neutral Style
+// Delta protocol resource already validated by the native consumer probe
+// (VideoToolbox Main10, 0.5 RGB, keyframe-only). They are a protocol fixture,
+// not a photo-specific payload or a product fallback.
 const NEUTRAL_STYLE_DELTA_ITEM_PAYLOAD: &[u8] = &[
     0x00, 0x00, 0x00, 0x97, 0x28, 0x01, 0xaf, 0x84, 0x09, 0x95, 0x53, 0x30, 0xee, 0xee, 0xcc, 0xcc,
     0xd0, 0xf5, 0x98, 0x1e, 0x2f, 0x16, 0x75, 0x47, 0x56, 0x83, 0x56, 0x00, 0x01, 0xd3, 0x9b, 0x87,
@@ -105,6 +110,12 @@ fn verified_neutral_style_delta() -> Result<(&'static [u8], &'static [u8])> {
     Ok((NEUTRAL_STYLE_DELTA_ITEM_PAYLOAD, NEUTRAL_STYLE_DELTA_HVCC))
 }
 
+/// Execute the Rust-owned Styles transaction.
+///
+/// The adapter supplies only Apple framework observations and codec/write
+/// primitives. Rust derives the scene raster, tone curve, metadata, style
+/// coefficients, HEIF graph, validation, and atomic publication as one
+/// source-bound operation.
 pub(crate) fn convert_file(
     runtime: &PortableRuntime,
     executable: impl AsRef<Path>,
@@ -127,6 +138,9 @@ pub(crate) fn convert_file(
         .prefix(".xdremux-styles-")
         .tempdir_in(parent)
         .map_err(|error| RuntimeError::external("Photographic Styles staging", error))?;
+    // Build the standard HDR base in memory so an in-place Styles conversion
+    // cannot publish an intermediate file. The request is intentionally
+    // feature-neutral: this operation owns the Styles graph separately.
     let product_base = runtime
         .convert_proxdr_bytes(source, xdremux_engine::ConversionRequest::default(), |_| {})?
         .bytes;
@@ -377,6 +391,9 @@ fn assemble_on_base(
             "ImageIO orientation exceeds the portable wire range",
         )
     })?;
+    // Key c is the primary-image guide mean. Key d is the linear-thumbnail
+    // guide mean. The consumer upsamples each with its guided filter and mixes
+    // them; these maps are not multiplied onto luminance.
     let tone_light_map = apple_style_light_map(&AppleStyleLightMapRequest {
         luma: &scene_rasters.base_luminance,
         width: scene_rasters.width,
@@ -428,6 +445,9 @@ fn assemble_on_base(
     .map_err(|error| RuntimeError::external("Photographic Styles metadata", error))?;
     profile_stage(profile, "style_metadata");
 
+    // Validate the exact Rust-owned key-1 resource at the private consumer
+    // boundary before assembling the final file. The adapter cannot choose
+    // style data or alter the property-list policy.
     adapter.semantic_style_properties_facts(&style_properties, &style_data)?;
     profile_stage(profile, "native_style_properties");
 
@@ -462,6 +482,9 @@ fn assemble_on_base(
         RuntimeError::external("Photographic Styles HDR structural validation", error)
     })?;
 
+    // Inspect the exact final bytes, not the intermediate scaffold or the
+    // coefficient plist. An older adapter that ignores the additive metadata
+    // request must fail here before it can replace an existing output.
     let final_path = staging.join("final-styles.heic");
     fs::write(&final_path, &assembled).map_err(|error| {
         RuntimeError::external("Photographic Styles final metadata staging", error)
@@ -796,6 +819,8 @@ fn derive_style_scene_from_linear_images(
     gain_map_maximum_stops: f32,
     maximum_edge: u32,
 ) -> Result<StyleSceneRasters> {
+    // Thumbnail reduction happens only after the gain is applied at the base
+    // resolution. Both images use the same linear-light area footprint.
     let base_image = area_resize_linear_rgb(full_sdr, maximum_edge)
         .map_err(|error| RuntimeError::external("Photographic Styles Linear Thumbnail", error))?;
     let hdr_image = area_resize_linear_rgb(full_hdr, maximum_edge)
@@ -851,6 +876,8 @@ fn derive_style_scene_from_linear_images(
         .iter()
         .map(|value| *value / linear_metadata.baseline_exposure)
         .collect::<Vec<_>>();
+    // S in the consumer is the decoded thumbnail after one base-gain multiply.
+    // The extra exposure E is a render parameter, so it stays out of this code.
     let thumbnail_codes = hdr_rgb
         .iter()
         .map(|value| {
@@ -937,6 +964,9 @@ pub(crate) fn scene_linear_pair(
     let input = work.path().join("source.heic");
     fs::write(&input, source)
         .map_err(|error| RuntimeError::external("scene color management source", error))?;
+    // ImageIO/Core Image honors the base ICC/nclx, the tmap alternate colorimetry
+    // and use_base_colour_space. It reconstructs before converting both images
+    // to extended-linear P3. Keep the full resolution and float precision here.
     let facts = adapter.styles_primitive(&json!({
         "schema_version": 2, "operation": "styles-readback",
         "input_path": input, "output_path": work.path(),
@@ -986,6 +1016,8 @@ pub(crate) fn scene_rgb_from_native(
         ));
     }
     let mut samples = Vec::with_capacity(width * height * 3);
+    // CIContext bitmap rows already run top-down, independently of the
+    // lower-left coordinate origin used for render bounds.
     for pixel in bytes.as_chunks::<16>().0 {
         for component in pixel[..12].as_chunks::<4>().0 {
             let value = f32::from_le_bytes(*component);
@@ -1018,6 +1050,10 @@ fn linear_thumbnail_raster(scene: &StyleSceneRasters) -> Result<LinearThumbnailC
             .map_err(|error| {
                 RuntimeError::external("Photographic Styles Linear Thumbnail", error)
             })?;
+    // Keep display order here; the caller restores coded order before encode.
+    // The
+    // samples are Apple Log codes at 16-bit, not RGB8 and not a different
+    // transfer function.
     let width = u32::try_from(scene.width).map_err(|_| {
         RuntimeError::new("Photographic Styles Linear Thumbnail", "width exceeds u32")
     })?;
@@ -1049,6 +1085,11 @@ fn source_derived_style_data(scene: &StyleSceneRasters) -> Result<Vec<u8>> {
             "source-derived style raster geometry or values are invalid",
         ));
     }
+    // Photos applies key 1 to the displayed primary. Fitting the primary onto
+    // thumbnail codes puts the gain-map ratio through a bounded 12×9 quadratic.
+    // That solve clamps cross-channel terms and paints a color grid. Standard
+    // keeps the identity polynomial. The linear thumbnail and key 3 still carry
+    // the scene and the global tone curve.
     apple_style_standard_key1(
         scene.width,
         scene.height,
@@ -1432,6 +1473,7 @@ mod tests {
         for y in 0..height {
             for x in 0..width {
                 let index = (y * width + x) * 3;
+                // 40 + 6 * 12 + 4 * 8 = 144, so the level fits in one byte.
                 let level = u8::try_from(40 + (x % 7) * 12 + (y % 5) * 8).unwrap();
                 let warm = x > width / 2;
                 base[index] = if warm { level.min(220) } else { level / 2 };
@@ -1560,6 +1602,8 @@ mod tests {
         let Some(executable) = std::env::var_os("XDREMUX_APPLE_ADAPTER_TEST_EXECUTABLE") else {
             return;
         };
+        // Encode a known top-down HEIF raster, independently of CIImage's raw
+        // bitmap initializer: red on top, blue on the bottom.
         let data = (0..320)
             .flat_map(|y| {
                 if y < 160 {
@@ -1646,6 +1690,7 @@ mod tests {
         .unwrap();
         let p3_icc = xdremux_format::jpeg_icc_profile(&jpeg).unwrap().unwrap();
         let adapter = AppleAdapterClient::new(executable);
+        // The second case is saturated Display P3 red, outside sRGB.
         for (icc, expected_red) in [
             (None, [0.822_461_97_f32, 0.033_194_2, 0.017_082_63]),
             (Some(p3_icc), [1.0, 0.0, 0.0]),
@@ -1684,6 +1729,10 @@ mod tests {
             let work = tempfile::tempdir().unwrap();
             let pair = scene_linear_pair(&adapter, &source, work.path(), 64).unwrap();
             let i = (32 * 64 + 32) * 3;
+            // Independently derived from the sRGB and Display P3 D65 xy primaries:
+            // P3 = inverse(P3_to_XYZ) * sRGB_to_XYZ * [1,0,0]. Gain is applied
+            // in sRGB first. Applying the unequal gains after conversion gives
+            // different green/blue values; treating the source as P3 gives zero.
             for (component, coefficient) in expected_red.iter().enumerate() {
                 assert!((pair.sdr[i + component] - coefficient).abs() < 0.015);
                 assert!(
@@ -1944,6 +1993,9 @@ mod tests {
             (2, 2, 12)
         );
         assert_eq!(thumbnail.data.len(), 24);
+        // Independent scalar reconstruction verifies channel order, exposure,
+        // and position. There is no display rotation in this storage raster.
+        // Gamma is 1, so the ISO reciprocal exponent matches code ^ gamma.
         for index in 0..12 {
             let channel = index % 3;
             let sdr = f64::from(base.data[index]) / 255.0;
@@ -1979,6 +2031,8 @@ mod tests {
                 let offset = row * stride + usize::from(code) * 3;
                 pixels[offset..offset + 3].copy_from_slice(&channels);
                 for channel in channels {
+                    // Preserve the original scalar operation at runtime, even
+                    // in optimized builds; do not constant-fold the reference.
                     let encoded = std::hint::black_box(f32::from(channel) / 255.0);
                     expected.push(if encoded <= 0.040_45 {
                         encoded / 12.92
@@ -2028,6 +2082,10 @@ mod tests {
         let scale = xdremux_hdr::resolve(&parameters, xdremux_hdr::ExtractionMode::Uhdr).unwrap();
         let scene = derive_style_scene(&base, &gain, &scale, 2).unwrap();
         assert_eq!((scene.width, scene.height), (2, 2));
+        // The black source pixel shares a 2x1 footprint with a white pixel.
+        // Full-resolution gain application then area averaging yields 1.
+        // Downsampling the SDR first with nearest sampling keeps only white
+        // and stays at 2.
         assert!((scene.hdr_rgb[0] - 1.0).abs() < 1.0e-5);
         assert!((scene.hdr_rgb[3] - 2.0).abs() < 1.0e-5);
     }
@@ -2093,7 +2151,10 @@ mod tests {
     #[test]
     fn single_idr_payload_converts_annex_b_to_length_prefixed_item_data() {
         let annex_b = [
-            0, 0, 0, 1, 64, 1, 2, 3, 0, 0, 1, 66, 4, 5, 0, 0, 0, 1, 78, 6, 0, 0, 0, 1, 0x26, 7,
+            0, 0, 0, 1, 64, 1, 2, 3, // VPS
+            0, 0, 1, 66, 4, 5, // SPS
+            0, 0, 0, 1, 78, 6, // prefix SEI, not an IDR
+            0, 0, 0, 1, 0x26, 7, // IDR type 19
         ];
         assert_eq!(single_idr_payload(&annex_b).unwrap(), [0, 0, 0, 2, 0x26, 7]);
     }
