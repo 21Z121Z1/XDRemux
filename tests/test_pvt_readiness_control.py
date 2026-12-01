@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -193,6 +194,8 @@ class ReadinessControlTests(unittest.TestCase):
             root = Path(raw)
             m = ControlModel(root, 'inventory-timeout')
             host_commands = []
+            original_run = subprocess.run
+            boot_observer = os.environ.get('XDREMUX_PVT_BOOT_STATUS')
             def owned_process(argv, cwd, stdout_path, stderr_path, **kwargs):
                 stdout_path.write_bytes(b''); stderr_path.write_bytes(b'')
                 if stdout_path.stem == 'host-simulator-log':
@@ -204,6 +207,8 @@ class ReadinessControlTests(unittest.TestCase):
                 stdout_path.write_bytes(result.stdout)
                 return {'exit_code': result.returncode}
             def host_command(argv, **kwargs):
+                if boot_observer and argv == [boot_observer, m.uuid]:
+                    return original_run(argv, **kwargs)
                 self.assertEqual(argv, ['/usr/bin/vm_stat'])
                 return subprocess.CompletedProcess(argv, 0, b'', b'')
             original_exec = control.importlib.util.module_from_spec

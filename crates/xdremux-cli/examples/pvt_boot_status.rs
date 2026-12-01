@@ -12,9 +12,7 @@ fn header(line: &str) -> Option<&str> {
     let rest = line.strip_prefix("Monitoring boot status for ")?;
     let (name, suffix) = rest.rsplit_once(" (")?;
     let id = suffix.strip_suffix(").")?;
-    if !name.is_empty()
-        && id.len() == 36
-        && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+    if !name.is_empty() && id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
     {
         Some(id)
     } else {
@@ -113,7 +111,9 @@ fn observe(raw: &[u8], owned: &str) -> Value {
         && last.status == "4294967295"
         && last.message == "Finished"
         && message_remainder.trim().is_empty()
-        && lines[last_line + 1..].iter().all(|line| line.trim().is_empty())
+        && lines[last_line + 1..]
+            .iter()
+            .all(|line| line.trim().is_empty())
     {
         facts["state"] = json!("completed");
         if let Some(fields) = facts.as_object_mut() {
@@ -126,7 +126,9 @@ fn observe(raw: &[u8], owned: &str) -> Value {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let owned = std::env::args().nth(1).ok_or("owned simulator UDID is required")?;
+    let owned = std::env::args()
+        .nth(1)
+        .ok_or("owned simulator UDID is required")?;
     let mut raw = Vec::new();
     io::stdin().read_to_end(&mut raw)?;
     serde_json::to_writer(io::stdout().lock(), &observe(&raw, &owned))?;
@@ -149,7 +151,8 @@ mod tests {
 
     #[test]
     fn actual_terminal_migration_failure_remains_blocked() {
-        let bytes = include_bytes!("../../../tests/fixtures/pvt_boot_status/data-migration-failed.stdout");
+        let bytes =
+            include_bytes!("../../../tests/fixtures/pvt_boot_status/data-migration-failed.stdout");
         let receipt = observe(bytes, "481E73B6-B8CB-49EC-9C8F-42C86B91A2E2");
         assert_eq!(receipt["state"], "blocked");
         assert_eq!(receipt["status"], 3);

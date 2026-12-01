@@ -28,9 +28,7 @@ fn git(args: &[&str]) -> Result<Vec<u8>> {
 fn oid(raw: Vec<u8>) -> Result<String> {
     let text = String::from_utf8(raw).map_err(|error| error.to_string())?;
     let value = text.trim();
-    if !matches!(value.len(), 40 | 64)
-        || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
+    if !matches!(value.len(), 40 | 64) || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("expected Git object identity".into());
     }
     Ok(value.to_owned())
@@ -58,7 +56,9 @@ fn records(raw: &[u8]) -> Vec<String> {
 fn flags(value: &Value) -> bool {
     value.as_object().is_some_and(|map| {
         map.len() == REQUIRED.len()
-            && REQUIRED.iter().all(|key| map.get(*key) == Some(&Value::Bool(true)))
+            && REQUIRED
+                .iter()
+                .all(|key| map.get(*key) == Some(&Value::Bool(true)))
     })
 }
 
@@ -124,7 +124,10 @@ mod tests {
 
     #[test]
     fn preserves_nul_delimited_path_bytes() {
-        assert_eq!(records(b"a\nb\0bad-\xff.rs\0"), ["610a62", "6261642dff2e7273"]);
+        assert_eq!(
+            records(b"a\nb\0bad-\xff.rs\0"),
+            ["610a62", "6261642dff2e7273"]
+        );
     }
 
     #[test]

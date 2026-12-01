@@ -110,24 +110,19 @@ jobs:
             2>&1 | tee artifacts/performance/apple-adapter-build.log
           echo "XDREMUX_PERF_APPLE_ADAPTER=$(swift build -c release --show-bin-path)/xdremux-apple-adapter" >> "$GITHUB_ENV"
 
-      - name: Check Rust numeric performance budget parity
+      - name: Test the Rust performance helpers
         shell: bash
         run: |
-          cargo test --locked --release -p xdremux-cli --example performance_numeric
+          cargo test --locked --release -p xdremux-cli \
+            --example performance_numeric --example performance_measure
           test -x target/release/examples/performance_numeric
-          XDREMUX_PERF_NUMERIC="$GITHUB_WORKSPACE/target/release/examples/performance_numeric" \
-            python3 -m unittest tests.test_performance_budget -v
-
-      - name: Verify Rust timing primitive on the native runner
-        shell: bash
-        run: |
-          cargo test --locked --release -p xdremux-cli --example performance_measure
           test -x target/release/examples/performance_measure
-          XDREMUX_PERF_MEASURE="$GITHUB_WORKSPACE/target/release/examples/performance_measure" \
-            python3 -m unittest tests.test_product_benchmark.ProductBenchmarkTests.test_rust_timing_primitive_preserves_process_and_rss_contract -v
 
-      - name: Check performance policy
+      - name: Check performance policy and Rust parity
         shell: bash
+        env:
+          XDREMUX_PERF_NUMERIC: ${{ github.workspace }}/target/release/examples/performance_numeric
+          XDREMUX_PERF_MEASURE: ${{ github.workspace }}/target/release/examples/performance_measure
         run: |
           python3 -m unittest \
             tests.test_performance_design \
