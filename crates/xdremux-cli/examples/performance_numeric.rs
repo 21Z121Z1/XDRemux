@@ -32,7 +32,10 @@ fn load(path: &Path, version: u64) -> Result<Value> {
     let value: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     if value["schema_version"].as_u64() != Some(version) {
-        return Err(format!("{} requires schema_version {version}", path.display()));
+        return Err(format!(
+            "{} requires schema_version {version}",
+            path.display()
+        ));
     }
     Ok(value)
 }
@@ -82,7 +85,9 @@ fn verify_summary(case: &Value, iterations: u64, name: &str) -> Result<()> {
         .as_array()
         .ok_or_else(|| format!("{name}: samples must be an array"))?;
     if iterations < 5 || u64::try_from(samples.len()).ok() != Some(iterations) {
-        return Err(format!("{name}: actual sample count differs from declared measurements"));
+        return Err(format!(
+            "{name}: actual sample count differs from declared measurements"
+        ));
     }
     let mut wall = Vec::with_capacity(samples.len());
     let mut rss = Vec::with_capacity(samples.len());
@@ -91,9 +96,14 @@ fn verify_summary(case: &Value, iterations: u64, name: &str) -> Result<()> {
             || sample["status"] != "validated"
             || sample["process_return_code"].as_u64() != Some(0)
         {
-            return Err(format!("{name}: sample {index} did not complete successfully"));
+            return Err(format!(
+                "{name}: sample {index} did not complete successfully"
+            ));
         }
-        let elapsed = number(&sample["wall_seconds"], &format!("{name} sample wall_seconds"))?;
+        let elapsed = number(
+            &sample["wall_seconds"],
+            &format!("{name} sample wall_seconds"),
+        )?;
         if elapsed == 0.0 {
             return Err(format!("{name}: sample wall_seconds must be positive"));
         }
@@ -164,21 +174,43 @@ impl Limits {
             None => self.wall_fraction,
         };
         for (metric, observed_metric, scale, fraction, absolute, unit) in [
-            ("median_wall_seconds", "median_wall_seconds", 1.0, wall_fraction, self.wall_absolute, "s"),
-            ("p95_wall_seconds", "p95_wall_seconds", 1.0, wall_fraction, self.wall_absolute, "s"),
-            ("max_peak_rss_mib", "max_peak_rss_bytes", MIB, self.rss_fraction, self.rss_absolute, "MiB"),
+            (
+                "median_wall_seconds",
+                "median_wall_seconds",
+                1.0,
+                wall_fraction,
+                self.wall_absolute,
+                "s",
+            ),
+            (
+                "p95_wall_seconds",
+                "p95_wall_seconds",
+                1.0,
+                wall_fraction,
+                self.wall_absolute,
+                "s",
+            ),
+            (
+                "max_peak_rss_mib",
+                "max_peak_rss_bytes",
+                MIB,
+                self.rss_fraction,
+                self.rss_absolute,
+                "MiB",
+            ),
         ] {
             let reference = number(&reference[metric], &format!("{name} {metric} reference"))?;
-            let observed =
-                number(&current[observed_metric], &format!("{name} {metric} current"))? / scale;
+            let observed = number(
+                &current[observed_metric],
+                &format!("{name} {metric} current"),
+            )? / scale;
             let limit = (reference * (1.0 + fraction)).max(reference + absolute);
             println!(
                 "  {name} {metric}: observed={observed:.3}{unit} reference={reference:.3}{unit} budget={limit:.3}{unit}"
             );
             if observed > limit {
-                let message = format!(
-                    "{name} {metric} regressed: {observed:.3}{unit} > {limit:.3}{unit}"
-                );
+                let message =
+                    format!("{name} {metric} regressed: {observed:.3}{unit} > {limit:.3}{unit}");
                 if advisory {
                     verdict.warnings.push(message);
                 } else {
@@ -210,7 +242,10 @@ fn evaluate(args: &Args) -> Result<Verdict> {
         return Err("performance baseline cases must be non-empty".into());
     }
     let mut cases = BTreeMap::new();
-    for case in measured["cases"].as_array().ok_or("benchmark cases must be an array")? {
+    for case in measured["cases"]
+        .as_array()
+        .ok_or("benchmark cases must be an array")?
+    {
         let name = case["name"].as_str().ok_or("benchmark case needs a name")?;
         if cases.insert(name, case).is_some() {
             return Err(format!("benchmark contains duplicate case {name}"));
@@ -225,9 +260,17 @@ fn evaluate(args: &Args) -> Result<Verdict> {
     for (name, reference) in references {
         match cases.get(name.as_str()) {
             Some(current) => {
-                limits.compare_case(name, reference, current, args.advisory_timing, &mut verdict)?;
+                limits.compare_case(
+                    name,
+                    reference,
+                    current,
+                    args.advisory_timing,
+                    &mut verdict,
+                )?;
             }
-            None => verdict.failures.push(format!("missing benchmark case {name}")),
+            None => verdict
+                .failures
+                .push(format!("missing benchmark case {name}")),
         }
     }
     println!("Apple adapter structural launch budget:");
@@ -239,10 +282,14 @@ fn evaluate(args: &Args) -> Result<Verdict> {
                 let actual = count(value, &format!("{name} launch count"))?;
                 println!("  {name}: observed={actual} max={limit}");
                 if actual > limit {
-                    verdict.failures.push(format!("{name} helper launches regressed: {actual} > {limit}"));
+                    verdict.failures.push(format!(
+                        "{name} helper launches regressed: {actual} > {limit}"
+                    ));
                 }
             }
-            None => verdict.failures.push(format!("missing Apple launch-count case {name}")),
+            None => verdict
+                .failures
+                .push(format!("missing Apple launch-count case {name}")),
         }
     }
     Ok(verdict)

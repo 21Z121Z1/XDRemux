@@ -112,7 +112,7 @@ jobs:
         shell: bash
         run: |
           cargo test --locked --release -p xdremux-cli --example performance_numeric
-          cargo build --locked --release -p xdremux-cli --example performance_numeric
+          test -x target/release/examples/performance_numeric
           XDREMUX_PERF_NUMERIC="$GITHUB_WORKSPACE/target/release/examples/performance_numeric" \
             python3 -m unittest tests.test_performance_budget.PerformanceBudgetTests.test_rust_numeric_budget_parity -v
 
