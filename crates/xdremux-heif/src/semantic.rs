@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use xdremux_format::isobmff::{
-    make_box, make_iinf_box, make_iloc_box, make_ipma_box, make_iref_box, parse_boxes, IlocEntry,
-    IlocExtent, IpmaAssociation, IpmaEntry, IrefEntry, ParsedMeta, PropertyInfo, IDAT, IINF, ILOC,
-    INFE, IPCO, IPMA, IPRP, IREF, MDAT, META,
+    make_box, make_iinf_box, make_iloc_box, make_ipma_box, make_iref_box, parse_boxes, BoxHeader,
+    IlocEntry, IlocExtent, IpmaAssociation, IpmaEntry, IrefEntry, ParsedMeta, PropertyInfo, IDAT,
+    IINF, ILOC, INFE, IPCO, IPMA, IPRP, IREF, MDAT, META,
 };
 use xdremux_format::FourCC;
 

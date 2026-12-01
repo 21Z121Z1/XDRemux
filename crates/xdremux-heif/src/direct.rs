@@ -3,9 +3,9 @@ use std::collections::{HashMap, HashSet};
 use xdremux_format::isobmff::{
     make_box, make_full_box, make_iinf_box, make_iloc_box, make_infe_box, make_ipma_box,
     make_iref_box, make_irot_box, make_ispe_box, parse_boxes, parse_iinf, parse_iloc,
-    parse_ipco_properties, parse_ipma, parse_iref, parse_pitm, scan_top_level_boxes, IlocEntry,
-    IlocExtent, IpmaAssociation, IpmaEntry, IrefEntry, ItemInfo, PropertyInfo, FTYP, IDAT, IINF,
-    ILOC, IPMA, IPRP, IREF, MDAT, META, PITM,
+    parse_ipco_properties, parse_ipma, parse_iref, parse_pitm, scan_top_level_boxes, BoxHeader,
+    IlocEntry, IlocExtent, IpmaAssociation, IpmaEntry, IrefEntry, ItemInfo, PropertyInfo, FTYP,
+    IDAT, IINF, ILOC, IPMA, IPRP, IREF, MDAT, META, PITM,
 };
 use xdremux_format::{parse_hvcc_profile, ChromaSampling, FourCC};
 
