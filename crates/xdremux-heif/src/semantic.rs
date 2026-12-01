@@ -10,9 +10,19 @@ use xdremux_format::FourCC;
 use crate::error::{HeifError, Result};
 use crate::graph::{
     associated_properties, child, find_single_item, find_tmap, invalid, item_info, item_location,
-    item_payload, parse_graph, property_index_of_kind, raw_box, raw_property, Graph, AUXC, AUXL,
-    CDSC, CLAP, COLR, DIMG, EXIF, GRID, HVC1, HVCC, IMIR, IROT, ISPE, MIME, PIXI, PREM, TMAP,
+    item_payload, parse_graph, property_index_of_kind, Graph, AUXC, AUXL, CDSC, CLAP, COLR, DIMG,
+    EXIF, GRID, HVC1, HVCC, IMIR, IROT, ISPE, MIME, PIXI, PREM, TMAP,
 };
+
+fn raw_box<'a>(data: &'a [u8], header: &BoxHeader, context: &str) -> Result<&'a [u8]> {
+    data.get(header.box_range())
+        .ok_or_else(|| invalid(format!("{context} box is outside input")))
+}
+
+fn raw_property<'a>(data: &'a [u8], property: &PropertyInfo) -> Result<&'a [u8]> {
+    data.get(property.box_range.clone())
+        .ok_or_else(|| invalid(format!("property {} is outside input", property.index)))
+}
 
 fn normalized_source_location(
     data: &[u8],

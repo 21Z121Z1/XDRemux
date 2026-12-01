@@ -87,9 +87,15 @@ pub(crate) fn ensure_canonical_data_information_box(source: &[u8]) -> Result<Vec
         .find(|header| header.kind == ILOC)
         .ok_or_else(|| invalid("canonical HEIF output has no iloc box"))?;
 
-    let output = rewrite_meta_and_relocate_iloc(source, &top, &meta, mdat, iloc_header, |iloc| {
-        rebuild_meta_with_dinf(source, meta_header, &meta_children, iloc)
-    })?;
+    let output = rewrite_meta_and_relocate_iloc(
+        source,
+        &top,
+        &meta,
+        mdat,
+        iloc_header,
+        "DataInformation",
+        |iloc| rebuild_meta_with_dinf(source, meta_header, &meta_children, iloc),
+    )?;
 
     let reparsed_top = scan_top_level_boxes(&output)?;
     let reparsed_meta = reparsed_top

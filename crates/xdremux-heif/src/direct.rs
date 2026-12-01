@@ -11,11 +11,26 @@ use xdremux_format::{parse_hvcc_profile, ChromaSampling, FourCC};
 
 use crate::error::Result;
 use crate::graph::{
-    build_tmap_ftyp as build_ftyp, ceil_div, child, invalid, make_grid_payload, raw_box,
-    raw_property, ALTR, AUXL, CDSC, COLR, DIMG, EXIF, GRID, GRPL, HVC1, HVCC, IMIR, IROT, ISPE,
-    JPEG, MIME, PIXI, TMAP,
+    build_tmap_ftyp, ceil_div, invalid, raw_box, raw_property, ALTR, AUXL, CDSC, COLR, DIMG, EXIF,
+    GRID, GRPL, HVC1, HVCC, IMIR, IROT, ISPE, JPEG, MIME, PIXI, TMAP,
 };
 use xdremux_format::isobmff::IPCO;
+
+fn child<'a>(children: &'a [BoxHeader], kind: FourCC, context: &str) -> Result<&'a BoxHeader> {
+    children
+        .iter()
+        .find(|header| header.kind == kind)
+        .ok_or_else(|| {
+            invalid(format!(
+                "direct HEVC Gain Map source {context}/{} missing",
+                kind
+            ))
+        })
+}
+
+fn make_grid_payload(rows: u32, columns: u32, width: u32, height: u32) -> Result<Vec<u8>> {
+    crate::graph::make_grid_payload(rows, columns, width, height, "HEIF")
+}
 
 const COLR_SRGB_BOX: &[u8] = &[
     0x00, 0x00, 0x00, 0x13, 0x63, 0x6f, 0x6c, 0x72, 0x6e, 0x63, 0x6c, 0x78, 0x00, 0x02, 0x00, 0x02,
@@ -984,7 +999,7 @@ pub fn replace_private_jpeg_gain_map_with_hevc_tiles(
         });
     }
 
-    let ftyp_part = build_ftyp(source, ftyp)?;
+    let ftyp_part = build_tmap_ftyp(source, ftyp, false)?;
     let meta_full_header = source
         .get(meta.data_start..meta_children_start)
         .ok_or_else(|| invalid("meta full-box header is outside source"))?;

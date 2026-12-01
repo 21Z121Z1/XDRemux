@@ -446,9 +446,15 @@ fn normalize_consumer_graph(source: &[u8]) -> Result<Vec<u8>> {
         structure.tmap_item_id,
     )?;
     let grpl = build_consumer_grpl(source, &meta, &meta_children, &structure)?;
-    let output = rewrite_meta_and_relocate_iloc(source, &top, &meta, mdat, iloc_header, |iloc| {
-        rebuild_meta(source, meta_header, &meta_children, iloc, &iref, &grpl)
-    })?;
+    let output = rewrite_meta_and_relocate_iloc(
+        source,
+        &top,
+        &meta,
+        mdat,
+        iloc_header,
+        "consumer",
+        |iloc| rebuild_meta(source, meta_header, &meta_children, iloc, &iref, &grpl),
+    )?;
 
     validate_consumer_graph(&output, &structure)?;
     crate::validation::validate_gain_map_structure(&output)?;

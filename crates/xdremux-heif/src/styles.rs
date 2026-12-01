@@ -12,11 +12,22 @@ use crate::error::Result;
 #[cfg(test)]
 use crate::graph::TMAP;
 use crate::graph::{
-    append_property, child, ensure_u32, existing_idat_payload, invalid, make_grid_payload,
-    normalized_existing_location, one_top_level,
+    child, existing_idat_payload, invalid, normalized_existing_location, one_top_level,
     property_index_of_kind as associated_property_index, raw_box, raw_property, AUXC, AUXL, CDSC,
     COLR, DIMG, DINF, GRID, GRPL, HDLR, HVC1, HVCC, IMIR, IROT, PITM, PIXI, URI,
 };
+
+fn append_property(output: &mut Vec<u8>, next_index: &mut u16, raw: &[u8]) -> Result<u16> {
+    crate::graph::append_property(output, next_index, raw, "Photographic Styles")
+}
+
+fn make_grid_payload(rows: u32, columns: u32, width: u32, height: u32) -> Result<Vec<u8>> {
+    crate::graph::make_grid_payload(rows, columns, width, height, "Photographic Styles")
+}
+
+fn ensure_u32(value: u64, context: &str) -> Result<()> {
+    crate::graph::ensure_u32(value, context, "32-bit iloc support")
+}
 
 const STYLE_METADATA_URI: &[u8] = b"tag:apple.com,2023:photo:metadata:styles";
 const STYLE_DELTA_AUX_TYPE: &[u8] = b"tag:apple.com,2023:photo:aux:styledeltamap";

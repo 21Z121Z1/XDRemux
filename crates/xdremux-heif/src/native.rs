@@ -12,11 +12,22 @@ use xdremux_metadata::{HdrStaticMetadata, HdrTransfer};
 use crate::direct::{DirectHevcGainMap, GainMapChannels};
 use crate::error::Result;
 use crate::graph::{
-    append_property, build_tmap_ftyp as build_ftyp, ceil_div, child, ensure_u32,
-    existing_idat_payload, invalid, make_grid_payload, normalized_existing_location, one_top_level,
-    property_index_of_kind as associated_property_index, raw_box, raw_property, AUXC, AUXL, CDSC,
-    COLR, DIMG, GRID, HVC1, HVCC, IMIR, IROT, ISPE, MIME, PIXI, TMAP,
+    build_tmap_ftyp, ceil_div, child, existing_idat_payload, invalid, normalized_existing_location,
+    one_top_level, property_index_of_kind as associated_property_index, raw_box, raw_property, AUXC,
+    AUXL, CDSC, COLR, DIMG, GRID, HVC1, HVCC, IMIR, IROT, ISPE, MIME, PIXI, TMAP,
 };
+
+fn append_property(output: &mut Vec<u8>, next_index: &mut u16, raw: &[u8]) -> Result<u16> {
+    crate::graph::append_property(output, next_index, raw, "native HEIF")
+}
+
+fn make_grid_payload(rows: u32, columns: u32, width: u32, height: u32) -> Result<Vec<u8>> {
+    crate::graph::make_grid_payload(rows, columns, width, height, "native HEIF")
+}
+
+fn ensure_u32(value: u64, context: &str) -> Result<()> {
+    crate::graph::ensure_u32(value, context, "the current 32-bit iloc contract")
+}
 
 const ISO_21496_AUX_TYPE: &[u8] = b"urn:iso:std:iso:ts:21496:-1\0";
 
@@ -1178,7 +1189,7 @@ pub fn assemble_iso_gain_map_heif(
         &idat,
     )?;
 
-    let ftyp_part = build_ftyp(source, ftyp)?;
+    let ftyp_part = build_tmap_ftyp(source, ftyp, true)?;
     let original_mdat_payload = source
         .get(mdat.payload_range())
         .ok_or_else(|| invalid("source mdat payload is outside source"))?;

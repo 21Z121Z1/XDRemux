@@ -41,12 +41,12 @@ pub(crate) fn invalid(message: impl Into<String>) -> HeifError {
 
 pub(crate) fn raw_box<'a>(data: &'a [u8], header: &BoxHeader, context: &str) -> Result<&'a [u8]> {
     data.get(header.box_range())
-        .ok_or_else(|| invalid(format!("{context} box is outside input")))
+        .ok_or_else(|| invalid(format!("{context} box is outside source")))
 }
 
 pub(crate) fn raw_property<'a>(data: &'a [u8], property: &PropertyInfo) -> Result<&'a [u8]> {
     data.get(property.box_range.clone())
-        .ok_or_else(|| invalid(format!("property {} is outside input", property.index)))
+        .ok_or_else(|| invalid(format!("property {} is outside source", property.index)))
 }
 
 pub(crate) fn one_top_level<'a>(
@@ -241,16 +241,13 @@ pub(crate) fn item_payload(
     Ok(payload)
 }
 
-pub(crate) fn associated_properties(
-    meta: &ParsedMeta,
-    item_id: u32,
-) -> Result<Vec<IpmaAssociation>> {
+pub(crate) fn associated_properties(meta: &ParsedMeta, item_id: u32) -> Result<Vec<IpmaAssociation>> {
     meta.ipma
         .entries
         .iter()
         .find(|entry| entry.item_id == item_id)
         .map(|entry| entry.associations.clone())
-        .ok_or_else(|| invalid(format!("item {item_id} has no ipma entry")))
+        .ok_or_else(|| invalid(format!("semantic scaffold item {item_id} has no ipma entry")))
 }
 
 pub(crate) fn property_index_of_kind(meta: &ParsedMeta, item_id: u32, kind: FourCC) -> Option<u16> {
@@ -281,9 +278,10 @@ pub(crate) fn make_grid_payload(
     columns: u32,
     width: u32,
     height: u32,
+    owner: &str,
 ) -> Result<Vec<u8>> {
     if !(1..=256).contains(&rows) || !(1..=256).contains(&columns) || width == 0 || height == 0 {
-        return Err(invalid("invalid HEIF grid geometry"));
+        return Err(invalid(format!("invalid {owner} grid geometry")));
     }
     let large = width > u32::from(u16::MAX) || height > u32::from(u16::MAX);
     let mut payload = vec![0, u8::from(large), (rows - 1) as u8, (columns - 1) as u8];
@@ -349,9 +347,9 @@ pub(crate) fn normalized_existing_location(
     })
 }
 
-pub(crate) fn ensure_u32(value: u64, context: &str) -> Result<()> {
+pub(crate) fn ensure_u32(value: u64, context: &str, limit: &str) -> Result<()> {
     if value > u64::from(u32::MAX) {
-        return Err(invalid(format!("{context} exceeds 32-bit iloc support")));
+        return Err(invalid(format!("{context} exceeds {limit}")));
     }
     Ok(())
 }
@@ -360,22 +358,27 @@ pub(crate) fn append_property(
     output: &mut Vec<u8>,
     next_index: &mut u16,
     raw: &[u8],
+    owner: &str,
 ) -> Result<u16> {
     if *next_index == 0 || *next_index > 0x7fff {
-        return Err(invalid("HEIF property index exceeds 15 bits"));
+        return Err(invalid(format!("{owner} property index exceeds 15 bits")));
     }
     let index = *next_index;
     output.extend_from_slice(raw);
     *next_index = next_index
         .checked_add(1)
-        .ok_or_else(|| invalid("HEIF property index overflows"))?;
+        .ok_or_else(|| invalid(format!("{owner} property index overflows")))?;
     Ok(index)
 }
 
-pub(crate) fn build_tmap_ftyp(source: &[u8], ftyp: &BoxHeader) -> Result<Vec<u8>> {
+// Direct ProXDR and native HEIF have distinct historical brand-layout admission rules.
+pub(crate) fn build_tmap_ftyp(source: &[u8], ftyp: &BoxHeader, strict: bool) -> Result<Vec<u8>> {
     let payload = source
         .get(ftyp.payload_range())
         .ok_or_else(|| invalid("ftyp payload is outside source"))?;
+    if strict && (payload.len() < 8 || !(payload.len() - 8).is_multiple_of(4)) {
+        return Err(invalid("ftyp payload has invalid brand layout"));
+    }
     if payload.len() < 8 {
         return Err(invalid(
             "ftyp payload is shorter than major brand/minor version",
@@ -407,6 +410,7 @@ fn relocated_iloc_entries(
     meta: &ParsedMeta,
     mdat: &BoxHeader,
     delta: i128,
+    owner: &str,
 ) -> Result<Vec<IlocEntry>> {
     let mdat_start =
         u64::try_from(mdat.data_start).map_err(|_| invalid("mdat data offset exceeds u64"))?;
@@ -429,7 +433,7 @@ fn relocated_iloc_entries(
                 .ok_or_else(|| invalid(format!("item {} extent end overflows", entry.item_id)))?;
             if absolute < mdat_start || end > mdat_end {
                 return Err(invalid(format!(
-                    "item {} has file-backed data outside the primary mdat; canonicalization refuses to guess",
+                    "item {} has file-backed data outside the primary mdat; {owner} canonicalization refuses to guess",
                     entry.item_id
                 )));
             }
@@ -445,6 +449,7 @@ pub(crate) fn rewrite_meta_and_relocate_iloc(
     meta: &ParsedMeta,
     mdat: &BoxHeader,
     iloc_header: &BoxHeader,
+    owner: &str,
     mut build_meta: impl FnMut(&[u8]) -> Result<Vec<u8>>,
 ) -> Result<Vec<u8>> {
     let original_iloc = raw_box(source, iloc_header, "iloc")?;
@@ -476,7 +481,7 @@ pub(crate) fn rewrite_meta_and_relocate_iloc(
         - i128::try_from(mdat.data_start)
             .map_err(|_| invalid("old mdat data offset exceeds i128"))?;
 
-    let relocated = relocated_iloc_entries(meta, mdat, delta)?;
+    let relocated = relocated_iloc_entries(meta, mdat, delta, owner)?;
     let final_iloc = make_iloc_box(
         meta.iloc.version,
         meta.iloc.offset_size,
@@ -488,9 +493,10 @@ pub(crate) fn rewrite_meta_and_relocate_iloc(
     .map_err(|error| invalid(format!("canonical relocated iloc: {error}")))?;
     let final_meta = build_meta(&final_iloc)?;
     if final_meta.len() != preliminary_meta.len() {
-        return Err(invalid(
-            "canonical iloc rewrite changed meta size unexpectedly",
-        ));
+        let label = if owner == "consumer" { "canonical" } else { owner };
+        return Err(invalid(format!(
+            "{label} iloc rewrite changed meta size unexpectedly"
+        )));
     }
 
     let trailing = source
@@ -515,4 +521,47 @@ pub(crate) fn rewrite_meta_and_relocate_iloc(
     }
     output.extend_from_slice(trailing);
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ftyp_retains_distinct_direct_and_native_admission_contracts() {
+        for length in 8..=12 {
+            let data = make_box(FTYP, &b"heic\0\0\0\0mif1"[..length]).unwrap();
+            let boxes = parse_boxes(&data, 0..data.len()).unwrap();
+            let ftyp = &boxes[0];
+            let direct = build_tmap_ftyp(&data, ftyp, false).unwrap();
+            if length == 8 || length == 12 {
+                assert_eq!(build_tmap_ftyp(&data, ftyp, true).unwrap(), direct);
+            } else {
+                assert_eq!(
+                    build_tmap_ftyp(&data, ftyp, true).unwrap_err().to_string(),
+                    "invalid HEIF: ftyp payload has invalid brand layout"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn grid_and_property_errors_retain_original_owner() {
+        for owner in ["native HEIF", "Photographic Styles"] {
+            assert_eq!(
+                make_grid_payload(0, 1, 8, 8, owner).unwrap_err().to_string(),
+                format!("invalid HEIF: invalid {owner} grid geometry")
+            );
+            let mut bytes = vec![1, 2];
+            let mut index = 0x8000;
+            assert_eq!(
+                append_property(&mut bytes, &mut index, &[3], owner)
+                    .unwrap_err()
+                    .to_string(),
+                format!("invalid HEIF: {owner} property index exceeds 15 bits")
+            );
+            assert_eq!(bytes, [1, 2]);
+            assert_eq!(index, 0x8000);
+        }
+    }
 }
