@@ -153,8 +153,6 @@ jobs:
 
       - name: Measure representative end-to-end product workloads
         shell: bash
-        env:
-          XDREMUX_PERF_MEASURE: ${{ github.workspace }}/target/release/examples/performance_measure
         run: |
           python3 scripts/performance/benchmark_rust_product.py \
             --cli "$GITHUB_WORKSPACE/target/release/xdremux" \

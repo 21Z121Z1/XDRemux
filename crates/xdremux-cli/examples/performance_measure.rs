@@ -23,7 +23,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("usage: performance_measure COMMAND [ARGS ...]".into());
     }
     let start = Instant::now();
-    let output = Command::new("/usr/bin/time").arg("-l").args(&args).output()?;
+    let output = Command::new("/usr/bin/time")
+        .arg("-l")
+        .args(&args)
+        .output()?;
     let elapsed = start.elapsed().as_secs_f64();
     let stdout = String::from_utf8(output.stdout)?;
     let stderr = String::from_utf8(output.stderr)?;

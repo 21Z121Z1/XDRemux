@@ -74,8 +74,8 @@ def percentile(values: list[float], fraction: float) -> float:
 
 
 def run_timed(command: list[str], env: dict[str, str]) -> tuple[float, int, str, str]:
-    # The production CI selects the Rust timing primitive. Keep the portable
-    # original path until the full collector migration is verified.
+    # CI exercises the Rust collector separately. The budget uses the original
+    # timing boundary that produced its reference values.
     if helper := env.get("XDREMUX_PERF_MEASURE"):
         completed = subprocess.run(
             [helper, *command], cwd=ROOT, env=env, text=True, capture_output=True, check=False,
