@@ -54,6 +54,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install research test dependencies
         run: python -m pip install ".[training]"
       - name: Run all portable regression tests

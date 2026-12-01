@@ -31,13 +31,23 @@ fn ensure_u32(value: u64, context: &str) -> Result<()> {
 
 const ISO_21496_AUX_TYPE: &[u8] = b"urn:iso:std:iso:ts:21496:-1\0";
 
+/// Fully portable input to the native Rust HEIF assembler.
+///
+/// The caller owns HDR metadata semantics and codec work. This layer only owns
+/// deterministic ISO-BMFF graph construction around a preserved compressed base.
 #[derive(Debug, Clone, Copy)]
 pub struct IsoGainMapAssembly<'a> {
     pub gain_map: DirectHevcGainMap<'a>,
     pub tmap_payload: &'a [u8],
     pub xmp_payload: &'a [u8],
+    /// Source alternate-image ICC, when present. Otherwise the reconstructed
+    /// image uses BT.2020 PQ; gain application primaries remain in tmap.
     pub alternate_icc: Option<&'a [u8]>,
+    /// Explicit BT.2020 profile. None retains the existing consumer layout.
     pub profile: Option<HdrGainMapProfile>,
+    /// Checked HDR metadata that describes the derived HDR image. Carriers are
+    /// independent of the color profile: a compatible layout can still declare
+    /// the source's mastering display and content light level.
     pub hdr_metadata: Option<HdrMetadataAssembly<'a>>,
 }
 
@@ -46,6 +56,7 @@ pub struct HdrGainMapProfile {
     pub transfer: HdrTransfer,
 }
 
+/// HDR metadata carriers to write for the derived HDR image.
 #[derive(Debug, Clone, Copy)]
 pub struct HdrMetadataAssembly<'a> {
     pub static_metadata: &'a HdrStaticMetadata,
@@ -111,6 +122,9 @@ fn canonical_gain_map_graph_ids(source: &[u8], meta: &ParsedMeta) -> Result<BTre
         }
     }
 
+    // Descriptive items that describe the replaced derived HDR image must be
+    // replaced too. Keeping them would leave a second XMP or registered
+    // metadata item pointing at an image that no longer exists.
     for item in &meta.iinf.entries {
         if iref.entries.iter().any(|reference| {
             reference.kind == CDSC
@@ -348,6 +362,9 @@ fn build_iprp(
             &make_ispe_box(display_width, display_height)?,
         )?
     };
+    // Apple and Samsung rotated photos declare the tone-map item at the
+    // display size with irot 0. The gain map keeps the primary irot and the
+    // coded pixel grid.
     let tmap_irot = if profile.is_some() || geometry.quarter_turns_ccw == 0 {
         irot
     } else {
@@ -370,6 +387,9 @@ fn build_iprp(
     let gain_colr = append_property(
         &mut ipco_payload,
         &mut next_property_index,
+        // libheif's RGB tile encoder uses BT.601 YCbCr, full range. The
+        // first two fields describe no colorimetry for gain-map values;
+        // the matrix describes only their compression transform.
         &make_nclx_box(2, 2, 6)?,
     )?;
     let gain_pixi = append_property(
@@ -1041,6 +1061,9 @@ fn build_meta(
     Ok(make_box(META, &payload)?)
 }
 
+/// Construct an ISO 21496 tiled HEVC Gain Map graph directly from an ordinary
+/// source HEIF. No external language implementation, ImageIO, or temporary JPEG Gain Map graph is
+/// required. The compressed base item data is preserved byte-for-byte.
 pub fn assemble_iso_gain_map_heif(
     source: &[u8],
     assembly: &IsoGainMapAssembly<'_>,
@@ -1194,6 +1217,8 @@ pub fn assemble_iso_gain_map_heif(
         .get(mdat.payload_range())
         .ok_or_else(|| invalid("source mdat payload is outside source"))?;
 
+    // Preserve source top-level order. Replacement sizes before mdat determine
+    // relocated file-backed offsets whether meta is before or after mdat.
     let new_mdat_box_start = top
         .boxes
         .iter()

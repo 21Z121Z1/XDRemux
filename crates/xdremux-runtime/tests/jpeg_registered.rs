@@ -22,7 +22,6 @@ use xdremux_metadata::{
 };
 use xdremux_runtime::{validate_dual_layer_jpeg, PortableRuntime};
 
-
 #[path = "../../test_support/metadata_vectors.rs"]
 mod metadata_vectors;
 use metadata_vectors::{

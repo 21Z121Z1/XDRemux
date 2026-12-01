@@ -32,6 +32,8 @@ fn make_grid_payload(rows: u32, columns: u32, width: u32, height: u32) -> Result
     crate::graph::make_grid_payload(rows, columns, width, height, "HEIF")
 }
 
+// Exact property bytes required by the current consumer contract. Keeping these local to
+// the writer avoids broadening the already-sealed xdremux-format contract.
 const COLR_SRGB_BOX: &[u8] = &[
     0x00, 0x00, 0x00, 0x13, 0x63, 0x6f, 0x6c, 0x72, 0x6e, 0x63, 0x6c, 0x78, 0x00, 0x02, 0x00, 0x02,
     0x00, 0x02, 0x80,
@@ -100,6 +102,9 @@ pub struct DirectHevcGainMap<'a> {
     pub tile_width: u32,
     pub tile_height: u32,
     pub tiles: &'a [GainMapTile<'a>],
+    /// HEVCDecoderConfigurationRecord payload, without the outer hvcC box.
+    /// RGB tiles supplied to the native assembler use BT.601 full-range
+    /// YCbCr, matching the portable encoder and the emitted gain-map nclx.
     pub hvcc: &'a [u8],
     pub profile: GainMapEncodeProfile,
 }
@@ -302,6 +307,9 @@ fn resolved_extents(entry: &IlocEntry) -> Result<Vec<(u64, u64)>> {
         .collect()
 }
 
+/// Replaces the private JPEG Gain Map graph produced by the source passthrough
+/// stage with an HEVC tiled grid. The encoded tile samples and hvcC record are
+/// supplied by the caller; this function performs no image or codec work.
 pub fn replace_private_jpeg_gain_map_with_hevc_tiles(
     source: &[u8],
     spec: &DirectHevcGainMap<'_>,
@@ -797,6 +805,7 @@ pub fn replace_private_jpeg_gain_map_with_hevc_tiles(
         }
     }
     let mut iinf_entries: Vec<Vec<u8>> = Vec::new();
+    // Re-split original raw infes because make_iinf_box accepts complete child boxes.
     let original_infe_boxes = parse_boxes(&raw_infes, 0..raw_infes.len())?;
     for header in original_infe_boxes {
         iinf_entries.push(raw_box(&raw_infes, &header, "infe")?.to_vec());
@@ -1143,6 +1152,8 @@ mod tests {
         hvcc
     }
 
+    // Synthetic private-JPEG carrier: no native codec is needed to verify the
+    // order consumers must apply to the inherited transformative properties.
     fn mirrored_jpeg_carrier(mirror_first: bool) -> Vec<u8> {
         let ftyp = make_box(FTYP, b"heic0000mif1heic").unwrap();
         let properties = [

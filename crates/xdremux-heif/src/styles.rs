@@ -34,6 +34,13 @@ const STYLE_DELTA_AUX_TYPE: &[u8] = b"tag:apple.com,2023:photo:aux:styledeltamap
 const LINEAR_THUMBNAIL_AUX_TYPE: &[u8] = b"tag:apple.com,2023:photo:aux:linearthumbnail";
 const STYLE_DELTA_TILE_COUNT: u32 = 30;
 
+/// Rust-owned inputs for the incremental Photographic Styles HEIF graph.
+///
+/// The style solver, metadata policy, and codec producers live above this
+/// type. This layer only assembles their already-produced resources into the
+/// ISO-BMFF item graph. The source base/Gain Map mdat prefix is preserved
+/// byte-for-byte and all existing file-backed iloc extents are relocated in a
+/// checked two-pass rewrite.
 #[derive(Debug, Clone, Copy)]
 pub struct PhotographicStylesAssembly<'a> {
     pub style_property_list: &'a [u8],
@@ -126,6 +133,11 @@ fn style_delta_color_property_index(meta: &ParsedMeta) -> Result<u16> {
         return Ok(index);
     }
 
+    // A Rust-authored ISO Gain Map base can leave the primary grid with only
+    // its geometry association. Its primary color profile is still carried by
+    // the grid's hvc1 children. Reuse that exact source property for the Style
+    // Delta resources; this preserves the producer's color contract without
+    // inventing a platform-specific profile in the container layer.
     let mut candidates = BTreeSet::new();
     if let Some(iref) = meta.iref.as_ref() {
         for reference in &iref.entries {
@@ -260,6 +272,10 @@ fn build_iprp(
         &mut next_property_index,
         &make_auxc_box(STYLE_DELTA_AUX_TYPE)?,
     )?;
+    // Reuse the primary item's irot, including a non-zero angle. Apple stores
+    // the Style Delta Map and Linear Thumbnail in coded orientation and gives
+    // them the same irot as the primary. `irot` is a one-byte item property,
+    // not a FullBox; a version/flags prefix makes ImageIO reject the graph.
     let shared_irot_index = match associated_property_index(meta, meta.primary_item_id, IROT) {
         Some(index) => index,
         None => append_property(
@@ -361,6 +377,10 @@ fn build_iprp(
         associations: vec![
             IpmaAssociation {
                 property_index: linear_ispe_index,
+                // Native Apple Styles files mark the Linear Thumbnail's
+                // geometry as essential. The decoder and auxiliary type are
+                // not sufficient for ImageIO to admit the item without its
+                // declared raster dimensions.
                 essential: true,
             },
             IpmaAssociation {
@@ -528,6 +548,10 @@ pub(crate) fn entity_group_ids(source: &[u8], children: &[BoxHeader]) -> Result<
     let mut group_ids = Vec::new();
     for grpl in children.iter().filter(|header| header.kind == GRPL) {
         for group in parse_boxes(source, grpl.payload_range())? {
+            // Entity-group boxes are FullBoxes. The group identifier follows
+            // their four-byte version/flags field. Count every group type,
+            // matching Apple's writer, because a group ID occupies the same
+            // namespace as the item IDs used by the appended Styles graph.
             let group_id_start = group
                 .data_start
                 .checked_add(4)
@@ -786,6 +810,11 @@ fn build_meta(
     let mut payload = full_header.to_vec();
     let mut saw_iref = false;
     let mut saw_idat = false;
+    // Keep the child order emitted by Apple's Styles writer. ISO-BMFF does
+    // not require this ordering, but ImageIO's Styles consumer has accepted
+    // the native sequence consistently: iloc/iinf/pitm precede the
+    // properties and data/reference boxes. Unknown children remain in their
+    // original relative order after the known sequence.
     let canonical_order = [HDLR, DINF, ILOC, IINF, PITM, IPRP, IDAT, IREF, GRPL];
     let mut ordered_children = Vec::with_capacity(children.len());
     for kind in canonical_order {
@@ -823,11 +852,20 @@ fn build_meta(
     Ok(make_box(META, &payload)?)
 }
 
+/// Add a Rust-produced Photographic Styles graph to an existing ISO HDR HEIF.
+///
+/// This operation is deliberately resource-oriented: it does not invoke a
+/// solver, renderer, ImageIO, or an external product implementation. The
+/// caller must supply the metadata and compressed resources, while Rust owns
+/// the graph policy, item IDs, references, offset relocation, and structural
+/// publication bytes.
 pub fn assemble_photographic_styles_heif(
     source: &[u8],
     assembly: &PhotographicStylesAssembly<'_>,
 ) -> Result<Vec<u8>> {
     validate_assembly(assembly)?;
+    // Validate the complete source graph before appending any Styles resources.
+    // This also supplies authoritative roots for direct hvc1 and grid Gain Maps.
     let source_structure = crate::validation::validate_gain_map_structure(source)?;
     let top = scan_top_level_boxes(source)?;
     let _ = one_top_level(&top.boxes, FTYP, "ftyp")?;
@@ -1458,6 +1496,8 @@ mod tests {
                 _ => unreachable!(),
             }
             let iref = make_iref_box(0, &references).unwrap();
+            // These fixture items use idat-relative extents, so changing the
+            // reference box never changes their backing resource bytes.
             let mut meta_payload = vec![0; 4];
             for child in parse_boxes(&source, header.data_start + 4..header.data_end).unwrap() {
                 meta_payload.extend_from_slice(if child.kind == IREF {

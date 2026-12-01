@@ -6,6 +6,7 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "crates/test_support/**"
       - "crates/xdremux-cli/**"
       - "crates/xdremux-runtime/**"
       - "crates/xdremux-source/**"
@@ -23,6 +24,7 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "crates/test_support/**"
       - "crates/xdremux-cli/**"
       - "crates/xdremux-runtime/**"
       - "crates/xdremux-source/**"
@@ -135,12 +137,20 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: archive/differential-base
           persist-credentials: false
+      - name: Restore the baseline Rust build cache
+        if: github.event_name == 'pull_request'
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: real-media-baseline
+          workspaces: archive/differential-base -> target
+          cache-targets: true
+          cache-all-crates: true
+
       - name: Build the baseline Rust CLI in an independent target directory
         if: github.event_name == 'pull_request'
         working-directory: archive/differential-base
         env:
           EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
-          CARGO_TARGET_DIR: ${{ runner.temp }}/xdremux-base-target
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_BASE"
@@ -151,4 +161,4 @@ jobs:
         run: |
           set -euo pipefail
           cargo run --locked -p xdremux-cli --example revision_equivalence -- \
-            "$RUNNER_TEMP/xdremux-base-target/debug/xdremux" target/debug/xdremux
+            archive/differential-base/target/debug/xdremux target/debug/xdremux

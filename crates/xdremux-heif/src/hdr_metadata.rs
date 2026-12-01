@@ -1,3 +1,9 @@
+//! Source-declared HDR metadata attached to the derived HDR image.
+//!
+//! The derived HDR image of a dual-layer file is the `tmap` item. Only
+//! properties and descriptive items that the source associates with that item
+//! describe the reconstructed image. Carriers that describe another image are
+//! reported as ignored instead of being copied onto the alternate.
 use xdremux_format::isobmff::{
     parse_boxes, parse_meta_box, scan_top_level_boxes, ParsedMeta, PropertyInfo, META,
 };
@@ -11,14 +17,26 @@ use crate::validation::{item_payload, one_top_level, validate_meta_integrity, Me
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HdrMetadataProvenance {
+    /// Item that represents the reconstructed HDR image, when the source has one.
     pub derived_hdr_item_id: Option<u32>,
+    /// Property index of the `mdcv` associated with the derived HDR image.
     pub mastering_display_property: Option<u32>,
+    /// Property index of the `clli` associated with the derived HDR image.
     pub content_light_level_property: Option<u32>,
+    /// Item that carried registered HDR metadata for the derived HDR image.
     pub registered_item_id: Option<u32>,
+    /// The registered static record supplied a component that the source did
+    /// not also declare as a HEIF property. The values still come from the
+    /// source; no value is generated.
     pub properties_from_registered: bool,
+    /// Carriers found in the file that describe a different image.
     pub ignored_carrier_count: usize,
 }
 
+/// HDR metadata a source declares for its derived HDR image.
+///
+/// Empty fields stay empty. Nothing here is inferred from the codec, the
+/// container defaults, or the conversion settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SourceHdrMetadata {
     pub static_metadata: HdrStaticMetadata,
@@ -31,6 +49,7 @@ impl SourceHdrMetadata {
         self.static_metadata.is_empty() && self.registered_metadata.is_none()
     }
 
+    /// True when the source declared dynamic metadata for the derived image.
     pub fn has_dynamic_metadata(&self) -> bool {
         self.registered_metadata
             .as_ref()
@@ -90,6 +109,7 @@ fn it35_items(meta: &ParsedMeta) -> Vec<u32> {
         .collect()
 }
 
+/// Read the file-scope item in the single-image-group layout of GB/T 48347.
 pub(crate) fn read_unlinked_registered_metadata(
     source: &[u8],
     meta: &ParsedMeta,
@@ -141,6 +161,7 @@ pub(crate) fn read_unlinked_registered_metadata(
     Ok(Some((*item_id, metadata)))
 }
 
+/// Count carriers that exist but do not describe the derived HDR image.
 fn ignored_carriers(meta: &ParsedMeta, derived: Option<u32>, registered: Option<u32>) -> usize {
     let property_is_used = |property: &PropertyInfo| {
         derived.is_some_and(|item_id| {
@@ -188,12 +209,18 @@ fn item_properties<'a>(
         .collect()
 }
 
+/// Read the HDR metadata a file declares for its derived HDR image.
+///
+/// The same function reads a source and a finished output, so a caller can
+/// compare what was planned with what the published bytes actually declare.
 pub fn extract_hdr_metadata(source: &[u8]) -> Result<SourceHdrMetadata> {
     let top = scan_top_level_boxes(source)?;
     let header = one_top_level(&top.boxes, META, "meta")?;
     let meta = parse_meta_box(source, header)?;
     let candidates = tmap_items(&meta);
     if candidates.is_empty() {
+        // Without a derived HDR item no declared value describes the
+        // reconstructed image. Report the carriers that were not applicable.
         return Ok(SourceHdrMetadata {
             static_metadata: HdrStaticMetadata::default(),
             registered_metadata: None,

@@ -1,3 +1,4 @@
+//! Append image-derived Texture resources without re-encoding source items.
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{HeifError, Result};
@@ -21,6 +22,7 @@ const TEXTURE_IMAGE_PROCESSING_FLAG: u32 = 0x0000_2000;
 const TEXTURE_IMAGE_PROCESSING_FLAGS: u32 =
     STYLES_IMAGE_PROCESSING_FLAG | TEXTURE_IMAGE_PROCESSING_FLAG;
 
+/// A separately encoded native mask. The codec's primary image is not imported.
 #[derive(Debug, Clone, Copy)]
 pub struct TextureStyleMask<'a> {
     pub auxiliary_type: &'a str,
@@ -442,6 +444,7 @@ fn codec_auxiliary_property(codec: &ParsedMeta, id: u32) -> Result<&PropertyInfo
     };
     let mut auxiliary = None;
     for association in &owner.associations {
+        // Match the existing codec importer: index zero has no property.
         if association.property_index == 0 {
             continue;
         }
@@ -497,6 +500,9 @@ fn native_skin_carrier(data: &[u8], codec: &ParsedMeta) -> Result<(u32, BTreeSet
                 return Err(invalid("codec must contain exactly one native skin mask"));
             }
         } else if crate::semantic::is_alpha_type(uri) {
+            // This is the disposable codec primary's alpha, not a mask. Its
+            // subtype is opaque; none of its metadata or bytes become Texture
+            // resources. Product source alpha is preserved independently below.
             if alpha.replace(edge.from_item_id).is_some() {
                 return Err(invalid("codec has multiple alpha resources"));
             }
@@ -594,6 +600,8 @@ fn native_skin_carrier(data: &[u8], codec: &ParsedMeta) -> Result<(u32, BTreeSet
 }
 
 fn codec_graph_error(error: HeifError, data: &[u8], codec: &ParsedMeta) -> HeifError {
+    // Temporary codec files disappear after failure. Emit only bounded IDs,
+    // fixed labels and subtype lengths; no media, metadata or unknown URIs.
     let roots = codec.iref.as_ref().map_or_else(BTreeSet::new, |iref| {
         iref.entries
             .iter()
@@ -692,6 +700,10 @@ fn codec_graph_error(error: HeifError, data: &[u8], codec: &ParsedMeta) -> HeifE
     ))
 }
 
+/// Preserve every source item, preserve all original references, and add a
+/// distinct FSINC descriptor for each actual native mask. The active Exif
+/// MakerNote is the sole intentionally mutated payload: its
+/// ImageProcessingFlags are ORed with the Styles and Texture bits.
 pub fn assemble_texture_styles_heif(
     source: &[u8],
     plist: &[u8],
@@ -775,6 +787,10 @@ pub fn assemble_texture_styles_heif(
             .iref
             .as_ref()
             .ok_or_else(|| invalid("mask has no references"))?;
+        // The native producer encodes each measured L8 mask using ImageIO's
+        // SemanticSegmentationSkinMatte carrier (infer.m:218-230). The codec
+        // primary can separately carry alpha; only the typed skin graph is
+        // imported and assigned its requested Texture role.
         let (root, selected) = native_skin_carrier(mask.codec, &codec)
             .map_err(|error| codec_graph_error(error, mask.codec, &codec))?;
         let mut mapping = BTreeMap::new();
@@ -800,6 +816,7 @@ pub fn assemble_texture_styles_heif(
                 3 => 4,
                 _ => return Err(invalid("unsupported mask infe")),
             };
+            // Rebuild the ID width while retaining item name and type-specific fields.
             raw.drain(0..4 + width);
             let mut body = new.to_be_bytes().to_vec();
             body.extend(raw);
@@ -879,6 +896,8 @@ pub fn assemble_texture_styles_heif(
         let xmp = if mask.auxiliary_type.starts_with("tag:apple.com,2026:") {
             format!("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:fsincMattes=\"http://ns.apple.com/fsinc/1.0/\"><fsincMattes:FSINCMatteVersion>0</fsincMattes:FSINCMatteVersion>{key}</rdf:Description></rdf:RDF></x:xmpmeta>").into_bytes()
         } else {
+            // Hair keeps the native 2019 semantic metadata and its actual
+            // version. It is shared by the two editing schemas.
             let ids: Vec<_> = codec_refs
                 .entries
                 .iter()
@@ -916,6 +935,8 @@ pub fn assemble_texture_styles_heif(
         from_item_id: next,
         to_item_ids: vec![parsed.primary_item_id],
     });
+    // Drop unreferenced descriptors and deduplicate exact property bytes. Native
+    // HEIF decoders have a practical property-count limit well below 15 bits.
     let used: BTreeSet<_> = associations
         .values()
         .flatten()
@@ -1040,6 +1061,7 @@ pub fn assemble_texture_styles_heif(
         }
     }
     output.extend(make_box(MDAT, &media)?);
+    // Independently prove that every original payload survived the relocation.
     let (_, _, result) = meta(&output)?;
     if let Some((exif_id, _)) = &patched_exif {
         let location = result

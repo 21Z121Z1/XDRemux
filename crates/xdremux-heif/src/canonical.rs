@@ -152,6 +152,10 @@ fn normalize_consumer_associations(data: &mut [u8]) -> Result<()> {
         .ok_or_else(|| invalid("canonical HEIF output has no meta box"))?;
     let meta = parse_meta_box(data, meta_header)?;
 
+    // ImageIO's proven ISO Gain Map graph treats these descriptive properties
+    // as essential. The native assembler already authors the correct values;
+    // this normalization preserves bytes and only restores the association
+    // contract so consumer recognition does not depend on permissive parsing.
     let mut targets = BTreeMap::new();
     targets.insert(
         structure.gain_map_item_id,
@@ -309,6 +313,10 @@ fn preserved_entity_group_payload(
             )?);
         }
 
+        // The native assembler has already removed the previous gain-map graph.
+        // An old altr whose entities no longer exist is therefore stale; keep
+        // every unrelated valid group byte-for-byte and replace only that stale
+        // alternate-rendering relationship.
         if entities
             .iter()
             .all(|item_id| valid_item_ids.contains(item_id))
@@ -515,6 +523,10 @@ fn validate_consumer_graph(data: &[u8], structure: &GainMapStructure) -> Result<
     Ok(())
 }
 
+/// Construct the canonical portable ISO Gain Map HEIF and normalize the
+/// consumer-facing graph without moving product policy into Apple frameworks.
+/// Rust remains the owner of the final container; ImageIO is only a downstream
+/// consumer used by the macOS conformance gate.
 pub fn assemble_iso_gain_map_heif(
     source: &[u8],
     assembly: &IsoGainMapAssembly<'_>,

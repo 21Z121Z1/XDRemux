@@ -1,3 +1,4 @@
+//! Read embedded Styles resources without changing their payloads or the source.
 use std::collections::BTreeSet;
 use xdremux_format::isobmff::{
     make_box, make_full_box, make_iinf_box, make_iloc_box, make_infe_box, make_ipma_box,
@@ -36,6 +37,8 @@ fn exact_auxiliary_uri(source: &[u8], range: std::ops::Range<usize>, uri: &[u8])
     &payload[..terminator] == uri.strip_suffix(&[0]).unwrap_or(uri)
 }
 
+/// Exact, primary-linked roles. Legacy portrait is an explicitly declared
+/// foreground proxy; sky and newer skin variants are never implicit aliases.
 pub fn extract_style_display_mattes(
     source: &[u8],
 ) -> Result<(Option<StyleDisplayMatte>, Option<StyleDisplayMatte>)> {
@@ -90,6 +93,8 @@ pub fn extract_style_display_mattes(
 #[derive(Debug)]
 pub struct StyleReconstructionResources {
     pub metadata: Vec<u8>,
+    /// Standalone auxiliary image graph, with original coded bytes and colour
+    /// properties. Other images and alternative groups cannot override pitm.
     pub linear_thumbnail_heif: Vec<u8>,
     pub delta_map_heif: Vec<u8>,
     pub metadata_item_id: u32,
@@ -242,6 +247,8 @@ fn standalone_auxiliary(source: &[u8], meta: &ParsedMeta, id: u32, hdlr: &[u8]) 
     Ok(result)
 }
 
+/// Source-independent byte representation of the compressed SDR image tree and
+/// its properties. Location offsets and association flags do not affect pixels.
 pub fn primary_image_signature(source: &[u8]) -> Result<Vec<u8>> {
     let roots = xdremux_format::isobmff::scan_top_level_boxes(source)?.boxes;
     let root = roots
@@ -469,6 +476,7 @@ mod tests {
         let expected = primary_image_signature(&source).unwrap();
         source.extend_from_slice(b"\0\0\0\x01vendor opaque tail");
         assert_eq!(primary_image_signature(&source).unwrap(), expected);
+        // A broken box before media is not an opaque tail.
         source[..4].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(primary_image_signature(&source).is_err());
     }
