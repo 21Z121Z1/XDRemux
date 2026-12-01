@@ -38,7 +38,8 @@ jobs:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          python3 -m scripts.ci.select_checks \
+          CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" \
+          cargo run --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- \
             --base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$EVENT_NAME" >> "$GITHUB_OUTPUT"
 
   portable-evidence:
@@ -68,7 +69,14 @@ jobs:
       - name: Run all portable regression tests
         env:
           XDREMUX_RESEARCH_MODELS: ${{ github.workspace }}/archive/research-models/research/oppo_styles/models
-        run: python -m unittest discover -s tests -t . -p 'test_*.py' -v
+          XDREMUX_CI_SELECTOR: ${{ runner.temp }}/xdremux-ci/debug/select-checks
+        run: |
+          cargo fmt --manifest-path scripts/ci/rust/Cargo.toml --all -- --check
+          cargo test --offline --locked --manifest-path scripts/ci/rust/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/xdremux-ci"
+          cargo build --offline --locked --manifest-path scripts/ci/rust/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/xdremux-ci"
+          python -m unittest discover -s tests -t . -p 'test_*.py' -v
 
   video-carrier:
     needs: changes

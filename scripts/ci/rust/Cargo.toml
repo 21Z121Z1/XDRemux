@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name = "xdremux-ci"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[[bin]]
+name = "select-checks"
+path = "src/select_checks.rs"

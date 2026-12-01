@@ -1,0 +1,285 @@
+#![forbid(unsafe_code)]
+
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+const RULES: &str = include_str!("../../check-selection.tsv");
+const RESEARCH_JOBS: [&str; 8] = [
+    "portable-evidence",
+    "video-carrier",
+    "coreml-candidate",
+    "texture-probe-build",
+    "styles-version-control",
+    "style-tone-response",
+    "system-heif-hdr-api",
+    "pvt-native-import",
+];
+
+#[derive(Debug)]
+enum Error {
+    Input(String),
+    Operation(String),
+}
+
+struct Request {
+    base: String,
+    head: String,
+    manual: bool,
+}
+
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Request, Error> {
+    let mut args = args.into_iter();
+    let (mut base, mut head, mut event) = (None, None, None);
+    while let Some(option) = args.next() {
+        let slot = match option.as_str() {
+            "--base" => &mut base,
+            "--head" => &mut head,
+            "--event" => &mut event,
+            _ => return Err(Error::Input(format!("unexpected option {option}"))),
+        };
+        *slot = Some(
+            args.next()
+                .ok_or_else(|| Error::Input(format!("{option} requires a value")))?,
+        );
+    }
+    let required = |name: &str, value: Option<String>| {
+        value.ok_or_else(|| Error::Input(format!("{name} is required")))
+    };
+    let event = required("--event", event)?;
+    let manual = match event.as_str() {
+        "workflow_dispatch" => true,
+        "pull_request" | "push" => false,
+        _ => return Err(Error::Input(format!("unsupported event {event}"))),
+    };
+    Ok(Request {
+        base: required("--base", base)?,
+        head: required("--head", head)?,
+        manual,
+    })
+}
+
+fn git(directory: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
+    let output = Command::new("git")
+        .current_dir(directory)
+        .args(args)
+        .output()
+        .map_err(|error| Error::Operation(format!("cannot run Git: {error}")))?;
+    if !output.status.success() {
+        let diagnostics = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::Operation(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            diagnostics.trim()
+        )));
+    }
+    Ok(output.stdout)
+}
+
+fn repository_root() -> Result<PathBuf, Error> {
+    let cwd = env::current_dir().map_err(|error| Error::Operation(error.to_string()))?;
+    let root = git(&cwd, &["rev-parse", "--show-toplevel"])?;
+    let root = root
+        .strip_suffix(b"\r\n")
+        .or_else(|| root.strip_suffix(b"\n"))
+        .unwrap_or(&root);
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Ok(PathBuf::from(std::ffi::OsStr::from_bytes(root)))
+    }
+    #[cfg(not(unix))]
+    {
+        let root =
+            std::str::from_utf8(root).map_err(|error| Error::Operation(error.to_string()))?;
+        Ok(PathBuf::from(root))
+    }
+}
+
+fn resolve_commit(repo: &Path, rev: &str) -> Result<String, Error> {
+    let output = git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{rev}^{{commit}}"),
+        ],
+    )?;
+    Ok(String::from_utf8_lossy(&output).trim().to_owned())
+}
+
+fn glob_matches(pattern: &[u8], path: &[u8]) -> bool {
+    let (mut pattern_index, mut path_index) = (0, 0);
+    let mut star = None;
+    while path_index < path.len() {
+        match pattern.get(pattern_index) {
+            Some(b'*') => {
+                pattern_index += 1;
+                star = Some((pattern_index, path_index));
+            }
+            Some(byte) if *byte == path[path_index] => {
+                pattern_index += 1;
+                path_index += 1;
+            }
+            _ => {
+                let Some((resume_pattern, consumed_path)) = star else {
+                    return false;
+                };
+                pattern_index = resume_pattern;
+                path_index = consumed_path + 1;
+                star = Some((pattern_index, path_index));
+            }
+        }
+    }
+    pattern[pattern_index..].iter().all(|byte| *byte == b'*')
+}
+
+fn select(diff: &[u8], manual: bool) -> Result<Vec<(&'static str, &'static str)>, Error> {
+    // Git's NUL-delimited names can contain whitespace or non-UTF-8 bytes.
+    // The rules are ASCII and '*' matches across directory boundaries.
+    let paths: Vec<_> = diff
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty() && !path.ends_with(b".md"))
+        .collect();
+    let mut every_job = manual;
+    let mut common_configured = false;
+    let mut selected = [false; RESEARCH_JOBS.len()];
+    let mut configured = [false; RESEARCH_JOBS.len()];
+    for line in RULES
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
+        let (job, pattern) = line
+            .split_once('\t')
+            .ok_or_else(|| Error::Operation(format!("invalid check-selection rule: {line}")))?;
+        if pattern.is_empty() || !pattern.is_ascii() || pattern.contains(['?', '[', '\t']) {
+            return Err(Error::Operation(format!(
+                "unsupported path pattern: {pattern}"
+            )));
+        }
+        let matches = paths
+            .iter()
+            .any(|path| glob_matches(pattern.as_bytes(), path));
+        if job == "common" {
+            common_configured = true;
+            every_job |= matches;
+        } else {
+            let index = RESEARCH_JOBS
+                .iter()
+                .position(|name| *name == job)
+                .ok_or_else(|| Error::Operation(format!("unknown research job: {job}")))?;
+            configured[index] = true;
+            selected[index] |= matches;
+        }
+    }
+    if !common_configured || configured.contains(&false) {
+        return Err(Error::Operation(
+            "check-selection rules are incomplete".into(),
+        ));
+    }
+    let product = manual || !paths.is_empty();
+    let boolean = |value| if value { "true" } else { "false" };
+    let mut outputs = vec![
+        ("runner", if product { "xcode-27" } else { "ubuntu-latest" }),
+        ("plan", if product { "product" } else { "documentation" }),
+        ("product", boolean(product)),
+    ];
+    outputs.extend(
+        RESEARCH_JOBS
+            .into_iter()
+            .zip(selected.map(|job| boolean(every_job || job))),
+    );
+    Ok(outputs)
+}
+
+fn run(request: Request) -> Result<(), Error> {
+    let repo = repository_root()?;
+    let head = resolve_commit(&repo, &request.head)?;
+    if head != resolve_commit(&repo, "HEAD")? {
+        return Err(Error::Input(
+            "the checkout does not match the requested head".into(),
+        ));
+    }
+    let base = if request.base.is_empty() {
+        if !request.manual {
+            return Err(Error::Input(
+                "automatic runs require the event base commit".into(),
+            ));
+        }
+        resolve_commit(&repo, "HEAD^")?
+    } else {
+        resolve_commit(&repo, &request.base)?
+    };
+    let merge = git(&repo, &["merge-base", &base, &head])?;
+    let merge = String::from_utf8_lossy(&merge);
+    // Renames keep both the removed and added path visible to their owners.
+    let diff = git(
+        &repo,
+        &[
+            "diff",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            "--diff-filter=ACDMRTUXB",
+            merge.trim(),
+            &head,
+            "--",
+        ],
+    )?;
+    let outputs = select(&diff, request.manual)?;
+    println!("base={base}");
+    for (name, value) in outputs {
+        println!("{name}={value}");
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match parse_args(env::args().skip(1)).and_then(run) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let (message, code) = match error {
+                Error::Input(message) => (message, 2),
+                Error::Operation(message) => (message, 1),
+            };
+            eprintln!("select-checks: {message}");
+            ExitCode::from(code)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glob_matches_whole_paths_across_directories() {
+        assert!(glob_matches(b"research/**", b"research/a/b\xff"));
+        assert!(glob_matches(
+            b"tests/test_pvt*.py",
+            b"tests/test_pvt_new.py"
+        ));
+        assert!(!glob_matches(
+            b"tests/test_pvt*.py",
+            b"tests/test_pvt_new.py.tmp"
+        ));
+        assert!(!glob_matches(b"research/**", b"research-extra/notes"));
+    }
+
+    #[test]
+    fn rule_changes_select_all_consumers_and_docs_alone_select_none() {
+        for (files, plan, selected) in [
+            (b"docs/README.md\0".as_slice(), "documentation", "false"),
+            (
+                b"scripts/ci/rust/src/select_checks.rs\0".as_slice(),
+                "product",
+                "true",
+            ),
+        ] {
+            let outputs = select(files, false).expect("rules must be valid");
+            assert_eq!(outputs[1], ("plan", plan));
+            assert!(outputs[3..].iter().all(|(_, value)| *value == selected));
+        }
+    }
+}

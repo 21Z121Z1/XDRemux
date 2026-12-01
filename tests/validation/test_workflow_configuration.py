@@ -184,7 +184,12 @@ class WorkflowConfigurationTests(unittest.TestCase):
         self.assertIn("ref: ${{ github.event.pull_request.head.sha || github.sha }}", workflow)
         self.assertIn(CONCURRENCY, workflow)
         self.assertIn("    branches: [main]", self.event_block(workflow, "push"))
-        self.assertIn("python3 -m scripts.ci.select_checks", workflow)
+        for owner in ("research.yml", "ci.yml"):
+            with self.subTest(workflow=owner):
+                changes = self.workflow(owner).split("\n  changes:\n", 1)[1]
+                job = re.split(r"(?m)^  [a-z][a-z0-9-]*:", changes, maxsplit=1)[0]
+                self.assertIn("cargo run --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml", job)
+                self.assertIn('--base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$EVENT_NAME" >> "$GITHUB_OUTPUT"', job)
         for forbidden in ("contents: write", "secrets.", "pull_request_target", "git push",
                           "agent_completion_gate.py"):
             self.assertNotIn(forbidden, workflow)

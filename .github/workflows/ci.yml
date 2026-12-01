@@ -34,7 +34,8 @@ jobs:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          python3 -m scripts.ci.select_checks \
+          CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" \
+          cargo run --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- \
             --base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$EVENT_NAME" >> "$GITHUB_OUTPUT"
 
   exact-head:
