@@ -18,6 +18,7 @@ class StylesRevisionComparisonTests(unittest.TestCase):
         arm = {"cli": {"path": "/candidate/cli"}, "adapter": {"path": "/candidate/adapter"}}
         def run(command, cwd, env, stdout, stderr, timeout):
             self.assertEqual(command[:3], [str(comparison.TIME), "-l", "/candidate/cli"])
+            self.assertEqual(command[-1], "--apple-styles")
             self.assertEqual(env["XDREMUX_APPLE_ADAPTER"], "/candidate/adapter")
             self.assertNotIn("XDREMUX_STYLES_PROFILE", env)
             Path(command[command.index("--output") + 1]).write_bytes(b"output")
@@ -234,7 +235,8 @@ class StylesRevisionComparisonTests(unittest.TestCase):
         arms = {name: {"cli": {"path": f"/{name}/cli"}, "adapter": {"path": f"/{name}/adapter"}}
                 for name in ("baseline", "candidate")}
 
-        def measure(arm, fixture, output, logs):
+        def measure(arm, fixture, output, logs, *, feature):
+            self.assertEqual(feature, "apple-styles")
             events.append(("convert", arm["cli"]["path"]))
             output.write_bytes(b"real conversion stand-in")
             return {"wall_seconds": 2, "time_real_seconds": 2, "user_seconds": 1, "sys_seconds": 0.1,
@@ -263,7 +265,8 @@ class StylesRevisionComparisonTests(unittest.TestCase):
     def test_failed_validation_leaves_failure_receipt_instead_of_success_summary(self):
         arms = {name: {"cli": {"path": name}, "adapter": {"path": name}}
                 for name in ("baseline", "candidate")}
-        def measure(arm, fixture, output, logs):
+        def measure(arm, fixture, output, logs, *, feature):
+            self.assertEqual(feature, "apple-styles")
             output.write_bytes(b"output")
             return {"wall_seconds": 1, "time_real_seconds": 1, "user_seconds": 0.5, "sys_seconds": 0.1,
                     "peak_rss_bytes": 100, "output_sha256": comparison.digest(output)}
@@ -281,6 +284,40 @@ class StylesRevisionComparisonTests(unittest.TestCase):
             self.assertEqual(saved["samples"][0]["status"], "validation_failed")
             with self.assertRaisesRegex(RuntimeError, "validated samples"):
                 comparison.summarize(saved)
+
+    def test_portrait_uses_the_same_interleaving_and_reports_different_output_hashes(self):
+        arms = {name: {"cli": {"path": name}, "adapter": {"path": name}}
+                for name in ("baseline", "candidate")}
+        conversions = []
+        def convert(command, cwd, env, stdout, stderr, timeout):
+            self.assertEqual(command[-1], "--apple-portrait")
+            self.assertNotIn("XDREMUX_STYLES_PROFILE", env)
+            output = Path(command[command.index("--output") + 1])
+            self.assertEqual(output.name, "portrait.heic")
+            output.write_text(command[2])
+            stderr.write("1.00 real 0.75 user 0.10 sys\n100 maximum resident set size\n")
+            conversions.append(command[2])
+            return 0
+        def validate(command, cwd, env, log, timeout):
+            self.assertEqual(len(conversions), 12)
+            self.assertEqual(command[1], "validate")
+            self.assertEqual(command[-1], "--semantic")
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            directory, owned = root / "logs", root / "owned"
+            directory.mkdir()
+            owned.mkdir()
+            report = {"samples": []}
+            with mock.patch.object(comparison, "run_process", side_effect=convert), \
+                 mock.patch.object(comparison, "run_logged", side_effect=validate), \
+                 redirect_stdout(io.StringIO()):
+                comparison.collect(arms, root / "fixture.heic", owned, directory, report,
+                                   feature="apple-portrait")
+            self.assertEqual(conversions, [arm for _, _, arm in comparison.sample_order()])
+            self.assertEqual(comparison.summarize(report)["baseline"]["max_peak_rss_bytes"], 100)
+            hashes = comparison.compare_output_hashes(report["samples"])
+            self.assertFalse(hashes["all_outputs_byte_identical"])
+            self.assertNotEqual(hashes["sha256"]["baseline"], hashes["sha256"]["candidate"])
 
     def test_build_failure_removes_only_the_owned_reference_worktree(self):
         commands = []
@@ -338,7 +375,8 @@ class StylesRevisionComparisonTests(unittest.TestCase):
         def collect(arms, fixture, owned, directory, report):
             report["samples"] = [
                 {"arm": name, "warmup": warmup, "status": "validated", "wall_seconds": 1,
-                 "user_seconds": 0.5, "sys_seconds": 0.1, "peak_rss_bytes": 10}
+                 "user_seconds": 0.5, "sys_seconds": 0.1, "peak_rss_bytes": 10,
+                 "output_sha256": "same"}
                 for warmup, _, name in comparison.sample_order()
             ]
         def profile(arm, fixture, owned, directory, report):
@@ -368,6 +406,7 @@ class StylesRevisionComparisonTests(unittest.TestCase):
             self.assertTrue(report["diagnostic_only"])
             self.assertTrue(report["absolute_budget_unchanged"])
             self.assertTrue(any("same revision" in limit for limit in report["comparison_limits"]))
+            self.assertTrue(report["output_comparison"]["all_outputs_byte_identical"])
 
     def test_workflow_keeps_absolute_failure_and_records_the_actual_base(self):
         workflow = (comparison.ROOT / ".github/workflows/performance.yml").read_text()
@@ -375,6 +414,7 @@ class StylesRevisionComparisonTests(unittest.TestCase):
         self.assertIn("if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}", step)
         self.assertIn("github.event.pull_request.base.sha", step)
         self.assertIn("refs/remotes/origin/main", step)
+        self.assertIn("--include-portrait", step)
         self.assertNotIn("continue-on-error", step)
         self.assertNotIn("|| true", step)
         self.assertLess(workflow.index("- name: Enforce stable-runner performance regression budget"),

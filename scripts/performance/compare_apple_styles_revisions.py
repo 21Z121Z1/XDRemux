@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Diagnose Styles costs with two exact revisions interleaved on one runner.
+"""Compare Apple Styles and optionally Portrait on one runner.
 
 This is separate evidence from the unchanged absolute performance gate. Each
 timed conversion uses the real adapter directly. Native validation runs only
@@ -198,18 +198,20 @@ def conversion_environment(arm: dict, *, profile: bool = False) -> dict:
     return env
 
 
-def measure(arm: dict, fixture: Path, output: Path, logs: Path, *, profile: bool = False) -> dict:
+def measure(arm: dict, fixture: Path, output: Path, logs: Path, *,
+            profile: bool = False, feature: str = "apple-styles") -> dict:
     env = conversion_environment(arm, profile=profile)
     command = [str(TIME), "-l", arm["cli"]["path"], "convert", "--input", str(fixture),
-               "--output", str(output), "--apple-styles"]
+               "--output", str(output), f"--{feature}"]
+    label = "Styles" if feature == "apple-styles" else "Portrait"
     started = time.perf_counter()
     with (logs / "convert.stdout.log").open("w") as stdout, (logs / "convert.stderr.log").open("w") as stderr:
         status = run_process(command, ROOT, env, stdout, stderr, 1200)
     elapsed = time.perf_counter() - started
     if status:
-        raise RuntimeError(f"Styles conversion exited {status}; see {logs}")
+        raise RuntimeError(f"{label} conversion exited {status}; see {logs}")
     if not output.is_file() or not output.stat().st_size:
-        raise RuntimeError(f"Styles conversion did not produce a nonempty output; see {logs}")
+        raise RuntimeError(f"{label} conversion did not produce a nonempty output; see {logs}")
     stderr = (logs / "convert.stderr.log").read_text()
     result = {"wall_seconds": elapsed, **time_facts(stderr),
               "output_bytes": output.stat().st_size, "output_sha256": digest(output)}
@@ -218,36 +220,39 @@ def measure(arm: dict, fixture: Path, output: Path, logs: Path, *, profile: bool
     return result
 
 
-def collect(arms: dict, fixture: Path, owned: Path, directory: Path, report: dict) -> None:
+def collect(arms: dict, fixture: Path, owned: Path, directory: Path, report: dict, *,
+            feature: str = "apple-styles") -> None:
     outputs = []
+    styles = feature == "apple-styles"
+    validation = "--apple-styles" if styles else "--semantic"
     for ordinal, (warmup, iteration, name) in enumerate(sample_order()):
         label = f"{ordinal:02d}-{name}-{'warmup' if warmup else iteration}"
         logs = directory / label
         logs.mkdir()
         work = owned / label
         work.mkdir()
-        output = work / "styles.heic"
+        output = work / ("styles.heic" if styles else "portrait.heic")
         row = {"ordinal": ordinal, "arm": name, "warmup": warmup,
                "iteration": iteration, "logs": str(logs.relative_to(directory)), "status": "running"}
         report["samples"].append(row)
         write_report(directory, report)
         try:
-            row.update(measure(arms[name], fixture, output, logs))
+            row.update(measure(arms[name], fixture, output, logs, feature=feature))
         except Exception as error:
             row.update(status="failed", error=str(error))
             write_report(directory, report)
             raise
         row["status"] = "converted"
-        print(json.dumps({"sample": {key: row[key] for key in (
+        print(json.dumps({"workload": feature, "sample": {key: row[key] for key in (
             "ordinal", "arm", "warmup", "iteration", "wall_seconds", "time_real_seconds",
-            "user_seconds", "sys_seconds", "peak_rss_bytes")}}, sort_keys=True), flush=True)
+            "user_seconds", "sys_seconds", "peak_rss_bytes", "output_sha256")}}, sort_keys=True), flush=True)
         outputs.append((arms[name], output, logs, row))
         write_report(directory, report)
     # These are real native validations, deliberately outside all timed samples.
     for arm, output, logs, row in outputs:
         env = conversion_environment(arm)
         try:
-            run_logged([arm["cli"]["path"], "validate", str(output), "--apple-styles"],
+            run_logged([arm["cli"]["path"], "validate", str(output), validation],
                        ROOT, env, logs / "validate.log", 300)
             if digest(output) != row["output_sha256"]:
                 raise RuntimeError("validation changed the measured output bytes")
@@ -316,6 +321,14 @@ def summarize(report: dict) -> dict:
     return summary
 
 
+def compare_output_hashes(samples: list[dict]) -> dict:
+    hashes = {name: sorted({row["output_sha256"] for row in samples if row["arm"] == name})
+              for name in ("baseline", "candidate")}
+    return {"sha256": hashes, "all_outputs_byte_identical": (
+        len(hashes["baseline"]) == 1 and hashes["baseline"] == hashes["candidate"]
+    )}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
@@ -323,6 +336,8 @@ def main() -> int:
     parser.add_argument("--baseline-ref", required=True)
     parser.add_argument("--expected-head", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--include-portrait", action="store_true",
+                        help="interleave the Apple Portrait workload using the same two builds")
     args = parser.parse_args()
     directory = args.output_dir.resolve()
     directory.mkdir(parents=True, exist_ok=False)
@@ -377,11 +392,26 @@ def main() -> int:
                 print(json.dumps({"arms": report["arms"]}, indent=2), flush=True)
                 collect(report["arms"], ROOT / FIXTURE, owned, directory, report)
                 report["summary"] = summarize(report)
+                report["output_comparison"] = compare_output_hashes(report["samples"])
                 profile_candidate(candidate, ROOT / FIXTURE, owned, directory, report)
+                if args.include_portrait:
+                    logs, work = directory / "portrait", owned / "portrait"
+                    logs.mkdir()
+                    work.mkdir()
+                    portrait = report["portrait_comparison"] = {"samples": []}
+                    collect(report["arms"], ROOT / FIXTURE, work, logs, portrait,
+                            feature="apple-portrait")
+                    portrait["summary"] = summarize(portrait)
+                    portrait["output_comparison"] = compare_output_hashes(portrait["samples"])
+                    write_report(logs, portrait)
         report["status"] = "completed"
-        print(json.dumps({"distinct_revisions": report["distinct_revisions"],
-                          "diagnostic_only": True, "summary": report["summary"],
-                          "candidate_profile": report["candidate_profile"]}, indent=2))
+        result = {key: report[key] for key in ("distinct_revisions", "diagnostic_only", "summary",
+                                              "output_comparison", "candidate_profile")}
+        if args.include_portrait:
+            result["portrait_comparison"] = {
+                key: portrait[key] for key in ("summary", "output_comparison")
+            }
+        print(json.dumps(result, indent=2))
         return 0
     except Exception as error:
         report["status"] = "failed"

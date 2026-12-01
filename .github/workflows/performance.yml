@@ -226,6 +226,7 @@ jobs:
             --apple-adapter "$XDREMUX_PERF_APPLE_ADAPTER" \
             --baseline-ref "${XDREMUX_PERF_PR_BASE_SHA:-refs/remotes/origin/main}" \
             --expected-head "$(git rev-parse HEAD)" \
+            --include-portrait \
             --output-dir artifacts/performance/styles-revision-comparison \
             2>&1 | tee artifacts/performance/styles-revision-comparison.log
 
