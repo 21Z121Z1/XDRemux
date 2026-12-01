@@ -1,3 +1,4 @@
+//! Exercise the independent resource facade through the consumer's public boundary.
 use std::{fs, path::PathBuf};
 use xdremux_motion_photo::{
     apple, Disposition, Input, MotionPhoto, PairingPolicy, ParseOptions, ResourceRole,

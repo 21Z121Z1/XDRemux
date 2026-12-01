@@ -14,6 +14,7 @@ import tempfile
 import time
 from typing import Any
 
+
 SCHEMA_VERSION = 1
 CHECK_KINDS = {"static", "regression", "functional", "integration", "device"}
 FUNCTIONAL_KINDS = {"functional", "integration", "device"}
@@ -22,8 +23,6 @@ PRODUCTION_PREFIXES = (
     ".cargo/",
     "Sources/",
     "xdremux/",
-    "apps/macos/XDRemuxApp/Sources/",
-    "apps/macos/XDRemuxApp/XDRemuxApp.xcodeproj/",
 )
 PRODUCT_BUILD_INPUTS = {
     "Cargo.toml", "Cargo.lock", "Package.swift", "Package.resolved",
@@ -32,11 +31,14 @@ PRODUCT_BUILD_INPUTS = {
 SOURCE_SUFFIXES = {".rs", ".swift", ".py", ".sh", ".c", ".cc", ".cpp", ".h", ".m", ".mm"}
 OUTPUT_TAIL_LIMIT = 16_000
 
+
 class GateConfigurationError(RuntimeError):
     pass
 
+
 def utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat()
+
 
 def run_process(
     command: list[str],
@@ -55,6 +57,7 @@ def run_process(
         check=False,
     )
 
+
 def git(repo: Path, *arguments: str, check: bool = True) -> str:
     result = run_process(["git", *arguments], cwd=repo)
     if check and result.returncode != 0:
@@ -62,14 +65,17 @@ def git(repo: Path, *arguments: str, check: bool = True) -> str:
         raise GateConfigurationError(f"git {' '.join(arguments)} failed: {detail}")
     return result.stdout.strip()
 
+
 def repository_root() -> Path:
     result = run_process(["git", "rev-parse", "--show-toplevel"], cwd=Path.cwd())
     if result.returncode != 0:
         raise GateConfigurationError("completion gate must run inside a Git repository")
     return Path(result.stdout.strip()).resolve()
 
+
 def resolve_commit(repo: Path, revision: str) -> str:
     return git(repo, "rev-parse", "--verify", f"{revision}^{{commit}}")
+
 
 def git_records(repo: Path, *arguments: str) -> list[str]:
     """Read NUL-delimited Git records without quoting, trimming, or decoding loss."""
@@ -80,17 +86,23 @@ def git_records(repo: Path, *arguments: str) -> list[str]:
         )
     return [os.fsdecode(record) for record in result.stdout.split(b"\0") if record]
 
+
 def changed_files(repo: Path, base_commit: str, head_commit: str) -> list[str]:
     merge_base = git(repo, "merge-base", base_commit, head_commit)
+    # A rename across an ownership boundary is both a removal and an addition.
+    # Do not let rename detection omit its old product owner. -z also preserves
+    # whitespace, non-UTF-8 bytes, and names Git would otherwise display quoted.
     return git_records(
         repo, "diff", "--no-renames", "--name-only", "-z",
         "--diff-filter=ACDMRTUXB", merge_base, head_commit, "--",
     )
 
+
 def tracked_status(repo: Path) -> list[str]:
     return git_records(
         repo, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no",
     )
+
 
 def load_plan(path: Path) -> dict[str, Any]:
     try:
@@ -137,6 +149,7 @@ def load_plan(path: Path) -> dict[str, Any]:
             raise GateConfigurationError(f"check {name} env must be a string-to-string object")
     return plan
 
+
 def enforce_evidence_policy(plan: dict[str, Any], files: list[str]) -> dict[str, bool]:
     kinds = {check["kind"] for check in plan["checks"]}
     build_changed = any(
@@ -163,8 +176,10 @@ def enforce_evidence_policy(plan: dict[str, Any], files: list[str]) -> dict[str,
         "source_changed": source_changed,
     }
 
+
 def output_tail(value: str) -> str:
     return value[-OUTPUT_TAIL_LIMIT:]
+
 
 def execute_check(repo: Path, check: dict[str, Any]) -> dict[str, Any]:
     started_at = utc_now()
@@ -211,8 +226,10 @@ def execute_check(repo: Path, check: dict[str, Any]) -> dict[str, Any]:
         "stderr_tail": output_tail(stderr),
     }
 
+
 def default_receipt_path(repo: Path, head_commit: str) -> Path:
     return repo / ".codex" / "verification-receipts" / f"{head_commit}.json"
+
 
 def write_receipt(path: Path, receipt: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -230,6 +247,7 @@ def write_receipt(path: Path, receipt: dict[str, Any]) -> None:
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
 
 def run_gate(arguments: argparse.Namespace) -> int:
     repo = repository_root()
@@ -281,6 +299,7 @@ def run_gate(arguments: argparse.Namespace) -> int:
     print(f"receipt: {receipt_path}")
     return 0 if passed else 1
 
+
 def verify_receipt(arguments: argparse.Namespace) -> int:
     repo = repository_root()
     try:
@@ -316,6 +335,7 @@ def verify_receipt(arguments: argparse.Namespace) -> int:
     print(f"PASS verified completion receipt for {current_head}")
     return 0
 
+
 def make_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -330,6 +350,7 @@ def make_parser() -> argparse.ArgumentParser:
     verify_parser.set_defaults(handler=verify_receipt)
     return parser
 
+
 def main() -> int:
     parser = make_parser()
     arguments = parser.parse_args()
@@ -338,6 +359,7 @@ def main() -> int:
     except GateConfigurationError as error:
         print(f"configuration error: {error}", file=sys.stderr)
         return 2
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

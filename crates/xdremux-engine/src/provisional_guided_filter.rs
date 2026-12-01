@@ -1,3 +1,17 @@
+//! Provisional reconstruction of the consumer guided filter.
+//!
+//! `iterations/20261018-v3` / `guided.py` is not in the public research
+//! checkout. This follows the published description of that reconstruction:
+//! coefficients are computed on a half-size primary/guide grid, box smoothing
+//! uses radius 1 in guide pixels, epsilon is 0.05, the smoothed coefficients
+//! pass through half precision, and the coefficients and guide are bilinearly
+//! sampled back to the output grid.
+//!
+//! The guide is the primary (self-guided), one channel at a time. That is the
+//! provisional reading of the half RGB textures. It is not a calibration
+//! against private `CMIGuidedFilter`, and the radius, epsilon, and local
+//! weights are not Apple-tuned constants.
+
 use std::error::Error;
 use std::fmt;
 
@@ -6,7 +20,9 @@ use serde::{Deserialize, Serialize};
 
 pub const PROVISIONAL_GUIDED_RADIUS: usize = 1;
 pub const PROVISIONAL_GUIDED_EPSILON: f32 = 0.05;
+/// HDR look: keep the guided result and drop the local residual.
 pub const PROVISIONAL_HDR_LOCAL_WEIGHT: f32 = 0.0;
+/// SDR look: local weight 1 is the identity, so local detail stays.
 pub const PROVISIONAL_SDR_LOCAL_WEIGHT: f32 = 1.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +48,10 @@ impl fmt::Display for ProvisionalGuidedFilterError {
 
 impl Error for ProvisionalGuidedFilterError {}
 
+/// `output = guided + local_weight * (primary - guided)`.
+///
+/// `local_weight == 1` returns the primary unchanged. Radius and epsilon are
+/// the provisional consumer values above.
 pub fn provisional_guided_filter(
     primary: &[f32],
     width: usize,
@@ -72,6 +92,8 @@ pub fn provisional_guided_filter(
     Ok(output)
 }
 
+/// Tightly packed RGBA8 in Display P3. Display P3 uses the IEC sRGB transfer,
+/// the same transfer `srgb_decode` inverts for Styles.
 pub fn encode_display_p3_rgba8(
     linear_rgb: &[f32],
 ) -> Result<Vec<u8>, ProvisionalGuidedFilterError> {
@@ -97,6 +119,7 @@ pub fn encode_display_p3_rgba8(
     Ok(packed)
 }
 
+/// Tightly packed little-endian RGBAh. Alpha is 1.
 pub fn pack_linear_rgba_f16(linear_rgb: &[f32]) -> Result<Vec<u8>, ProvisionalGuidedFilterError> {
     if !linear_rgb.len().is_multiple_of(3) {
         return Err(ProvisionalGuidedFilterError::new(
@@ -121,6 +144,7 @@ pub fn pack_linear_rgba_f16(linear_rgb: &[f32]) -> Result<Vec<u8>, ProvisionalGu
     Ok(packed)
 }
 
+/// RGB samples from tightly packed little-endian RGBAh. Alpha is discarded.
 pub fn unpack_linear_rgb_f16(packed: &[u8]) -> Result<Vec<f32>, ProvisionalGuidedFilterError> {
     if !packed.len().is_multiple_of(8) {
         return Err(ProvisionalGuidedFilterError::new(
@@ -145,6 +169,9 @@ pub fn unpack_linear_rgb_f16(packed: &[u8]) -> Result<Vec<f32>, ProvisionalGuide
     Ok(rgb)
 }
 
+/// Headroom handed to Core Image. The header accepts 0 (unknown) or a value
+/// greater than or equal to 1. The measured peak is raised to 1 so a value in
+/// `(0, 1)` is never sent. This is not a nit calibration.
 pub fn content_headroom_from_linear(samples: &[f32]) -> Result<f32, ProvisionalGuidedFilterError> {
     let mut peak = 0.0_f32;
     for sample in samples {
@@ -163,6 +190,8 @@ pub fn content_headroom_from_linear(samples: &[f32]) -> Result<f32, ProvisionalG
 pub struct LinearDifference {
     pub mean_abs: f64,
     pub max_abs: f64,
+    /// Peak is the maximum absolute reference sample, and at least 1.
+    /// Exact agreement has no finite PSNR.
     pub psnr_db: Option<f64>,
 }
 
@@ -242,6 +271,8 @@ fn filter_plane(
     let mut b = Vec::with_capacity(guide.len());
     for index in 0..guide.len() {
         let variance = mean_ii[index] - mean_i[index] * mean_i[index];
+        // Self-guided: p is the guide, so cov/var collapses to var/(var+eps)
+        // and b is (1-a) times the guide mean.
         let coefficient = variance / (variance + PROVISIONAL_GUIDED_EPSILON);
         a.push(coefficient);
         b.push(mean_i[index] - coefficient * mean_i[index]);

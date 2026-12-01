@@ -291,6 +291,8 @@ fn automatic_cinematic_fails_without_guessing_and_cleans_model_staging() {
                 r#"[{"ExifIFD:Main:FocalLengthIn35mmFormat":70,"VideoKeys:Main:FocalLengthIn35mmFormat":35}]"#
             }
             "malformed-tag" => r#"[{"ExifIFD:Main:FocalLengthIn35mmFormat":"bad"}]"#,
+            // Synthetic ExifTool protocol facts: only the second video track
+            // contains 70 mm, but VideoKeys does not expose its owning track.
             "second-video-only" => {
                 r#"[{"Track1:Main:HandlerType":"vide","Track2:Main:HandlerType":"vide","VideoKeys:Main:FocalLengthIn35mmFormat":"70.00mm"}]"#
             }
@@ -311,6 +313,7 @@ fn automatic_cinematic_fails_without_guessing_and_cleans_model_staging() {
                 "helper exit status"
             }
             "missing-model" => {
+                // An existing but nonexecutable sibling prevents PATH fallback.
                 fs::set_permissions(
                     temp.path().join("xdremux-geocalib"),
                     fs::Permissions::from_mode(0o600),

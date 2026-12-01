@@ -1,6 +1,7 @@
 #pragma once
 #import "native_common.h"
 
+// Calls only the explicitly named SPI below. NSInvocation preserves struct ABI.
 static id Call(id target, NSString *name, NSArray *args) {
     NSMethodSignature *signature = [target methodSignatureForSelector:NSSelectorFromString(name)];
     if (!signature || signature.numberOfArguments != args.count + 2)
@@ -41,6 +42,10 @@ static id Call(id target, NSString *name, NSArray *args) {
 
 static id Make(NSString *name) { return Call([NSClassFromString(name) alloc], @"init", @[]); }
 
+// This OS's dictionaryRepresentation rounds positive angle floats and converts
+// negative ones into huge positive values. Preserve the actual signed native
+// getter values when serializing our newly generated context. Apple code stays
+// unchanged; callers retain the original dictionary separately as evidence.
 static NSMutableDictionary *PersonDictionary(id person) {
     NSMutableDictionary *dictionary=[Call(person,@"dictionaryRepresentation",@[]) mutableCopy];
     for(NSString *key in @[@"facePitch",@"faceRoll",@"faceYaw"]) {

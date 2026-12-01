@@ -25,6 +25,8 @@ if sorted(capabilities) != ["photographic-styles", "portrait"]:
     raise SystemExit(f"unexpected Apple adapter capabilities: {capabilities!r}")
 PY
 
+# Persistent transport must answer successive requests without waiting for stdin EOF.
+# This behavioral regression caught a real deadlock caused by one-shot-style buffering.
 python3 - "$ADAPTER" <<'PY'
 import json
 import select
@@ -72,6 +74,9 @@ PY
 TEST_INPUT="$PWD/fixtures/motion-photo/samsung/jpeg-ultrahdr-01.jpg"
 test -f "$TEST_INPUT"
 
+# This gate proves the committed Rust source can actually compose with the
+# Swift adapter. Use a fresh target directory so a restored Cargo cache cannot
+# make an uncompiled or previously different runtime source appear green.
 TEST_TARGET="$(mktemp -d "${TMPDIR:-/tmp}/xdremux-apple-adapter.XXXXXX")"
 trap 'rm -rf "$TEST_TARGET"' EXIT
 

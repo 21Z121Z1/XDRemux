@@ -2,8 +2,10 @@ from pathlib import Path
 import re
 import unittest
 
+
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "crates" / "xdremux-runtime" / "src"
+
 
 class RustArtifactLifecycleTests(unittest.TestCase):
     def test_portrait_transaction_stages_validates_and_publishes_atomically(self) -> None:
@@ -19,6 +21,8 @@ class RustArtifactLifecycleTests(unittest.TestCase):
 
     def test_styles_transaction_validates_the_final_artifact_before_publication(self) -> None:
         source = (RUNTIME / "apple_styles.rs").read_text(encoding="utf-8")
+        # Still and Live Photo conversion share the assembly and final
+        # validation. Follow the caller's data flow across that boundary.
         conversion = source.split("pub(crate) fn convert_file(", 1)[1].split("\nstruct StyleCarrier", 1)[0]
         assembly = source.split("\nfn assemble_on_base(", 1)[1].split("\npub(super) fn validate_maker_apple_properties(", 1)[0]
         for marker in (
@@ -55,6 +59,7 @@ class RustArtifactLifecycleTests(unittest.TestCase):
         self.assertNotIn("Command::new", source)
         self.assertNotIn("swift", source.lower())
         self.assertNotIn("python", source.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

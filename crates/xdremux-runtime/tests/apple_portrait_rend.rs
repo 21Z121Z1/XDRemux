@@ -21,6 +21,8 @@ fn adapter_executable() -> Option<PathBuf> {
 #[test]
 fn source_derived_rend_round_trips_through_the_rust_owned_portrait_manifest() {
     let Some(executable) = adapter_executable() else {
+        // Normal workspace tests do not build Swift. The completion gate runs
+        // this again with the minimal Apple adapter supplied.
         return;
     };
 
@@ -32,6 +34,8 @@ fn source_derived_rend_round_trips_through_the_rust_owned_portrait_manifest() {
         .preflight_apple_portrait_source(&executable, &source)
         .expect("Rust-owned Portrait preflight must accept the committed fixture");
 
+    // The completed preflight now owns focus selection, Gain Map headroom and
+    // the per-image REND. No caller-supplied rendering policy remains.
     let payloads = preflight
         .into_auxiliary_payloads()
         .expect("Rust must assemble Portrait auxiliaries with source-derived REND");
@@ -56,6 +60,8 @@ fn source_derived_rend_round_trips_through_the_rust_owned_portrait_manifest() {
         "REND payload is unexpectedly short"
     );
 
+    // Attach the Rust-owned Portrait resources to the canonical Rust HDR base,
+    // then ask ImageIO only to perform the platform write and factual probe.
     let temporary = tempfile::tempdir().expect("create Portrait output directory");
     let iso_base = temporary.path().join("portrait-rust-base.heic");
     runtime

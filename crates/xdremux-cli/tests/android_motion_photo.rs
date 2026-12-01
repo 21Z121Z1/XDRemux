@@ -1,9 +1,6 @@
-mod common;
-use common::fixture_path as fixture;
-
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use xdremux_motion_photo::{Input, MotionPhoto, ParseOptions, TargetProfile, WritePolicy};
 
@@ -21,6 +18,12 @@ fn run_with_args(mut args: Vec<OsString>) -> (u8, String, String) {
         String::from_utf8(stdout).unwrap(),
         String::from_utf8(stderr).unwrap(),
     )
+}
+
+fn fixture(relative: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/motion-photo")
+        .join(relative)
 }
 
 fn run(input: &Path, output: &Path, target: &str) -> (u8, String, String) {
@@ -93,6 +96,9 @@ fn google_jpeg_ultra_hdr_input_preserves_motion_video() {
 
 #[test]
 fn google_heic_output_is_one_strict_motion_photo_with_preserved_video() {
+    // Samsung's original HEIC has additional SEF resources which cannot be
+    // silently discarded. Build a clean HEIC Motion Photo from its real still
+    // and video using the same library's documented Parts composition API.
     let dir = tempfile::tempdir().unwrap();
     let original = fs::read(fixture("samsung/heif-ultrahdr-01.heic")).unwrap();
     let original =
@@ -158,6 +164,9 @@ fn explicit_apple_pair_and_pvt_targets_reuse_existing_conversion() {
     let package = dir.path().join("packaged.pvt");
     let (status, _, error) = run(&input, &package, "apple-pvt");
     if cfg!(windows) {
+        // Exclusive PVT directory publication is intentionally unavailable on
+        // Windows. Verify the existing fail-closed product contract instead
+        // of claiming a successful package publication on that platform.
         assert_eq!(status, 1, "{error}");
         assert!(
             error.contains("atomic exclusive PVT directory publication is unavailable"),
@@ -324,6 +333,9 @@ fn apple_heic_mov_pair_converts_to_android_heic_without_transcoding() {
 
 #[test]
 fn vivo_jpeg_through_apple_pair_converts_to_google_heic_with_exact_time() {
+    // This real fixture exercises an Apple timed-metadata timescale that is
+    // equivalent to, but not necessarily structurally identical to, Android
+    // XMP's microsecond timestamp. All video bytes must remain unchanged.
     let dir = tempfile::tempdir().unwrap();
     let pair = dir.path().join("vivo-apple.heic");
     let (status, _, error) = run_with_args(vec![
@@ -420,6 +432,8 @@ fn ultra_hdr_gain_map_resource_is_byte_identical_after_google_jpeg_conversion() 
 #[test]
 fn non_mp42_video_brand_is_preserved_byte_for_byte() {
     let dir = tempfile::tempdir().unwrap();
+    // The Vivo source uses mp42. Change only its major brand to show that
+    // preservation does not depend on the video's ftyp brand.
     let mut source = fs::read(fixture("vivo/android-v1-sdr-01.jpg")).unwrap();
     let ftyp = source
         .windows(4)

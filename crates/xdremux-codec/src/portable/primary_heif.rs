@@ -6,9 +6,17 @@ use libheif_rs::{
 use super::libheif::checked_libheif;
 use crate::{CodecError, LibHeifProvider, PrimaryHeifEncodeRequest, RasterPixelFormat, Result};
 
+// Little CMS generated IEC 61966-2-1 sRGB profile. Untagged JPEG RGB defaults
+// to sRGB (ISO 21496-1 C.4.4); tmap base items must carry a colr property.
 const SRGB_ICC: &[u8] = include_bytes!("srgb.icc");
 
 impl LibHeifProvider {
+    /// Encode a complete RGB primary rendition as a standalone HEIC container.
+    ///
+    /// JPEG Motion Photo conversion needs this operation because, unlike ProXDR,
+    /// its base rendition is JPEG and cannot be remuxed into HEIF byte-for-byte.
+    /// Codec/container details stay in the provider; higher layers only exchange
+    /// typed rasters and compressed HEIF bytes.
     pub fn encode_primary_heif(&self, request: &PrimaryHeifEncodeRequest) -> Result<Vec<u8>> {
         request.raster.validate()?;
         if request.raster.format != RasterPixelFormat::Rgb8 {
@@ -82,6 +90,12 @@ impl LibHeifProvider {
             .encode_image(&image, &mut encoder, None)
             .map_err(CodecError::libheif)?;
         if let Some(exif) = request.exif_tiff.as_ref() {
+            // HEIF permits an Exif item to start directly at the TIFF header
+            // (offset 0), but Android's ExifInterface expects the JPEG APP1
+            // identifier before the TIFF data. libheif locates the TIFF header
+            // and writes the resulting 6-byte offset into the Exif item.
+            // This keeps the TIFF payload byte-for-byte intact while making
+            // metadata accessible to Android gallery implementations.
             let mut exif_with_identifier = Vec::with_capacity(exif.len() + 6);
             exif_with_identifier.extend_from_slice(b"Exif\0\0");
             exif_with_identifier.extend_from_slice(exif);
@@ -204,6 +218,7 @@ mod tests {
 
     #[test]
     fn encodes_exif_with_android_readable_identifier_without_changing_tiff() {
+        // Empty TIFF IFD0: little-endian TIFF header, zero entries and no next IFD.
         let tiff = b"II*\0\x08\0\0\0\0\0\0\0\0\0";
         let request =
             PrimaryHeifEncodeRequest::live_photo(raster(), None).with_exif_tiff(tiff.to_vec());

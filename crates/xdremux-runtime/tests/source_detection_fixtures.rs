@@ -1,13 +1,16 @@
-mod common;
-use common::fixture_path as fixture;
-
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use xdremux_container::ExtractionMode;
 use xdremux_engine::{GainMapChannels, GainMapCodec};
 use xdremux_format::ChromaSampling;
 use xdremux_runtime::{PortableRuntime, PreparedProXdr};
+
+fn fixture(relative: impl AsRef<Path>) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/proxdr/oppo")
+        .join(relative)
+}
 
 fn analyze(relative: impl AsRef<Path>) -> PreparedProXdr {
     let path = fixture(relative);

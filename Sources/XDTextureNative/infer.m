@@ -76,6 +76,9 @@ int xdremux_texture_infer(const char *inputPath, const char *directoryPath) {
             VNDetectFaceLandmarksRequest *faces = [VNDetectFaceLandmarksRequest new];
             VNRequest *faceSegments = [NSClassFromString(@"VNGenerateFaceSegmentsRequest") new];
             NSError *error = nil;
+            // Heterogeneous segmentation batches enter Vision's compound path,
+            // which has crashed on macOS 27. Keep each request and its handler
+            // separate, retaining the instance handler for mask generation.
             VNImageRequestHandler *instanceHandler = nil;
             for (VNRequest *request in @[attributes, glasses, instances, faceSegments]) {
                 VNImageRequestHandler *requestHandler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
@@ -206,6 +209,9 @@ int xdremux_texture_infer(const char *inputPath, const char *directoryPath) {
             NSMutableArray *codecResources=[resourceRows mutableCopy];[codecResources addObjectsFromArray:instanceRows];
             for(NSDictionary *row in instanceRows)[individualMasks[row[@"role"]][@"data"] writeToFile:[directory stringByAppendingPathComponent:row[@"file"]] atomically:YES];
             for (NSDictionary *row in codecResources) {
+                // Public ImageIO only writes recognized auxiliary identifiers.
+                // Encode each actual mask through its supported L8 carrier; the
+                // assembler later assigns that distinct payload its final role.
                 NSString *codecFile = [@"codec-" stringByAppendingFormat:@"%@.heic", row[@"role"]];
                 NSString *path = [directory stringByAppendingPathComponent:codecFile];
                 CGImageDestinationRef destination = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], CFSTR("public.heic"), 1, NULL);

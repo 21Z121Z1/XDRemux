@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#
+# The Rust `validate` command is read-only. It must accept a produced output,
+# reject malformed input, and emit a stable JSON report when requested.
+#
+# usage: verify_validate_only_harness.sh <sample.heic>
 
 set -euo pipefail
 

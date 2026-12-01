@@ -36,6 +36,8 @@ fn malformed_source_fails_closed_after_validating_spec() {
         },
     };
 
+    // Declares a largesize box but truncates the 16-byte header. The hardened
+    // format layer must return an error instead of indexing or panicking.
     let malformed = [0, 0, 0, 1, b'f', b't', b'y', b'p', 0, 0, 0, 0];
     assert!(replace_private_jpeg_gain_map_with_hevc_tiles(&malformed, &spec).is_err());
 }

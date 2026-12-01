@@ -12,6 +12,8 @@ use crate::{Result, RuntimeError};
 pub const DEFAULT_MOTION_PHOTO_CHECKPOINT_NAME: &str = ".xdremux-motion-photo-checkpoint.jsonl";
 const SOURCE_HASH_BUFFER_BYTES: usize = 64 * 1024;
 
+/// The journal is a writable control file. It must be disjoint from every
+/// source, planned output and companion, even when two names alias one inode.
 pub(crate) fn validate_checkpoint_path<'a>(
     path: &Path,
     protected_paths: impl IntoIterator<Item = &'a Path>,
@@ -65,6 +67,14 @@ pub struct SourceSignature {
     pub sha256: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CheckpointStatus {
+    Success,
+    SkippedExisting,
+    Failure,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct CheckpointItem {
     #[serde(rename = "inputPath", alias = "input_path")]
@@ -104,7 +114,7 @@ struct CheckpointItem {
         skip_serializing_if = "Option::is_none"
     )]
     output_sha256: Option<String>,
-    status: String,
+    status: CheckpointStatus,
     #[serde(rename = "inputSize", alias = "input_size", default)]
     input_size: Option<u64>,
     #[serde(rename = "inputSHA256", alias = "input_sha256", default)]
@@ -129,8 +139,10 @@ impl CheckpointItem {
     }
 
     fn reusable(&self, signature: &SourceSignature) -> bool {
-        matches!(self.status.as_str(), "success" | "skipped_existing")
-            && self.input_size == Some(signature.size)
+        matches!(
+            self.status,
+            CheckpointStatus::Success | CheckpointStatus::SkippedExisting
+        ) && self.input_size == Some(signature.size)
             && self.input_sha256.as_deref() == Some(signature.sha256.as_str())
     }
 }
@@ -200,7 +212,9 @@ impl MotionPhotoCheckpoint {
                         .as_deref()
                         .is_some_and(|id| !id.is_empty())
             };
-            if !valid && item.status != "failure" {
+            // Failed records do not carry output identities, but must still
+            // supersede older successful entries for the same source/route.
+            if !valid && item.status != CheckpointStatus::Failure {
                 continue;
             }
             let key = (item.input_path.clone(), item.route_key());
@@ -331,6 +345,10 @@ pub(crate) fn source_signature(path: &Path, bytes: &[u8]) -> Result<SourceSignat
     })
 }
 
+/// Compute durable source provenance without allocating a buffer proportional
+/// to the media file. Planning only needs size, mtime and SHA-256, so hashing
+/// directly from the file keeps memory bounded even for Motion Photos with a
+/// large video tail.
 pub(crate) fn source_signature_path(path: &Path) -> Result<SourceSignature> {
     let mut file = File::open(path)
         .map_err(|error| RuntimeError::external("batch source provenance open", error))?;
@@ -527,5 +545,33 @@ mod tests {
             .reusable_item(&source, &signature, true)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn unknown_checkpoint_status_is_rejected_during_load() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source.jpg");
+        let image = root.path().join("source.heic");
+        let video = root.path().join("source.mov");
+        fs::write(&source, b"source").unwrap();
+        fs::write(&image, b"image").unwrap();
+        fs::write(&video, b"video").unwrap();
+        let signature = source_signature_path(&source).unwrap();
+        let checkpoint = root.path().join("unknown-status.jsonl");
+        let header = serde_json::json!({"kind":"header", "schemaVersion":3});
+        let item = serde_json::json!({
+            "kind":"item",
+            "inputPath": canonical_existing(&source).unwrap(),
+            "outputImagePath": canonical_existing(&image).unwrap(),
+            "outputVideoPath": canonical_existing(&video).unwrap(),
+            "status": "unknown_state",
+            "inputSize": signature.size,
+            "inputSHA256": signature.sha256,
+            "assetIdentifier": "ASSET-ID",
+        });
+        fs::write(&checkpoint, format!("{header}\n{item}\n")).unwrap();
+
+        let loaded = MotionPhotoCheckpoint::load(&checkpoint).unwrap();
+        assert!(loaded.items.is_empty());
     }
 }

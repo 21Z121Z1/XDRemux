@@ -13,6 +13,11 @@ fn invalid(message: impl Into<String>) -> FormatError {
     FormatError::invalid("hvcC", message)
 }
 
+/// Parses the codec-layout fields of an HEVCDecoderConfigurationRecord payload.
+///
+/// The input is the hvcC payload without the outer ISO-BMFF box header. This
+/// parser deliberately reports storage properties only; semantic image channels
+/// are a higher-level Gain Map concern.
 pub fn parse_hvcc_profile(payload: &[u8]) -> Result<HevcDecoderConfigurationProfile> {
     if payload.len() <= 18 {
         return Err(FormatError::UnexpectedEof {
@@ -43,6 +48,9 @@ pub fn parse_hvcc_profile(payload: &[u8]) -> Result<HevcDecoderConfigurationProf
     })
 }
 
+/// Colour description from the first SPS `vui_parameters`, when the bitstream
+/// carries one. `Ok(None)` means the VUI has no colour description. A present
+/// SPS that cannot be walked is an error, not an implied SDR transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HevcVuiColor {
     pub full_range: bool,
@@ -104,9 +112,12 @@ fn vui_color_from_sps_nal(nal: &[u8]) -> Result<Option<HevcVuiColor>> {
     }
     let rbsp = nal_rbsp(&nal[2..]);
     let mut bits = BitReader::new(&rbsp);
+    // Production HEVC streams and ExoPlayer store this 0..15 id in four bits.
+    // A ue(v) read of those same bytes does not land on the profile that follows.
     let _vps_id = bits.bits(4)?;
     let max_sub_layers = bits.bits(3)?;
     let _nesting = bits.bit()?;
+    // profile_space (2), tier (1), profile_idc (5), most significant bit first.
     let profile_idc = bits.bits(8)? & 0x1f;
     let compatibility = bits.bits(32)?;
     bits.bits(4)?;
@@ -310,6 +321,7 @@ mod tests {
 
     #[test]
     fn reads_pq_vui_from_an_x265_sps() {
+        // Annex-B SPS from an 8-bit x265 frame tagged BT.2020 / SMPTE ST 2084 / full range.
         let nal = [
             0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00,
             0x00, 0x03, 0x00, 0x1e, 0xa0, 0x20, 0x81, 0x05, 0x96, 0x56, 0x69, 0x24, 0xca, 0xf0,

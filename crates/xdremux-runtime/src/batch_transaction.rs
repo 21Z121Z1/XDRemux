@@ -30,6 +30,7 @@ impl MotionLayout {
     fn members(self, output: &Path) -> Result<Vec<PathBuf>> {
         Ok(match self {
             Self::File => vec![output.to_owned()],
+            // Publish the companion first, as in the single-file Live Photo route.
             Self::Pair => vec![output.with_extension("mov"), output.to_owned()],
             Self::Package => {
                 let members = planned_members(output)?;
@@ -137,6 +138,8 @@ impl Publication {
         }
     }
 
+    /// Return None only when the whole destination is missing and can be rebuilt.
+    /// An owned, verified stage can complete a partial pair without clobbering.
     pub(crate) fn publish(
         &self,
         expected_layout: MotionLayout,
@@ -190,6 +193,8 @@ impl Publication {
                 observed.push(self.output.clone());
             }
             MotionLayout::File => {
+                // Keep the platform's existing single-file no-clobber
+                // primitive. The stage is still available if it loses a race.
                 let mut temporary =
                     tempfile::TempPath::try_from_path(stage_output).map_err(io_error)?;
                 temporary.disable_cleanup(true);
@@ -257,6 +262,7 @@ impl Publication {
         {
             let _ = fs::remove_dir_all(stage);
         } else {
+            // The single file or package may have moved out of the stage.
             let _ = fs::remove_dir(stage);
         }
     }
@@ -384,10 +390,16 @@ pub(crate) struct BatchJournal {
     session: Mutex<Option<OpenJournal>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JournalHealth {
+    Healthy,
+    Poisoned,
+}
+
 struct OpenJournal {
     file: File,
     index: TransactionIndex,
-    failed: bool,
+    health: JournalHealth,
 }
 
 impl BatchJournal {
@@ -410,9 +422,13 @@ impl BatchJournal {
         if session.is_none() {
             validate_output_parent(&self.path)?;
             fs::create_dir_all(publication_parent(&self.path)).map_err(io_error)?;
+            // Open without truncation and compare the opened descriptor with
+            // the protected paths before acquiring a write lease.
             validate_checkpoint_path(&self.path, self.protected.iter().map(PathBuf::as_path))?;
             let mut options = OpenOptions::new();
             options.read(true);
+            // Windows append access omits FILE_WRITE_DATA, which set_len
+            // needs to discard a torn tail. write_line seeks under the lock.
             #[cfg(windows)]
             options.write(true);
             #[cfg(not(windows))]
@@ -462,7 +478,7 @@ impl BatchJournal {
             *session = Some(OpenJournal {
                 file,
                 index,
-                failed: false,
+                health: JournalHealth::Healthy,
             });
         }
         Ok(session)
@@ -481,7 +497,7 @@ impl BatchJournal {
     pub(crate) fn append(&self, key: &TransactionKey, publication: &Publication) -> Result<()> {
         let mut session = self.session()?;
         let state = session.as_mut().expect("open journal");
-        if state.failed {
+        if state.health == JournalHealth::Poisoned {
             return Err(problem(
                 "previous checkpoint write failed; resume with a new invocation",
             ));
@@ -494,7 +510,7 @@ impl BatchJournal {
             },
         );
         if result.is_err() {
-            state.failed = true;
+            state.health = JournalHealth::Poisoned;
             return result;
         }
         state.index.0.insert(key.clone(), publication.clone());

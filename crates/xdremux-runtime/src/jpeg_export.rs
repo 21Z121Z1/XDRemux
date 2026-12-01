@@ -1,3 +1,9 @@
+//! HEIF base plus Gain Map to a two-image JPEG.
+//!
+//! Both images are re-encoded as eight-bit JPEG. The Gain Map retains its
+//! dimensions and declared operation, not exact decoded sample values. The ISO
+//! 21496-1 APP2 carriers and the MPF index describe the pair; the base ICC
+//! profile is preserved so the SDR image keeps its colorimetry.
 use xdremux_codec::{LibHeifProvider, Raster8, RasterPixelFormat};
 use xdremux_format::dual_jpeg::{
     assemble_dual_layer_jpeg, split_icc_app2, AppSegment, DualLayerJpegAssembly,
@@ -7,6 +13,8 @@ use xdremux_metadata::UltraHdrGainMapMetadata;
 
 use crate::{Result, RuntimeError};
 
+/// JPEG quality for both images. The value matches the independent encoder
+/// default so a reader can compare the pair without a quality difference.
 pub(crate) const JPEG_QUALITY: u8 = 95;
 
 fn external(
@@ -40,6 +48,7 @@ fn encode_jpeg(
     Ok(jpeg)
 }
 
+/// Pack a raster into the tightly packed samples that the JPEG encoder reads.
 fn packed_samples(raster: &Raster8) -> Result<Vec<u8>> {
     let row_bytes = usize::try_from(raster.width)
         .ok()
@@ -71,6 +80,7 @@ fn packed_samples(raster: &Raster8) -> Result<Vec<u8>> {
     Ok(packed)
 }
 
+/// Convert the base samples to eight-bit JPEG codes without a gamma change.
 fn eight_bit_samples(raster: &xdremux_codec::NormalizedRaster) -> Result<Vec<u8>> {
     if raster.channels != 3 {
         return Err(RuntimeError::new(
@@ -91,10 +101,13 @@ fn eight_bit_samples(raster: &xdremux_codec::NormalizedRaster) -> Result<Vec<u8>
     Ok(samples)
 }
 
+/// Registered APP8 carriers to add to a two-image JPEG.
 pub(crate) struct RegisteredJpegCarriers<'a> {
+    /// Enhanced APP8 payload from the source's registered metadata.
     pub enhanced: &'a [u8],
 }
 
+/// Build a two-image JPEG from a preserved HEIF body and its Gain Map samples.
 pub(crate) fn build_dual_layer_jpeg(
     heif: &LibHeifProvider,
     body: &[u8],
@@ -139,10 +152,14 @@ pub(crate) fn build_dual_layer_jpeg(
             base_segments.push((0xe2, payload));
         }
     }
+    // The primary image declares only the four-byte version; the parameters
+    // stay with the gain-map image.
     let mut declaration = ISO_GAIN_MAP_APP2_IDENTIFIER.to_vec();
     declaration.extend_from_slice(&xdremux_metadata::iso_gain_map_base_app2_payload());
     base_segments.push((0xe2, declaration));
 
+    // No alternate ICC is written, so the application primaries are the base
+    // primaries even when the source flag was zero.
     let parameters = metadata
         .to_iso_app2_payload(true)
         .map_err(|error| external("JPEG ISO gain-map metadata", error))?;
@@ -151,6 +168,8 @@ pub(crate) fn build_dual_layer_jpeg(
     let mut gain_segments: Vec<(u8, Vec<u8>)> = vec![(0xe2, gain_payload)];
 
     if let Some(registered) = registered {
+        // The declaration is the last primary-image carrier, so its offsets
+        // can be computed from the segment list that precedes it.
         let base_app = base_segments
             .iter()
             .map(|(marker, payload)| AppSegment {

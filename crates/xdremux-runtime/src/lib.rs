@@ -58,10 +58,14 @@ pub use android_motion_photo::{
     resolve_motion_output_target, AndroidMotionPhotoFileReceipt, AndroidMotionPhotoPairSource,
     AndroidMotionResourceAudit, AndroidMotionResourceOperation,
 };
-pub use categorize::{CategorizeDisposition, CategorizeItemReceipt, CategorizeReceipt};
+pub use categorize::{
+    CategorizeDisposition, CategorizeItemReceipt, CategorizeMode, CategorizeReceipt,
+};
 #[cfg(target_os = "macos")]
 pub use hdr_look::render_hdr_look;
-pub use hdr_look::{plan_hdr_look, HdrLookItem, HdrLookPlan, HdrLookReceipt, HdrLookResult};
+pub use hdr_look::{
+    plan_hdr_look, HdrLookItem, HdrLookPlan, HdrLookReceipt, HdrLookResult, HdrLookStatus,
+};
 pub use live_photo::LivePhotoFileReceipt;
 pub use live_photo_package::validate_still_output_path;
 pub use live_photo_package::LivePhotoPackagePublicationError;
@@ -74,7 +78,7 @@ pub use validation::{
     GainMapValidationProfile, IsoHdrSemanticsReport, IsoHdrValidationReport,
     LivePhotoValidationReport, RegisteredHdrProcessingReport, ValidationReport,
 };
-pub use vendor_motion_metadata::{VendorMetadataCarry, VendorMetadataReport};
+pub use vendor_motion_metadata::{VendorMetadataCarry, VendorMetadataReport, VendorRoute};
 pub use xdremux_heif::PhotographicStylesAssembly;
 
 use std::error::Error;
@@ -154,6 +158,9 @@ impl RuntimeError {
     }
 }
 
+// Preserve the public error's existing diagnostic equality contract. The
+// retained cause enables inspection/downcasting; pointer identity is not an
+// equality condition, and cloning must not flatten the error chain.
 impl PartialEq for RuntimeError {
     fn eq(&self, other: &Self) -> bool {
         self.context == other.context && self.detail == other.detail
@@ -162,6 +169,8 @@ impl PartialEq for RuntimeError {
 
 impl Eq for RuntimeError {}
 
+// Display remains complete for existing CLI/JSON callers. Chain-aware callers
+// should not concatenate this legacy diagnostic with its source a second time.
 impl fmt::Display for RuntimeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}: {}", self.context, self.detail)
@@ -181,12 +190,19 @@ pub struct PreparedProXdr {
     pub analysis: ConversionAnalysis,
     pub extracted: ExtractedLhdr,
     pub scale: ResolvedScale,
+    /// HDR metadata the source declares for its derived HDR image, with the
+    /// carriers that supplied each value.
     pub hdr_metadata: xdremux_heif::SourceHdrMetadata,
 }
 
+/// Source facts of a standalone ISO dual-layer HEIF.
+///
+/// This source keeps its own compressed base and tone-map payload. It has no
+/// vendor extension block, so no OPPO tail is written for it.
 #[derive(Debug, Clone)]
 pub struct PreparedIsoHeif {
     pub semantics: xdremux_heif::GainMapSemantics,
+    /// Source tone-map payload; the gain-map operation keeps its exact bytes.
     pub tmap_payload: Vec<u8>,
     pub hdr_metadata: xdremux_heif::SourceHdrMetadata,
 }
@@ -241,6 +257,10 @@ impl PortableRuntime {
         }
     }
 
+    /// Create a lightweight pending Cinematic MOV for ordinary video.
+    /// Apple Vision and Portrait/Cinematic SPIs derive timed frame data; the
+    /// raster disparity buffers stay transient so Photos can own materializing
+    /// that resource after import. The source is never replaced.
     #[cfg(target_os = "macos")]
     pub fn generate_cinematic_envelope_file(
         &self,
@@ -437,6 +457,10 @@ impl PortableRuntime {
             .semantic_style_properties_facts(metadata, expected_style_data)
     }
 
+    /// Convert a ProXDR source into a Rust-assembled Photographic Styles
+    /// graph. The Apple adapter is restricted to Vision/ImageIO primitives;
+    /// Rust owns the resource policy, metadata, graph, validation, and
+    /// atomic publication transaction.
     #[cfg(target_os = "macos")]
     pub fn convert_apple_photographic_styles_file(
         &self,
@@ -447,6 +471,10 @@ impl PortableRuntime {
         apple_styles::convert_file(self, executable, source, output)
     }
 
+    /// Encode one SDR/HDR pair with Core Image's gain-map calculation.
+    ///
+    /// This is the opt-in measurement primitive. It does not publish a Styles
+    /// graph and it does not replace the default product encoder.
     #[cfg(target_os = "macos")]
     pub fn measure_system_heif_hdr_pair(
         &self,
@@ -517,6 +545,12 @@ impl PortableRuntime {
         oppo_portrait::prepare_apple_portrait_source_with_profile(&adapter, source, profile)
     }
 
+    /// Convert an OPPO Portrait source through one Rust-owned file transaction.
+    ///
+    /// Rust selects and derives every product artifact, while the Apple
+    /// adapter only performs ImageIO encoding/writing and returns factual
+    /// consumer observations. All framework output stays in a sibling staging
+    /// directory until structural and ImageIO validation both pass.
     #[cfg(target_os = "macos")]
     pub fn convert_apple_portrait_file(
         &self,
@@ -728,6 +762,10 @@ impl PortableRuntime {
         })
     }
 
+    /// Convert a standalone ISO dual-layer HEIF in memory.
+    ///
+    /// HEIF output preserves the compressed base, Gain Map resources and exact
+    /// tone-map payload. A JPEG destination quantizes and re-encodes samples.
     pub fn convert_iso_heif_bytes<Observe>(
         &self,
         source: &[u8],
@@ -765,6 +803,7 @@ impl PortableRuntime {
         })
     }
 
+    /// Convert a standalone ISO dual-layer HEIF to a file.
     pub fn convert_iso_heif_file<Observe>(
         &self,
         source: &[u8],
@@ -821,6 +860,7 @@ impl PortableRuntime {
         )
     }
 
+    /// Convert a Motion Photo while enforcing product-intent applicability.
     pub fn convert_motion_photo_file_with_request(
         &self,
         source: &[u8],
@@ -895,6 +935,8 @@ impl PortableRuntime {
         )
     }
 
+    /// Compose and safely publish a single-file Google Motion Photo.
+    /// No transcoding or implicit resource loss is permitted.
     pub fn convert_android_motion_photo_file(
         &self,
         source: &[u8],
@@ -913,6 +955,7 @@ impl PortableRuntime {
         )
     }
 
+    /// Compose a single-file Google target with explicit video-container policy.
     pub fn convert_android_motion_photo_file_with_policy(
         &self,
         source: &[u8],
@@ -933,6 +976,7 @@ impl PortableRuntime {
         )
     }
 
+    /// Public Motion Photo output, plus vendor attributes copied from the source.
     #[allow(clippy::too_many_arguments)]
     pub fn convert_android_motion_photo_file_with_carry(
         &self,
@@ -955,6 +999,7 @@ impl PortableRuntime {
         )
     }
 
+    /// Keep an existing OpenHarmony HEIC motion file, or stop without writing.
     pub fn convert_huawei_harmony_file(
         &self,
         source: &[u8],
@@ -970,6 +1015,8 @@ impl PortableRuntime {
         )
     }
 
+    /// Convert a verified Apple HEIC+MOV pair directly into a Google HEIC file.
+    /// The two inputs must share Apple pairing identity and exact presentation time.
     pub fn convert_android_motion_photo_pair_file(
         &self,
         pair: AndroidMotionPhotoPairSource<'_>,
@@ -988,6 +1035,7 @@ impl PortableRuntime {
         )
     }
 
+    /// Apple pair input with the same vendor-metadata policy as a single file.
     pub fn convert_android_motion_photo_pair_file_with_carry(
         &self,
         pair: AndroidMotionPhotoPairSource<'_>,
@@ -1024,6 +1072,12 @@ impl PortableRuntime {
         Ok(())
     }
 
+    /// Publish a Rust-assembled Photographic Styles graph as one atomic file.
+    ///
+    /// Product policy and all style resources are prepared by the caller's
+    /// Rust engine path. This runtime operation owns the final graph assembly
+    /// and publication boundary; it never invokes a second product pipeline
+    /// or a subprocess for product policy.
     pub fn assemble_photographic_styles_file(
         &self,
         source: &[u8],
@@ -1065,6 +1119,10 @@ pub fn analyze_proxdr(source: &[u8]) -> Result<PreparedProXdr> {
     })
 }
 
+/// Read the facts of a standalone ISO dual-layer HEIF.
+///
+/// The file must carry a canonical `tmap` graph that describes the primary
+/// image. Vendor extension bytes stay opaque and are preserved by assembly.
 pub fn analyze_iso_heif(source: &[u8]) -> Result<PreparedIsoHeif> {
     let semantics = xdremux_heif::validate_gain_map_semantics(source)
         .map_err(|error| RuntimeError::external("ISO HDR HEIF analysis", error))?;
@@ -1116,6 +1174,7 @@ fn runtime_execution_error(
     RuntimeError::external("conversion execution", error)
 }
 
+/// Float view of the Gain Map operation that both output containers describe.
 fn gain_map_info_floats(prepared: &PreparedProXdr) -> Vec<f64> {
     match prepared.extracted.mode {
         ContainerExtractionMode::Uhdr => prepared.extracted.meta_floats.clone(),
@@ -1125,6 +1184,7 @@ fn gain_map_info_floats(prepared: &PreparedProXdr) -> Vec<f64> {
     }
 }
 
+/// Gain Map operation metadata that a conversion must declare.
 fn planned_gain_map_metadata(
     prepared: &PreparedProXdr,
 ) -> Result<xdremux_metadata::UltraHdrGainMapMetadata> {
@@ -1135,6 +1195,10 @@ fn planned_gain_map_metadata(
         .map_err(|error| RuntimeError::external("ISO Gain Map metadata", error))
 }
 
+/// Build a two-image JPEG from a preserved HEIF body and Gain Map samples.
+///
+/// The base image keeps its ICC profile and Exif payload. Orientation must be
+/// identity so the single Exif payload stays true for both images.
 fn build_jpeg_artifact(
     heif: &LibHeifProvider,
     body: &[u8],
@@ -1214,6 +1278,10 @@ fn build_jpeg_artifact(
     )
 }
 
+/// Assemble an ISO gain-map HEIF from encoded Gain Map tiles.
+///
+/// The caller keeps the source body, the tone-map payload and the XMP payload;
+/// this function owns only the container assembly.
 fn assemble_heif(
     body: &[u8],
     encoded: &xdremux_codec::EncodedGainMapTiles,
@@ -1277,6 +1345,8 @@ fn assemble_direct_heif(
     .map_err(|error| RuntimeError::external("native Rust HEIF assembly", error))
 }
 
+/// Convert a decoded Gain Map back to the eight-bit raster that the tile
+/// encoder accepts. The decoder already normalized by the actual bit depth.
 fn normalized_raster_to_raster8(raster: &xdremux_codec::NormalizedRaster) -> Result<Raster8> {
     let channels = match raster.channels {
         1 => 1usize,
@@ -1355,6 +1425,8 @@ impl ArtifactBuilder for IsoHeifArtifactBuilder<'_> {
                 )
                 .map_err(|error| RuntimeError::external("ISO HDR HEIF Gain Map decode", error))?;
             let raster = normalized_raster_to_raster8(&decoded)?;
+            // A two-image JPEG has no alternate ICC, so the gain operation must
+            // already run in the base application space.
             if !self.prepared.semantics.metadata.use_base_color_space {
                 return Err(RuntimeError::new(
                     "ISO HDR HEIF conversion",
@@ -1369,6 +1441,9 @@ impl ArtifactBuilder for IsoHeifArtifactBuilder<'_> {
                 plan,
             );
         }
+        // The compatible layout declares BT.2020 PQ. A source that declares a
+        // different alternate encoding must select a matching profile instead
+        // of being relabeled.
         let compatible_output = xdremux_heif::HdrOutputColor::Nclx {
             primaries: 9,
             transfer: 16,
@@ -1503,6 +1578,8 @@ impl ArtifactBuilder for ProXdrArtifactBuilder<'_> {
 }
 
 impl ProXdrArtifactBuilder<'_> {
+    /// Build the two-image JPEG from the preserved HEIF body and the decoded
+    /// Gain Map samples.
     fn build_jpeg_artifact(
         &self,
         body: &[u8],
@@ -1641,6 +1718,7 @@ fn standard_heif_body(source: &[u8], extension_start: usize) -> Result<&[u8]> {
 }
 
 struct IsoGainMapValidator {
+    /// Gain Map operation the published file must declare.
     expected_gain_map: Option<xdremux_metadata::UltraHdrGainMapMetadata>,
 }
 
@@ -1670,6 +1748,7 @@ impl ArtifactValidator<Vec<u8>> for IsoGainMapValidator {
     }
 }
 
+/// Compare the numeric Gain Map operation values of two declarations.
 fn same_gain_map_values(
     observed: &xdremux_metadata::UltraHdrGainMapMetadata,
     expected: &xdremux_metadata::UltraHdrGainMapMetadata,
@@ -1684,6 +1763,7 @@ fn same_gain_map_values(
         && observed.channel_count == expected.channel_count
 }
 
+/// Read the published two-image JPEG back: carriers, metadata and both decodes.
 fn validate_dual_layer_jpeg_artifact(
     expected: &xdremux_metadata::UltraHdrGainMapMetadata,
     plan: &ConversionPlan,
@@ -1767,6 +1847,9 @@ fn validate_dual_layer_jpeg_artifact(
     Ok(())
 }
 
+/// Read the published bytes back and compare their HDR metadata carriers with
+/// the plan. A carrier the plan does not declare must not appear, and a
+/// declared value must survive unchanged.
 fn verify_published_hdr_metadata(plan: &ConversionPlan, artifact: &[u8]) -> Result<()> {
     let observed = xdremux_heif::extract_hdr_metadata(artifact)
         .map_err(|error| RuntimeError::external("published HDR metadata readback", error))?;

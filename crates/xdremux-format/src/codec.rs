@@ -1,5 +1,10 @@
 use crate::error::{FormatError, Result};
 
+/// Storage chroma sampling for a coded image representation.
+///
+/// This is deliberately independent from semantic image channels. A three-channel
+/// Gain Map may be coded as 4:2:0, 4:2:2, or 4:4:4; `Mono400` is the coded form
+/// used for a single-channel image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ChromaSampling {
     Mono400,

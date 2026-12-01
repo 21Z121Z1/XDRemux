@@ -10,98 +10,88 @@ import tempfile
 import unittest
 
 from scripts.ci.agent_completion_gate import enforce_evidence_policy, load_plan
-from scripts.ci.select_checks import select
+from scripts.ci.select_checks import RESEARCH, select
 
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class CheckSelectionTests(unittest.TestCase):
-    def test_documentation_changes_use_linux_without_native_runner(self):
-        for path in (
-            "README.md",
-            "docs/cli.en.md",
-            "crates/xdremux-runtime/README.md",
-        ):
+    def selected_jobs(self, paths):
+        result = select(paths)
+        return {name for name in RESEARCH if result[name] == "true"}
+
+    def test_documentation_changes_use_linux_without_native_experiments(self):
+        for path in ("README.md", "docs/cli.en.md", "research/video_styles/README.md",
+                     "crates/xdremux-runtime/README.md"):
             with self.subTest(path=path):
                 result = select([path])
                 self.assertEqual(result["runner"], "ubuntu-latest")
                 self.assertEqual(result["plan"], "documentation")
-                self.assertEqual(result["product"], "false")
-                self.assertEqual(result["apple_native"], "false")
-                policy = enforce_evidence_policy(
-                    load_plan(ROOT / "scripts/ci/documentation-plan.json"), [path]
-                )
+                self.assertEqual(self.selected_jobs([path]), set())
+                policy = enforce_evidence_policy(load_plan(ROOT / "scripts/ci/documentation-plan.json"), [path])
                 self.assertFalse(policy["production_changed"])
                 self.assertFalse(policy["source_changed"])
 
-    def test_classification_change_runs_product_plan_without_apple_native_flag(self):
-        result = select(["crates/xdremux-classification/src/lib.rs"])
-        self.assertEqual(result["runner"], "xcode-27")
-        self.assertEqual(result["plan"], "product")
-        self.assertEqual(result["product"], "true")
-        self.assertEqual(result["apple_native"], "false")
-
-    def test_apple_and_core_media_changes_set_apple_native_flag(self):
+    def test_product_crate_changes_do_not_launch_unrelated_research_experiments(self):
         for path in (
-            "Package.swift",
-            "Sources/XDRemuxAppleAdapter/main.swift",
+            "crates/xdremux-classification/src/lib.rs",
             "crates/xdremux-heif/src/styles.rs",
+            "crates/xdremux-cli/src/lib.rs",
             "Cargo.lock",
-            "scripts/ci/select_checks.py",
+            "Package.swift",
         ):
             with self.subTest(path=path):
-                result = select([path])
-                self.assertEqual(result["runner"], "xcode-27")
-                self.assertEqual(result["product"], "true")
-                self.assertEqual(result["apple_native"], "true")
+                self.assertEqual(self.selected_jobs([path]), set())
+                self.assertEqual(select([path])["runner"], "xcode-27")
 
-    def test_manual_replay_runs_full_product_plan(self):
+    def test_product_plan_change_does_not_launch_unrelated_research_experiments(self):
+        self.assertEqual(self.selected_jobs(["scripts/ci/product-plan.json"]), {"portable-evidence"})
+
+    def test_video_constructor_change_selects_its_native_consumer(self):
+        self.assertEqual(self.selected_jobs(["research/video_styles/CarrierProbe.swift"]),
+                         {"portable-evidence", "video-carrier"})
+
+    def test_pvt_probe_change_does_not_launch_style_experiments(self):
+        self.assertEqual(self.selected_jobs(["scripts/apple/pvt_native_import/readiness_control.py"]),
+                         {"portable-evidence", "pvt-native-import"})
+
+    def test_style_research_script_change_selects_its_native_measurement(self):
+        self.assertEqual(self.selected_jobs(["scripts/apple/check_style_tone_response.py"]),
+                         {"portable-evidence", "style-tone-response"})
+        self.assertEqual(self.selected_jobs(["scripts/apple/probe_system_heif_hdr_api.sh"]),
+                         {"portable-evidence", "system-heif-hdr-api"})
+        self.assertEqual(self.selected_jobs(["scripts/apple/check_styles_version_hypothesis.sh"]),
+                         {"portable-evidence", "styles-version-control"})
+
+    def test_selector_changes_exercise_every_research_consumer(self):
+        self.assertEqual(self.selected_jobs(["scripts/ci/select_checks.py"]), set(RESEARCH))
+
+    def test_manual_replay_preserves_every_experiment(self):
         result = select([], manual=True)
         self.assertEqual(result["plan"], "product")
         self.assertEqual(result["runner"], "xcode-27")
-        self.assertEqual(result["product"], "true")
-        self.assertEqual(result["apple_native"], "true")
+        self.assertTrue(all(result[name] == "true" for name in RESEARCH))
 
-    def test_product_plan_preserves_all_active_product_checks(self):
+    def test_product_plan_preserves_unique_checks_from_both_old_owners(self):
         plan = load_plan(ROOT / "scripts/ci/product-plan.json")
         checks = {check["name"]: check for check in plan["checks"]}
-        for name in (
-            "rust-workspace-lock",
-            "rust-workspace-format",
-            "rust-workspace-clippy",
-            "rust-workspace-tests",
-            "rust-cli-and-apple-adapter-build",
-            "canonical-rust-cli-entrypoint",
-            "apple-capability-adapter-handshake",
-            "rust-driven-apple-portrait-cli",
-            "rust-driven-oppo-native-portrait-cli",
-            "rust-driven-apple-styles-consumer",
-            "rust-native-texture-and-app-switch",
-            "oriented-heif-imageio-readback",
-            "rust-component-conformance",
-            "engine-plan-vectors",
-            "rust-motion-photo-real-fixtures",
-            "repository-policy-regressions",
-        ):
+        for name in ("rust-workspace-tests", "apple-capability-adapter-handshake",
+                     "rust-driven-apple-portrait-cli", "rust-driven-oppo-native-portrait-cli",
+                     "rust-driven-apple-styles-consumer", "rust-native-texture-and-app-switch",
+                     "oriented-heif-imageio-readback",
+                     "rust-component-conformance", "engine-plan-vectors",
+                     "rust-motion-photo-real-fixtures"):
             self.assertIn(name, checks)
-        self.assertNotIn("macos-app-models", checks)
-        workspace_tests = [
-            check
-            for check in plan["checks"]
-            if "cargo test" in " ".join(check["command"])
-            and "--workspace" in " ".join(check["command"])
-        ]
+        workspace_tests = [check for check in plan["checks"]
+                           if "cargo test" in " ".join(check["command"])
+                           and "--workspace" in " ".join(check["command"])]
         self.assertEqual(len(workspace_tests), 1)
 
     def test_documentation_plan_needs_only_the_standard_python_runtime(self):
         plan = load_plan(ROOT / "scripts/ci/documentation-plan.json")
-        self.assertTrue(
-            all(
-                check["command"][:3] == ["python3", "-m", "unittest"]
-                for check in plan["checks"]
-            )
-        )
+        self.assertTrue(all(check["command"][:3] == ["python3", "-m", "unittest"]
+                            for check in plan["checks"]))
 
 
 class GitSelectionCommandTests(unittest.TestCase):
@@ -114,17 +104,13 @@ class GitSelectionCommandTests(unittest.TestCase):
         self.git("config", "user.email", "ci-fixture@example.invalid")
         self.write("README.md", "baseline")
         self.write("crates/xdremux-runtime/src/lib.rs", "baseline")
+        self.write("scripts/apple/pvt_native_import/probe.py", "baseline")
         self.commit()
         self.base = self.git("rev-parse", "HEAD")
 
     def git(self, *args):
-        return subprocess.run(
-            ["git", *args],
-            cwd=self.repo,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
+        return subprocess.run(["git", *args], cwd=self.repo, check=True,
+                              capture_output=True, text=True).stdout.strip()
 
     def write(self, name, content):
         path = self.repo / name
@@ -137,23 +123,12 @@ class GitSelectionCommandTests(unittest.TestCase):
 
     def run_selector(self, *, base=None, head=None, event="pull_request"):
         return subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "scripts.ci.select_checks",
-                "--base",
-                self.base if base is None else base,
-                "--head",
-                self.git("rev-parse", "HEAD") if head is None else head,
-                "--event",
-                event,
-            ],
-            cwd=self.repo,
-            env=dict(os.environ, PYTHONPATH=str(ROOT)),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+            [sys.executable, "-m", "scripts.ci.select_checks",
+             "--base", self.base if base is None else base,
+             "--head", self.git("rev-parse", "HEAD") if head is None else head,
+             "--event", event],
+            cwd=self.repo, env=dict(os.environ, PYTHONPATH=str(ROOT)),
+            capture_output=True, text=True, check=False)
 
     def outputs(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -171,20 +146,26 @@ class GitSelectionCommandTests(unittest.TestCase):
         self.commit()
         output = self.outputs(self.run_selector())
         self.assertEqual(output["product"], "true")
-        self.assertEqual(output["apple_native"], "true")
+        self.assertEqual(output["pvt-native-import"], "false")
+
+    def test_move_out_of_research_scope_keeps_the_removed_owner_visible(self):
+        self.git("mv", "scripts/apple/pvt_native_import/probe.py", "retired-pvt.md")
+        self.commit()
+        output = self.outputs(self.run_selector())
+        self.assertEqual(output["product"], "true")
+        self.assertEqual(output["pvt-native-import"], "true")
 
     def test_newline_in_a_source_path_cannot_turn_it_into_documentation(self):
         self.write("crates/new\nREADME.md/file.rs", "source")
         self.commit()
         self.assertEqual(self.outputs(self.run_selector())["product"], "true")
 
-    def test_manual_replay_uses_a_real_parent_and_runs_full_product(self):
+    def test_manual_replay_uses_a_real_parent_and_runs_all_consumers(self):
         self.write("README.md", "second commit")
         self.commit()
         output = self.outputs(self.run_selector(base="", event="workflow_dispatch"))
         self.assertEqual(output["base"], self.base)
-        self.assertEqual(output["product"], "true")
-        self.assertEqual(output["apple_native"], "true")
+        self.assertTrue(all(output[name] == "true" for name in RESEARCH))
 
     def test_invalid_base_and_mismatched_head_do_not_emit_skip_decisions(self):
         self.write("README.md", "second commit")

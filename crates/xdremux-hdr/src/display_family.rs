@@ -1,3 +1,5 @@
+//! Scene-derived range mapping with a separately scheduled spatial residual.
+//! The SDR residual is a proxy, not an inversion of camera local processing.
 use crate::{
     display_p3_luminance as y, render_display_pixel, DisplayMethods, HdrError, LinearPixel, Result,
 };
@@ -63,6 +65,8 @@ fn raster(p: &[LinearPixel], w: usize, h: usize) -> Result<()> {
     Ok(())
 }
 
+// Robust bin medians followed by weighted isotonic regression. A monotone
+// global curve cannot explain spatial differences between equal scene values.
 fn monotone_curve(x: &[f32], target: &[f32]) -> Vec<[f32; 2]> {
     let mut sorted = x.to_vec();
     sorted.sort_by(f32::total_cmp);
@@ -122,6 +126,8 @@ fn curve_value(nodes: &[[f32; 2]], x: f32) -> f32 {
     a[1] + slope * (x - a[0])
 }
 
+// A positive-weight joint bilateral average cannot create overshoot in the
+// residual. Both passes follow scene luminance, not the already processed SDR.
 fn smooth(local: &[f32], guide: &[f32], w: usize, h: usize) -> Vec<f32> {
     let mut a = local.to_vec();
     let spatial = (-12..=12)
@@ -233,6 +239,9 @@ impl DisplayFamily {
         })
     }
 
+    /// An affine schedule is required by the single-map ISO log-gain family.
+    /// The standalone budget schedule is reported separately, including its
+    /// kink when all estimated missing range has already been recovered.
     pub fn schedule(&self, headroom: f32) -> Result<DisplaySchedule> {
         if !headroom.is_finite() || !(1.0..=DISPLAY_FAMILY_HEADROOM).contains(&headroom) {
             return Err(invalid("headroom must be 1 through 8"));
@@ -294,6 +303,8 @@ impl DisplayFamily {
         }) {
             return Err(invalid("invalid semantic weights"));
         }
+        // This family schedules range compensation itself. The independently
+        // callable tonal leaves are not silently added to its range budget.
         if [
             methods.mids_background,
             methods.mids_foreground,
@@ -379,6 +390,8 @@ mod tests {
         for row in 0..64 {
             for col in 0..128 {
                 let light = 2f32.powf(-5. + col as f32 / 127. * 9.);
+                // Repeated scene ramp, globally compressed SDR, and a known
+                // smooth exposure lift/darkening that depends only on position.
                 let local = 0.45 * (row as f32 / 63. * std::f32::consts::TAU).sin();
                 let base = (light * 0.2).powf(0.5);
                 let sd = (base + DISPLAY_FAMILY_OFFSET) * local.exp2() - DISPLAY_FAMILY_OFFSET;
@@ -413,6 +426,8 @@ mod tests {
             assert!(q.retained_local <= previous);
             previous = q.retained_local;
         }
+        // This pair loses more than three stops globally, so even an 8x
+        // display still needs some compensation. It must remove most of it.
         assert!(previous < 0.3, "gap {} retains {previous}", f.range_gap_ev);
         let mut wide_r = r.clone();
         let mut wide_s = s.clone();
@@ -502,6 +517,8 @@ mod tests {
             }
         }
 
+        // Nonzero residuals of opposite sign meet at a real scene edge.
+        // A spatial Gaussian would spread this field across that edge.
         let s = r
             .iter()
             .enumerate()

@@ -1,3 +1,15 @@
+//! Huawei gallery 11.0.19.478 locates the video from a 40-byte tail.
+//! `LiveUtils.getVideoOffset` reads the last 20 bytes. After trimming, they must
+//! start with `LIVE_`, and the second `_` field is the video length L.
+//! The video then starts at `file_size - L - 40`. The preceding 20 bytes are a
+//! play-info field. `readPlayInfo` trims them and splits on `:` into two
+//! integers. `VideoTextureView.preview` stores them in `mPreviewTime`.
+//! `play` seeks with `MediaPlayer.seekTo(mPreviewTime[0])`. The first surface
+//! update schedules `MSG_AUTO_STOP` after `mPreviewTime[1]` milliseconds and
+//! then pauses. The pair is therefore milliseconds of start and duration, not
+//! an end timestamp and not a file offset. A blank field returns null. `time`
+//! must be greater than zero.
+
 use xdremux_motion_photo::MediaTime;
 
 use crate::{Result, RuntimeError};
@@ -81,6 +93,11 @@ pub(crate) fn assemble(
     Ok(output)
 }
 
+/// `start` is the source presentation instant in milliseconds for `seekTo`.
+/// Absent presentation stays 0 ms, which is the start of the preserved video,
+/// not a fabricated cover frame. `time` is the `mvhd` duration in milliseconds
+/// for the auto-stop delay. Both use integer division. A remainder is reported
+/// and is not rounded into another millisecond.
 pub(crate) fn play_info_for_preserved_video(
     video: &[u8],
     presentation: Option<MediaTime>,
@@ -254,11 +271,15 @@ fn read_u64(data: &[u8], offset: usize) -> Result<u64> {
     Ok(u64::from_be_bytes(bytes.try_into().unwrap()))
 }
 
+/// Same rule as `LiveUtils.readPlayInfo`: 20 bytes, trim, split on `:`, then
+/// two decimal integers. A blank field trims to empty and does not parse.
 #[cfg(test)]
 pub(crate) fn play_info_parses(field: &[u8]) -> bool {
     parsed_play_info(field).is_some()
 }
 
+/// `LivePlayer.startPreview` calls `preview` only when both integers parse,
+/// `start >= 0`, and `time > 0`.
 pub(crate) fn play_info_starts_preview(field: &[u8]) -> bool {
     parsed_play_info(field).is_some_and(|(start, time)| start >= 0 && time > 0)
 }
@@ -272,6 +293,8 @@ fn parsed_play_info(field: &[u8]) -> Option<(i32, i32)> {
     Some((parts[0].parse().ok()?, parts[1].parse().ok()?))
 }
 
+/// Mirror `LiveUtils.getVideoOffset`: last 20 bytes, trim, `LIVE_`, then L,
+/// then `file_size - L - 40`.
 pub(crate) fn recover_video(file: &[u8]) -> Option<&[u8]> {
     if file.len() < TAIL_LEN {
         return None;
@@ -355,6 +378,8 @@ mod tests {
         negative[..5].copy_from_slice(b"-1:30");
         assert!(play_info_parses(&negative));
         assert!(!play_info_starts_preview(&negative));
+        // 19:30 only proves the parser. The writer uses the source presentation
+        // time and the preserved mvhd duration, not this synthetic pair.
         let mut synthetic = [b' '; 20];
         synthetic[..5].copy_from_slice(b"19:30");
         assert!(play_info_starts_preview(&synthetic));

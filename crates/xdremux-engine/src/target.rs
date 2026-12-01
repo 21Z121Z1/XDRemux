@@ -6,9 +6,11 @@ pub enum TargetAssetKind {
     ProXdr,
 }
 
+/// A destination chosen by the user, not a still codec or a conversion recipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConversionTarget {
     Apple,
+    /// Public Motion Photo 1.0. `standard` and `google` are command aliases.
     AndroidStandard,
     Samsung,
     Oppo,
@@ -18,6 +20,8 @@ pub enum ConversionTarget {
     Honor,
 }
 
+/// Available product routes. An Android standard Motion Photo writer is not
+/// evidence of native gallery support for every vendor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TargetCapabilities {
     pub motion: Option<MotionOutputTarget>,
@@ -64,6 +68,7 @@ impl ConversionTarget {
         }
     }
 
+    /// Select the effective Motion Photo writer for an identified source.
     pub const fn motion_destination(self, still_is_heic: bool, is_harmony_container: bool) -> Self {
         match self {
             Self::Honor => Self::AndroidStandard,
@@ -80,6 +85,8 @@ impl ConversionTarget {
         }
     }
 
+    /// Resolve the still-image policy only after source identification. OPPO's
+    /// ProXDR intent must never leak into its standard Android Motion writer.
     pub fn apply_request(
         self,
         kind: TargetAssetKind,

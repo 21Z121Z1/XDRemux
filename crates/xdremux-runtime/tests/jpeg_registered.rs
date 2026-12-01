@@ -1,8 +1,8 @@
-mod common;
-use common::{decode_hex, fixture_bytes as fixture, APPLE_TMAP_HEX, HDRGM_XMP};
-
+//! The opt-in registered APP8 carriers must appear in the published JPEG with
+//! offsets that reach the real image boundary, and the enhanced payload must
+//! match the source-declared registered metadata.
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use xdremux_codec::{GainMapTileEncodeRequest, LibHeifProvider, Raster8, RasterPixelFormat};
 use xdremux_engine::{
@@ -21,6 +21,29 @@ use xdremux_metadata::{
     HdrTransfer, MasteringDisplay, RegisteredHdrMetadata, RegisteredJpegBaseDeclaration,
 };
 use xdremux_runtime::{validate_dual_layer_jpeg, PortableRuntime};
+
+const APPLE_TMAP_HEX: &str = concat!(
+    "000000000040000000000000000100933a9300400000000000000000000100",
+    "933a9300400000000000010000000100000000000000010000000000000001"
+);
+const HDRGM_XMP: &[u8] = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/">
+      <hdrgm:Version>1.0</hdrgm:Version>
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#;
+
+fn fixture(path: &str) -> Vec<u8> {
+    fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(path),
+    )
+    .unwrap()
+}
 
 fn mastering() -> MasteringDisplay {
     MasteringDisplay {
@@ -46,6 +69,23 @@ fn expected_registered() -> RegisteredHdrMetadata {
     }
 }
 
+fn decode_hex(value: &str) -> Vec<u8> {
+    value
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            let digit = |byte: u8| match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'f' => byte - b'a' + 10,
+                _ => panic!("non-hex byte in test vector"),
+            };
+            (digit(pair[0]) << 4) | digit(pair[1])
+        })
+        .collect()
+}
+
 fn gain_map_raster(width: u32, height: u32) -> Raster8 {
     let row_bytes = usize::try_from(width).unwrap() * 3;
     let mut data = vec![0u8; row_bytes * usize::try_from(height).unwrap()];
@@ -61,11 +101,14 @@ fn gain_map_raster(width: u32, height: u32) -> Raster8 {
     Raster8::new(width, height, row_bytes, RasterPixelFormat::Rgb8, data).unwrap()
 }
 
+/// Author a canonical ISO dual-layer HEIF that declares registered metadata.
 fn iso_source_with_registered_metadata() -> Vec<u8> {
     iso_source_with_metadata(expected_registered())
 }
 
 fn iso_source_with_metadata(registered: RegisteredHdrMetadata) -> Vec<u8> {
+    // The vendor body has identity orientation, so the two-image JPEG path
+    // accepts it. The vendor extension block is dropped before assembly.
     let vendor = fixture("proxdr/oppo/find-x7-ultra/lhdr-v2-05.heic");
     let boundary = xdremux_container::extract(&vendor)
         .unwrap()
@@ -222,6 +265,7 @@ fn a_registered_declaration_reaches_the_published_jpeg_with_consistent_offsets()
         "the raw offset must reach the second Start Of Image"
     );
 
+    // The declaration bytes must repeat the offsets the file satisfies.
     let start = index.registered_app8_start.unwrap();
     let declaration_segment = index
         .base
@@ -241,6 +285,7 @@ fn a_registered_declaration_reaches_the_published_jpeg_with_consistent_offsets()
     );
     assert_eq!(start, declaration_segment.range.start);
 
+    // The enhanced image must carry the source registered metadata.
     assert!(index.gain_map_has_registered_payload);
     let enhanced = index
         .gain_map
@@ -273,6 +318,8 @@ fn remux_replaces_an_unlinked_source_carrier_with_one_linked_carrier() {
     let removed = refs[position].box_range();
     assert_eq!(refs[position].kind.as_bytes(), b"cdsc");
 
+    // Move the trailing references left and replace the padding with a free
+    // sibling. Image and metadata extents keep their original offsets.
     let start = iref.box_range().start;
     let free = iref.data_end - removed.len();
     source.copy_within(removed.end..iref.data_end, removed.start);
@@ -328,8 +375,10 @@ fn validation_rejects_registered_offsets_that_disagree_with_the_file() {
         })
         .unwrap();
     let mut modified = receipt.bytes.clone();
+    // The first serialized raw offset starts after the 16-byte header.
     let offset_end = app8.payload.start + 20;
     modified[offset_end - 1] ^= 1;
+    // A corrupted APP8 declaration does not invalidate MPF or ISO APP2.
     assert!(index_dual_layer_jpeg(&modified).is_ok());
     let error = validate_dual_layer_jpeg(Path::new("bad-offset.jpg"), &modified, false)
         .expect_err("validation must inspect the serialized APP8 offsets");
@@ -392,6 +441,7 @@ fn the_default_jpeg_output_keeps_no_registered_carrier() {
     let index = index_dual_layer_jpeg(&receipt.bytes).unwrap();
     assert!(index.registered_offsets.is_none());
     assert!(!index.gain_map_has_registered_payload);
+    // The ISO carriers are unchanged by the opt-in.
     assert!(index.base_has_iso_declaration);
     assert!(index.gain_map_has_iso_parameters);
 }

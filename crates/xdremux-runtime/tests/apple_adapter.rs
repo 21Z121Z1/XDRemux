@@ -81,6 +81,8 @@ fn adapter_executable() -> Option<PathBuf> {
 #[test]
 fn swift_adapter_advertises_only_apple_operation_facts() {
     let Some(executable) = adapter_executable() else {
+        // The normal workspace test pass does not build Swift. The completion
+        // gate runs this test again with the built adapter path supplied.
         return;
     };
 
@@ -102,6 +104,9 @@ fn swift_adapter_advertises_only_apple_operation_facts() {
         .apple_image_auxiliary_facts(&executable, PathBuf::from(input))
         .expect("Rust runtime must decode ImageIO auxiliary facts from the Swift adapter");
 
+    // This public Samsung Ultra HDR Motion Photo is not an Apple Portrait asset.
+    // ImageIO may or may not expose its HDR gain map as the ISO auxiliary type,
+    // but the portrait-specific resources must not be invented by the adapter.
     assert!(!facts.disparity);
     assert!(!facts.portrait_effects_matte);
     assert!(!facts.skin_matte);
@@ -140,6 +145,9 @@ fn rust_client_round_trips_styles_metadata_through_apple_consumer() {
         return;
     };
     let Some(metadata) = std::env::var_os(STYLE_METADATA_INPUT) else {
+        // The normal workspace pass has no private Styles metadata fixture.
+        // The macOS Styles consumer gate supplies one from a real producer
+        // output and keeps this protocol check opt-in and reproducible.
         return;
     };
     let Some(expected) = std::env::var_os(STYLE_DATA_EXPECTED) else {
@@ -258,6 +266,9 @@ fn rust_owns_oppo_portrait_source_preflight_around_apple_framework_primitives() 
 
     assert!((1.0..=32.0).contains(&preflight.simulated_aperture));
 
+    // A completed preflight now owns the per-image REND and the complete
+    // auxiliary manifest. No caller-supplied rendering policy crosses this
+    // boundary; ImageIO receives only the final generic resources.
     let payloads = preflight
         .into_auxiliary_payloads()
         .expect("assemble complete Rust-owned Portrait auxiliary manifest");
@@ -276,6 +287,9 @@ fn rust_owns_oppo_portrait_source_preflight_around_apple_framework_primitives() 
         ]
     );
 
+    // Portrait resources are attached to the canonical Rust HDR product, not
+    // directly to the producer-specific OPPO source container. This mirrors the
+    // real product graph and gives ImageIO an ISO Gain Map to preserve.
     let temporary = tempfile::tempdir().expect("create Portrait output directory");
     let iso_base = temporary.path().join("portrait-iso-base.heic");
     runtime

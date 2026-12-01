@@ -6,6 +6,10 @@ use crate::{
     PlannerError,
 };
 
+/// Stable engine-owned phases for one conversion.
+///
+/// Front ends may render these as progress, logs, or telemetry, but they do not
+/// decide ordering or skip phases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionStage {
     Plan,
@@ -14,6 +18,8 @@ pub enum ExecutionStage {
     Publish,
 }
 
+/// Port that materializes an unpublished conversion artifact from a resolved
+/// product plan.
 pub trait ArtifactBuilder {
     type Artifact;
     type Error: Error;
@@ -24,6 +30,7 @@ pub trait ArtifactBuilder {
     ) -> std::result::Result<Self::Artifact, Self::Error>;
 }
 
+/// Port that validates a fully materialized artifact before publication.
 pub trait ArtifactValidator<Artifact> {
     type Error: Error;
 
@@ -34,6 +41,7 @@ pub trait ArtifactValidator<Artifact> {
     ) -> std::result::Result<(), Self::Error>;
 }
 
+/// Port that makes a validated artifact visible at its final destination.
 pub trait ArtifactPublisher<Artifact> {
     type Output;
     type Error: Error;
@@ -91,6 +99,11 @@ pub type ExecutionResult<Published, BuildError, ValidationError, PublicationErro
         ExecutionError<BuildError, ValidationError, PublicationError>,
     >;
 
+/// Execute one conversion through the engine-owned lifecycle.
+///
+/// The artifact is never passed to the publisher until validation succeeds.
+/// This is deliberately synchronous: codec/platform adapters may internally use
+/// threads, but the product lifecycle remains deterministic and easy to audit.
 pub fn execute_conversion<Builder, Validator, Publisher, Observe>(
     analysis: &ConversionAnalysis,
     request: ConversionRequest,

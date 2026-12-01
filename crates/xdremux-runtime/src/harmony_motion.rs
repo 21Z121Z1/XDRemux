@@ -1,7 +1,19 @@
+//! OpenHarmony motion container observed on Mate 70 HEIC files.
+//!
+//! BeetMan/XDRemux-Flutter `xdremux/rust/src/motion_photo.rs` at
+//! `78df7994b51ec79cf9730fd6d7584b40196e1ed6` (GPL-3.0, a fork of this
+//! repository) reads this layout and writes an Apple Live Photo. That reader
+//! is not evidence that a Harmony gallery plays a file we assemble.
+//! `photoAccessHelper` in that app asks the picker for the original HEIC and
+//! does not create a moving-photo asset. This module only recognizes a file
+//! that already has the container and reports the fields it actually carries.
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HarmonyMotion {
     pub cover_time_ms: f64,
+    /// Source text. The observed samples use a wall-clock value, not a duration.
     pub start_time_text: Option<String>,
+    /// Source capture field. Never generated for another file.
     pub video_id: String,
     pub deferred_video_enhance: Option<bool>,
     pub video_start: usize,

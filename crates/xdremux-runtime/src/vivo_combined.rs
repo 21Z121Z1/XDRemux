@@ -1,3 +1,9 @@
+//! Combined vivo JPEG+MP4 for gallery 10.0.10.42 on the Y04s/W20 package.
+//! Playback seeks with `setDataSource(fd, fileSize - Item:Length, Item:Length)`
+//! when Padding is 0. ExtInfo is read only from the bytes before that offset.
+//! `motionphoto00010000000000000` is a format type. Cover milliseconds come
+//! from `imageTime` at 30 fps, not from a unique hash or the watermark stream.
+
 use crate::{Result, RuntimeError};
 
 pub(crate) const MOTION_PHOTO_TYPE: &str = "motionphoto00010000000000000";
@@ -8,6 +14,8 @@ pub(crate) struct VivoCover {
     pub note: String,
 }
 
+/// Nearest 30 fps frame to the source presentation time, then the gallery
+/// conversion `((frame * 1000) + 15) / 30`.
 pub(crate) fn cover_from_presentation_us(presentation_us: i64) -> Result<VivoCover> {
     if presentation_us < 0 {
         return Err(RuntimeError::new(
@@ -75,6 +83,8 @@ pub(crate) fn presentation_us(value: i64, timescale: u32) -> Result<(i64, i128)>
     Ok((micros, scaled % scale))
 }
 
+/// JPEG-prefix trailer read backward by the 3.2 extend-info parser: `vivo` +
+/// JSON + big-endian length + `cameralbum!` + the 47-byte type record.
 pub(crate) fn extinfo_before_video(image_time: i32) -> Result<Vec<u8>> {
     if MOTION_PHOTO_TYPE.len() != 28 {
         return Err(RuntimeError::new(
@@ -119,6 +129,7 @@ pub(crate) fn extinfo_before_video(image_time: i32) -> Result<Vec<u8>> {
     Ok(trailer)
 }
 
+/// Returns the type string and `imageTime` when the tail matches the 3.2 record.
 pub(crate) fn parse_extinfo_tail(bytes: &[u8]) -> Option<(&str, i32)> {
     if bytes.len() < 47 + 15 {
         return None;

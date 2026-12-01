@@ -1,3 +1,5 @@
+//! Independent tonal and opponent-chroma leaves in an explicit HDR domain.
+//! These are not Apple's editor coordinates or a complete native renderer.
 use crate::{display_p3_luminance as luminance, HdrError, LinearPixel, Result};
 
 #[derive(Clone, Copy, Debug)]
@@ -126,6 +128,8 @@ fn skin_method(x: [f32; 3], skin: f32, guide: f32, high: f32, brightness: f32) -
     std::array::from_fn(|i| x[i] + (out[i] - x[i]) * skin.clamp(0., 1.))
 }
 
+/// R remains unbounded. Normalize a declared display target by its headroom,
+/// apply bounded leaves, then restore the HDR scale. Source SDR may be extended.
 #[allow(clippy::too_many_arguments)]
 pub fn render_display_pixel(
     master: [f32; 3],

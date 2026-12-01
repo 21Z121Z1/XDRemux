@@ -1,6 +1,7 @@
-mod common;
-use common::fixture_bytes as fixture;
-
+//! A two-image JPEG assembled by XDRemux must keep both compressed images
+//! decodable and must carry the ISO 21496-1 carriers that a gain-map reader
+//! expects. The input is a real dual-layer JPEG from a public fixture; the
+//! assembler rewrites only the metadata segments and the MPF index.
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,15 @@ use xdremux_format::dual_jpeg::{
 use xdremux_format::scan_jpeg_image_at;
 use xdremux_metadata::{iso_gain_map_base_app2_payload, parse_ultrahdr_gain_map_metadata};
 
+fn fixture(path: &str) -> Vec<u8> {
+    fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(path),
+    )
+    .unwrap()
+}
+
 fn decode(provider: &ZuneJpegProvider, data: &[u8], format: RasterPixelFormat) -> Vec<u8> {
     provider
         .decode_raster(&JpegRasterDecodeRequest {
@@ -25,8 +35,12 @@ fn decode(provider: &ZuneJpegProvider, data: &[u8], format: RasterPixelFormat) -
         .data
 }
 
+/// Repackage the public dual-layer JPEG fixture through the XDRemux assembler.
+///
+/// Returns the assembled file and the untouched fixture bytes.
 fn repackage_fixture() -> (Vec<u8>, Vec<u8>) {
     let source = fixture("motion-photo/samsung/jpeg-ultrahdr-01.jpg");
+    // The fixture appends a motion video after the two still images.
     let first = scan_jpeg_image_at(&source, 0).expect("fixture must start with a JPEG image");
     let second = scan_jpeg_image_at(&source, first.range.end)
         .expect("fixture must continue with the gain-map image");
@@ -39,6 +53,7 @@ fn repackage_fixture() -> (Vec<u8>, Vec<u8>) {
         .to_iso_app2_payload(metadata.use_base_color_space)
         .expect("checked metadata must serialize as an APP2 payload");
 
+    // Repackaging drops the carriers the assembler owns, then writes its own.
     let base_image = strip_assembly_owned_segments(raw_base).expect("primary image must strip");
     let gain_image = strip_assembly_owned_segments(raw_gain).expect("gain-map image must strip");
 
@@ -117,6 +132,8 @@ fn assembled_dual_layer_jpeg_keeps_both_images_decodable_and_its_iso_carriers() 
         "the second MP entry must point at the real second Start Of Image"
     );
 
+    // Both compressed images must decode, and copying them must not change a
+    // single sample.
     let provider = ZuneJpegProvider::new();
     let base_samples = decode(&provider, base_image, RasterPixelFormat::Rgb8);
     let gain_samples = decode(&provider, gain_image, RasterPixelFormat::Mono8);
@@ -131,11 +148,13 @@ fn assembled_dual_layer_jpeg_keeps_both_images_decodable_and_its_iso_carriers() 
         gain_samples
     );
 
+    // The gain-map reader must find the same parameters in the new file.
     let observed = parse_ultrahdr_gain_map_metadata(assembled_gain)
         .expect("assembled metadata must parse")
         .expect("assembled file must carry ISO gain-map metadata");
     assert_eq!(observed, metadata);
 
+    // The base image must stay a readable SDR JPEG on its own.
     assert_eq!(
         xdremux_format::probe_jpeg_frame_profile(assembled_base)
             .expect("base image must keep a frame header")
@@ -144,6 +163,8 @@ fn assembled_dual_layer_jpeg_keeps_both_images_decodable_and_its_iso_carriers() 
     );
 }
 
+/// Run the installed independent ISO/JPEG gain-map implementation when it is
+/// available. The check is skipped, with a message, when the tool is absent.
 #[test]
 fn an_independent_iso_gain_map_reader_accepts_the_assembled_file() {
     match Command::new("ultrahdr_app").arg("-h").arg("1").output() {
@@ -192,6 +213,7 @@ fn an_independent_iso_gain_map_reader_accepts_the_assembled_file() {
         "independent reader must report the same gain-map parameters"
     );
 
+    // Decode both files to linear RGBA half-float and compare every byte.
     let assembled_raw = work.join("assembled.raw");
     let reference_raw = work.join("reference.raw");
     for (input, raw) in [(&assembled, &assembled_raw), (&reference, &reference_raw)] {
@@ -222,6 +244,9 @@ fn assembly_refuses_a_source_that_already_has_an_mpf_index() {
     let source = fixture("motion-photo/samsung/jpeg-ultrahdr-01.jpg");
     let first = scan_jpeg_image_at(&source, 0).unwrap();
     let second = scan_jpeg_image_at(&source, first.range.end).unwrap();
+    // The fixture's primary image already owns an MPF index and an ISO
+    // declaration, so it cannot be a base input: the assembler would otherwise
+    // write a second index.
     assert!(assemble_dual_layer_jpeg(&DualLayerJpegAssembly {
         base: &source[first.range.clone()],
         gain_map: &source[second.range.clone()],

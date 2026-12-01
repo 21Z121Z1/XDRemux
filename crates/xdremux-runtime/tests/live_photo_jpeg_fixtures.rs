@@ -1,6 +1,3 @@
-mod common;
-use common::fixture_path as fixture;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,6 +8,12 @@ use xdremux_motion_photo::{
     validate_live_photo_movie,
 };
 use xdremux_runtime::PortableRuntime;
+
+fn fixture(relative: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/motion-photo")
+        .join(relative)
+}
 
 fn unique_dir(label: &str) -> PathBuf {
     let stamp = SystemTime::now()

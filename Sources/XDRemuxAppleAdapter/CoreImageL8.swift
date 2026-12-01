@@ -4,6 +4,10 @@ import CoreImage.CIFilterBuiltins
 import Foundation
 import ImageIO
 
+// CIContext owns heavyweight render state (for example Metal command queues and
+// compiled-kernel caches). Keep one adapter-scoped context so a persistent
+// helper can reuse that state across primitive requests. Product policy stays
+// in Rust; this is only Apple framework execution state.
 private let coreImageContext = CIContext(options: [.cacheIntermediates: false])
 
 func writeAdapterHeifRepresentation(
@@ -114,6 +118,9 @@ private func writeTightL8(
 }
 
 private func storedOrientation(_ image: CIImage, orientationRaw: UInt32) -> CIImage {
+    // Preserve the legacy producer transform exactly. The Rust side owns which
+    // orientation value applies; this helper only executes the Core Image pixel
+    // transform required by the Apple framework coordinate system.
     switch orientationRaw {
     case 2: return image.oriented(.upMirrored)
     case 3: return image.oriented(.down)

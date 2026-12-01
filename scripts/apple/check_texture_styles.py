@@ -15,11 +15,13 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from scripts.diagnostics.inspect_oppo_heif import boxes, inspect, payload_for_item
 
 URI = b'tag:apple.com,2026:photo:metadata:texture_styles\0'
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
 
 def run(args, log, env=None, success=True):
     with Path(log).open('wb') as stream:
@@ -28,13 +30,13 @@ def run(args, log, env=None, success=True):
     if (process.returncode == 0) != success:
         raise AssertionError(f'{args[0]} exit {process.returncode}; see {log}')
 
+
 def texture(path):
-    from scripts.diagnostics.inspect_oppo_heif import boxes, inspect, payload_for_item
     raw = Path(path).read_bytes()
     top = []
     for box in boxes(raw, 0, len(raw)):
         top.append(box)
-        if box['type'] == 'mdat': break
+        if box['type'] == 'mdat': break  # A real OPPO extension can follow mdat.
     meta = next(b for b in top if b['type'] == 'meta')
     children = list(boxes(raw, meta['payload_start']+4, meta['end']))
     iinf = next(b for b in children if b['type'] == 'iinf')
@@ -54,6 +56,7 @@ def texture(path):
     idat=next((b for b in children if b['type']=='idat'),None)
     return plistlib.loads(payload_for_item(raw,item['location'],idat)),report
 
+
 def readback(adapter,path,output):
     request={'schema_version':2,'operation':'texture-readback','input_path':str(path),'output_path':str(output)}
     result=subprocess.run([str(adapter)],input=(json.dumps(request)+'\n').encode(),capture_output=True,timeout=180)
@@ -61,6 +64,7 @@ def readback(adapter,path,output):
     data=json.loads(output.read_text())
     assert not data.get('exception'),data.get('exception')
     return data
+
 
 def check(path, baseline, adapter, directory):
     data,graph=texture(path); plain,original=texture(baseline)
@@ -85,6 +89,9 @@ def check(path, baseline, adapter, directory):
             'decoded_dimensions':[facts['decoded_width'],facts['decoded_height']],
             'native_groups':[sorted(p['imageStats']) for p in people]}
 
+
+# This transparent observer forwards real requests and responses. It copies
+# reports while caller-owned staging still exists. It never supplies SPI data.
 WRAPPER = r'''#!/usr/bin/env python3
 import json,os,shutil,subprocess,sys
 from pathlib import Path
@@ -141,6 +148,7 @@ finally:
   except subprocess.TimeoutExpired:child.kill();child.wait()
 '''
 
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path)
@@ -182,15 +190,6 @@ def main():
                 run([cli,'batch','--input',fixture,'--output-dir',batch,'--apple-styles','--jobs','2','--json'],case/'batch.log',env)
                 paths=list(batch.glob('*.heic'));assert len(paths)==1
                 facts=check(paths[0],baseline,adapter,case);facts['entry_point']='batch';summary['cases'].append(facts)
-                app_smoke=out/'app-texture-smoke'
-                app=ROOT/'apps/macos/XDRemuxApp'
-                run(['swiftc','-O','-parse-as-library',app/'Sources/AppModels.swift',
-                     app/'Sources/HDRLookViewModel.swift',
-                     app/'Sources/RustCLIClient.swift',app/'Sources/RustAppConversionBridge.swift',
-                     app/'Tests/XDRemuxAppTextureSmoke.swift','-o',app_smoke],case/'app-build.log')
-                app_output=case/'app-styles-texture.heic'
-                run([app_smoke,fixture,baseline,app_output],case/'app-bridge.log',{**env,'XDREMUX_CLI':str(cli)})
-                facts=check(app_output,baseline,adapter,case);facts['entry_point']='app';summary['cases'].append(facts)
                 sentinel=case/'existing.heic';sentinel.write_bytes(b'previous published output')
                 failing={**env,'XDREMUX_TEXTURE_INJECT_FAILURE':'texture-infer'}
                 run([cli,'convert','--input',fixture,'--output',sentinel,'--apple-styles'],case/'expected-failure.log',failing,success=False)
@@ -203,5 +202,6 @@ def main():
     finally:
         (out/'result.json').write_text(json.dumps(summary,indent=2)+'\n')
     print(json.dumps(summary,indent=2))
+
 
 if __name__=='__main__':main()

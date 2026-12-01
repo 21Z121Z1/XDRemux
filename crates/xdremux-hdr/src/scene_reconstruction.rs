@@ -1,8 +1,12 @@
+//! Relative scene luminance from embedded Log-like thumbnail guidance.
+//! This is an approximation, not inversion of Apple's entire capture ISP.
 use crate::error::{HdrError, Result};
 use crate::{SceneGuidanceMetrics, SceneGuidancePolicy};
 
 pub type LinearPixel = [f32; 4];
 
+/// Source-defined scaling and range of the embedded Styles Linear Thumbnail.
+/// These values must come from the thumbnail's native style properties.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinearThumbnailEncoding {
     pub gain: f32,
@@ -28,6 +32,10 @@ pub struct SceneGainMap {
     pub clipped_negative_fraction: f32,
 }
 
+/// Convert linear Display P3 D65 to linear BT.2020 D65. The matrix is
+/// inverse(BT2020_to_XYZ) * P3_to_XYZ, using H.273 Table 2 primaries.
+/// Extended and HDR values are retained; alpha and the reference white scale
+/// are unchanged. This is not a transfer-function or tone-map operation.
 pub fn linear_display_p3_to_bt2020(p: &LinearPixel) -> LinearPixel {
     let [r, g, b, a] = *p;
     [
@@ -38,6 +46,9 @@ pub fn linear_display_p3_to_bt2020(p: &LinearPixel) -> LinearPixel {
     ]
 }
 
+/// RGB gain carries both the HDR-only style change and luminance restoration.
+/// A shared nonzero offset keeps gains finite at encoded black. The SDR base is
+/// never changed. Signed minimum gains permit HDR shadows darker than SDR.
 pub fn make_scene_gain_map(
     sdr: &[LinearPixel],
     scene: &[LinearPixel],
@@ -46,6 +57,8 @@ pub fn make_scene_gain_map(
 ) -> Result<SceneGainMap> {
     checked_raster(sdr, width, height)?;
     checked_raster(scene, width, height)?;
+    // A basis conversion can produce negative linear components. A positive
+    // common offset makes their logarithmic ratio representable without clipping.
     let minimum = sdr
         .iter()
         .chain(scene)
@@ -91,10 +104,15 @@ pub fn display_p3_luminance(p: &LinearPixel) -> f32 {
     p[0] * 0.22897456 + p[1] * 0.69173855 + p[2] * 0.07928691
 }
 
+/// Matches the measured native CIAppleLogToLinear exponential branch. In
+/// particular, this does not extrapolate the standard piecewise toe below zero.
 pub fn styles_thumbnail_to_linear(code: f32) -> f32 {
     ((code - 0.69336945) / 0.08550479).exp2() - 0.00964052
 }
 
+/// Decode RGB thumbnail codes while preserving alpha. Native thumbnail decode
+/// divides exponential Apple Log values by the source gain and clamps each RGB
+/// channel to the source range before any luminance reduction.
 pub fn decode_styles_thumbnail(
     codes: &[LinearPixel],
     encoding: LinearThumbnailEncoding,
@@ -145,6 +163,8 @@ fn checked_raster(pixels: &[LinearPixel], w: usize, h: usize) -> Result<()> {
     Ok(())
 }
 
+// Area averages, including partial pixel coverage, avoid sampling aliases when
+// the full-resolution image and auxiliary image do not have integer ratios.
 pub(super) fn area_luminance(
     pixels: &[LinearPixel],
     w: usize,
@@ -223,6 +243,8 @@ pub fn reconstruct_relative_scene(
         .map(|x| x.1)
         .collect();
     offsets.sort_unstable_by(f32::total_cmp);
+    // A per-image exposure convention preserves the midtone brightness of its
+    // existing HDR. No RAW, filename, camera-specific fit or nit anchor is used.
     let exposure_ev = offsets[offsets.len() / 2];
     let mut limited = 0;
     let gains: Vec<Option<f32>> = base
@@ -265,6 +287,8 @@ pub fn reconstruct_relative_scene(
             let ix = fx.floor() as isize;
             let mut sum = 0.;
             let mut weight = 0.;
+            // Joint bilateral interpolation follows primary luminance edges and
+            // keeps the gain bounded. The high-frequency primary detail remains.
             for dy in -1..=2 {
                 for dx in -1..=2 {
                     let sx = (ix + dx).clamp(0, thumb_width as isize - 1) as usize;
@@ -317,6 +341,8 @@ pub fn reconstruct_relative_scene(
     })
 }
 
+// The bounded adjustment uses the full-resolution SDR base as the edge guide.
+// Interpolation authors a constant regional gain before bounding the change.
 fn interpolate_adjustment(
     field: &crate::scene_guidance::GuidanceAdjustment,
     point: (usize, usize),
@@ -344,6 +370,8 @@ fn interpolate_adjustment(
                 let q = (-0.5 * distance - 2. * range * range).exp();
                 let mut strength = field.strength[i];
                 if field.detail[i] > 0. && !field.photometric[i] {
+                    // Reliable shape alone may protect a matching background,
+                    // but is not permission to rewrite the foreground tone.
                     let v = primary_y.log2();
                     let (lo, hi) = field.background_sdr_range[i];
                     let distance = (lo - v).max(v - hi).max(0.);
@@ -352,6 +380,9 @@ fn interpolate_adjustment(
                 }
                 sum += q * strength * (delta - original_gain);
                 let relative = hdr_y / field.surface_hdr[i].max(1e-8);
+                // Preserve the background's original fine texture; reconstruct
+                // genuine stroke contrast with a monotone, spatially aligned
+                // curve instead of the thumbnail's blurred edge profile.
                 let a = ((relative.log2().abs() - 0.15) / 0.5).clamp(0., 1.);
                 let a = a * a * (3. - 2. * a);
                 let slope = if field.contrast[i] < 1. {
@@ -673,6 +704,7 @@ mod tests {
             .collect::<Vec<_>>();
         let spread = gains.iter().copied().fold(f32::NEG_INFINITY, f32::max)
             - gains.iter().copied().fold(f32::INFINITY, f32::min);
+        // The old pointwise guidance transfers almost the full 0.24 EV wave.
         assert!(spread < 0.025, "transferred low-frequency spread {spread}");
         for x in 64..448 {
             let a = 120 * w + x;
@@ -839,6 +871,7 @@ mod tests {
     fn a_blurred_thumbnail_does_not_add_rings_to_high_resolution_strokes() {
         let (w, h, tw, th) = (512, 256, 256, 128);
         let mut primary = vec![[0.2, 0.2, 0.2, 1.]; w * h];
+        // Several narrow strokes with original full-resolution contrast.
         for x0 in [160, 184, 208, 232] {
             for y in 110..138 {
                 for x in x0..x0 + 4 {
@@ -1075,6 +1108,9 @@ mod tests {
     }
     #[test]
     fn p3_to_bt2020_matches_independent_xy_reference_and_retains_extended_values() {
+        // Reference computed with exact rational xy chromaticities and D65:
+        // P3 R(.680,.320) G(.265,.690) B(.150,.060),
+        // BT2020 R(.708,.292) G(.170,.797) B(.131,.046), W(.3127,.3290).
         let rgb = linear_display_p3_to_bt2020(&[1., 0.03, 0.01, 0.75]);
         for (actual, expected) in rgb[..3]
             .iter()

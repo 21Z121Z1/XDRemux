@@ -1,3 +1,4 @@
+//! Policy for a new image-derived Texture edit. Capture provenance stays in EXIF.
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::apple_photographic_styles::serialize_binary_plist;
@@ -16,6 +17,7 @@ pub struct AppleTextureTuningProfile {
     pub preset: &'static str,
 }
 
+/// Select native edit tuning; these values are not source camera facts.
 pub fn apple_texture_tuning_profile() -> AppleTextureTuningProfile {
     AppleTextureTuningProfile {
         hardware_model: "iPhone19,2",
@@ -35,6 +37,9 @@ fn valid(value: &Value) -> bool {
     }
 }
 
+/// Preserve native normalized geometry and measured groups. Empty observations
+/// produce an empty people array, never a template face or guessed statistics.
+/// The runtime converts its transport values into this independent data model.
 pub fn apple_texture_property_list(people: &[Value]) -> Result<Vec<u8>, AppleStyleDataError> {
     let invalid = || AppleStyleDataError::InvalidPropertyListInput;
     let mut keys = BTreeSet::new();

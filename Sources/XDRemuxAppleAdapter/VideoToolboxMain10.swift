@@ -4,6 +4,9 @@ import CoreVideo
 import Foundation
 import VideoToolbox
 
+/// The Rust runtime supplies the raster and owns the Styles resource and
+/// publication policy. This request describes only the VideoToolbox primitive
+/// needed to produce Apple's Main10 Linear Thumbnail resource.
 struct VideoToolboxMain10Request: Decodable {
     let rawWidth: UInt32
     let rawHeight: UInt32
@@ -32,6 +35,7 @@ struct VideoToolboxMain10Facts: Encodable {
     let hardwareAccelerationAllowed: Bool
     let usingHardwareAcceleratedEncoder: Bool?
     let encoderID: String?
+    // Observed compressed sample format, not merely requested VT properties.
     let colorPrimaries: String?
     let transferFunction: String?
     let yCbCrMatrix: String?
@@ -220,6 +224,8 @@ private let main10CompressionCallback: VTCompressionOutputCallback = {
         state.error = "VideoToolbox callback returned an incomplete sample"
         return
     }
+    // Capture the effective color information on the actual compressed sample.
+    // VTSessionSetProperty may be ignored or rejected by a hardware encoder.
     if let extensions = CMFormatDescriptionGetExtensions(formatDescription) as? [String: Any] {
         state.colorPrimaries = extensions[kCMFormatDescriptionExtension_ColorPrimaries as String] as? String
         state.transferFunction = extensions[kCMFormatDescriptionExtension_TransferFunction as String] as? String
@@ -282,6 +288,11 @@ private func attachMain10ColorTags(_ buffer: CVPixelBuffer, videoLog: Bool) {
     }
 }
 
+/// Copy 16-bit little-endian RGB Apple Log codes into a 16-bit RGBA buffer,
+/// then let VideoToolbox move those codes into 10-bit biplanar video-range
+/// YUV. The color tags stay the existing 709 / 709 / 601 identification.
+/// This is not an sRGB, PQ, HLG, or linear retag, and it does not quantize
+/// the codes to 8-bit before the Main10 encode.
 private func makeMain10PixelBuffer(
     data: Data,
     width: Int,
@@ -398,6 +409,8 @@ private func makeMain10PixelBuffer(
     return encodedBuffer
 }
 
+/// Run exactly the non-tiled VideoToolbox Main10 primitive used by the
+/// historical Styles path. No Styles policy or container assembly lives here.
 func encodeVideoToolboxMain10(
     inputPath: String,
     outputPath: String,
@@ -516,6 +529,8 @@ func encodeVideoToolboxMain10(
     let frameProperties: CFDictionary = [
         kVTEncodeFrameOptionKey_ForceKeyFrame: true,
     ] as CFDictionary
+    // These timestamps only order independent compressed samples. Rust binds
+    // them to the original presentation timeline when it builds the MOV.
     for index in 0..<count {
         try autoreleasepool {
             let start = index * frameSize

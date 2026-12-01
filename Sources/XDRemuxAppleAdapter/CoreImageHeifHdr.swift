@@ -4,6 +4,11 @@ import Darwin
 import Foundation
 import ImageIO
 
+// Core Image calculates the gain map. These symbols are `extern const CFStringRef`
+// in the macOS 27 SDK. A direct Swift reference to the Core Image constants did
+// not compile in the header probe, so the adapter loads the C export and fails
+// closed when the process does not provide it.
+
 struct SystemHeifHdrFacts: Encodable {
     let width: UInt32
     let height: UInt32
@@ -132,6 +137,8 @@ private func imageBySettingHeadroom(_ image: CIImage, _ headroom: Float) throws 
     guard headroom == 0 || headroom >= 1 else {
         throw adapterError("content headroom \(headroom) is not 0 and is below 1")
     }
+    // CIImage.h declares `-imageBySettingContentHeadroom:` and does not give a
+    // Swift overlay name. Call that selector directly.
     let selector = NSSelectorFromString("imageBySettingContentHeadroom:")
     guard #available(macOS 26, *), image.responds(to: selector) else {
         throw adapterError("CIImage imageBySettingContentHeadroom is unavailable")
@@ -146,6 +153,8 @@ private func representationOption(_ symbol: String) throws -> CIImageRepresentat
 }
 
 private func exportedString(_ symbol: String) throws -> String {
+    // dlfcn.h defines RTLD_DEFAULT as ((void *) -2). The Swift Darwin overlay
+    // exports RTLD_NOW and does not export this pointer macro.
     guard let handle = UnsafeMutableRawPointer(bitPattern: -2) else {
         throw adapterError("RTLD_DEFAULT cannot be formed")
     }

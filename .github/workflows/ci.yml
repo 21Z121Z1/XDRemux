@@ -21,7 +21,6 @@ jobs:
       runner: ${{ steps.select.outputs.runner }}
       plan: ${{ steps.select.outputs.plan }}
       product: ${{ steps.select.outputs.product }}
-      apple_native: ${{ steps.select.outputs.apple_native }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -41,6 +40,7 @@ jobs:
   exact-head:
     name: exact-head
     needs: changes
+    # Fail on selector errors, while allowing superseded runs to be cancelled.
     if: ${{ !cancelled() }}
     runs-on: ${{ needs.changes.outputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 120
@@ -83,21 +83,6 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
-          cache: false
-
-      - uses: Swatinem/rust-cache@v2
-        if: needs.changes.outputs.product == 'true'
-        with:
-          shared-key: "product-integration"
-
-      - name: Cache SwiftPM build artifacts
-        if: needs.changes.outputs.product == 'true'
-        uses: actions/cache@v4
-        with:
-          path: .build
-          key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift', 'Sources/**') }}
-          restore-keys: |
-            ${{ runner.os }}-spm-
 
       - name: Record native runner environment
         if: needs.changes.outputs.product == 'true'

@@ -1,6 +1,3 @@
-mod common;
-use common::{decode_hex, APPLE_TMAP_HEX, HDRGM_XMP};
-
 use std::fs;
 use std::path::PathBuf;
 
@@ -15,6 +12,20 @@ use xdremux_heif::{
     GainMapChannels as HeifChannels, GainMapEncodeProfile as HeifProfile, GainMapTile,
     IsoGainMapAssembly,
 };
+
+const APPLE_TMAP_HEX: &str = concat!(
+    "000000000040000000000000000100933a9300400000000000000000000100",
+    "933a9300400000000000010000000100000000000000010000000000000001"
+);
+const HDRGM_XMP: &[u8] = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/">
+      <hdrgm:Version>1.0</hdrgm:Version>
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#;
 
 fn source_fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -64,6 +75,24 @@ fn engine_profile(
             chroma_bit_depth: 8,
         },
     }
+}
+
+fn decode_hex(value: &str) -> Vec<u8> {
+    assert_eq!(value.len() % 2, 0);
+    let (pairs, remainder) = value.as_bytes().as_chunks::<2>();
+    assert!(remainder.is_empty());
+    pairs
+        .iter()
+        .map(|pair| {
+            let digit = |byte: u8| match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'f' => byte - b'a' + 10,
+                b'A'..=b'F' => byte - b'A' + 10,
+                _ => panic!("non-hex byte in test vector"),
+            };
+            (digit(pair[0]) << 4) | digit(pair[1])
+        })
+        .collect()
 }
 
 fn assemble_and_validate(
@@ -120,6 +149,8 @@ fn assemble_and_validate(
 fn portable_libheif_profiles_produce_valid_final_gain_map_files_without_swift_intermediate() {
     let source = fs::read(source_fixture()).expect("read public HEIF fixture");
     let provider = LibHeifProvider::new();
+    // 684x513 is an exact 4:3 of the fixture primary's coded 4000x3000 ispe
+    // and still spans a 2x2 grid of 512 tiles.
     let width = 684;
     let height = 513;
 
@@ -245,6 +276,7 @@ fn explicit_profile_roundtrips_static_and_registered_metadata_in_final_bytes() {
     malformed[start + 11] ^= 0xff;
     validate_gain_map_structure(&malformed).unwrap();
     assert!(xdremux_heif::validate_hdr_gain_map_profile(&malformed, HdrTransfer::Pq).is_err());
+    // A present carrier must agree with the HDR item's static properties.
     let clli = meta
         .properties
         .iter()
@@ -307,6 +339,8 @@ fn gain_map_matrix_range_and_rgb_codes_agree_after_assembly() {
                     })
                 })
                 .unwrap();
+            // HEIF Amd 1 §6.6.2.4.1 reserves primaries/transfer as 2. The
+            // compression transform is BT.601 with full-range 8-bit samples.
             assert_eq!(
                 &output[property.box_range.start + 8..property.box_range.end],
                 b"nclx\x00\x02\x00\x02\x00\x06\x80"

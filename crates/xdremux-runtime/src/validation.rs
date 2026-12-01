@@ -12,6 +12,8 @@ use xdremux_motion_photo::{apple, companion_video_path, Input, MotionPhoto, Pars
 
 use crate::{Result, RuntimeError};
 
+/// Check actual registered APP8 bytes against the indexed image boundaries.
+/// Other APP8 namespaces are not registered metadata and are left alone.
 pub(crate) fn read_registered_jpeg_carriers(
     bytes: &[u8],
     index: &DualLayerJpegIndex,
@@ -146,6 +148,7 @@ pub struct HdrStaticMetadataReport {
     pub dynamic_metadata: &'static str,
 }
 
+/// Parsing is reported separately from pixel reconstruction and display adaptation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RegisteredHdrProcessingReport {
     pub static_metadata_present: bool,
@@ -271,6 +274,11 @@ fn reconstruct_hdr_pixels(
     Ok((image, base.bit_depth, gain.bit_depth))
 }
 
+/// Decode both images of a two-image JPEG and reconstruct relative linear
+/// BT.2020 RGB with the declared Gain Map operation.
+///
+/// The base is interpreted with the JPEG ICC profile, or sRGB when the file has
+/// none. No display transform is applied.
 pub fn reconstruct_dual_layer_jpeg_hdr(bytes: &[u8]) -> Result<xdremux_hdr::SceneLinearRgb> {
     let index = index_dual_layer_jpeg(bytes)
         .map_err(|error| RuntimeError::external("dual-layer JPEG structure", error))?;
@@ -336,6 +344,8 @@ pub fn reconstruct_dual_layer_jpeg_hdr(bytes: &[u8]) -> Result<xdremux_hdr::Scen
         ),
         None => None,
     };
+    // Without an alternate ICC the application space is the base space,
+    // including a zero use_base_colour_space flag.
     let application_primaries = match alternate_primaries {
         None => base_space.into(),
         Some(1) => xdremux_hdr::LinearRgbPrimaries::Bt709,
@@ -451,6 +461,7 @@ fn decoded_hdr_report(image: &xdremux_hdr::SceneLinearRgb) -> DecodedHdrReport {
     }
 }
 
+/// Validate a two-image JPEG and optionally decode its reconstructed pixels.
 pub fn validate_dual_layer_jpeg(
     input: &Path,
     bytes: &[u8],
@@ -506,6 +517,8 @@ pub fn validate_dual_layer_jpeg(
     })
 }
 
+/// Decode the final container and reconstruct its alternate as relative linear
+/// BT.2020 RGB. This does not apply a display OOTF or dynamic tone mapping.
 pub fn reconstruct_hdr_gain_map(
     source: &[u8],
     transfer: xdremux_metadata::HdrTransfer,
@@ -542,6 +555,7 @@ impl ValidationReport {
     }
 }
 
+/// Structure, carriers and optional reconstructed pixels of a two-image JPEG.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DualLayerJpegValidationReport {
     pub input: PathBuf,

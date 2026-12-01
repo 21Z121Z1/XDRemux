@@ -1,3 +1,4 @@
+//! Replay retained compiled-consumer rasters through the current Rust decoder.
 use std::{fs, path::Path};
 use xdremux_hdr::{decode_styles_thumbnail, LinearPixel, LinearThumbnailEncoding};
 

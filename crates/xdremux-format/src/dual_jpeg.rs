@@ -1,3 +1,8 @@
+//! Two-image JPEG assembly with a Multi-Picture Format index.
+//!
+//! The layout is computed before any offset is written: the second image starts
+//! at the end of the first, and the MP entry offsets are relative to the TIFF
+//! header inside the first image's APP2 `MPF` segment.
 use crate::error::{FormatError, Result};
 use crate::jpeg::{scan_jpeg_images, JpegImage};
 use crate::mpf::{
@@ -5,14 +10,18 @@ use crate::mpf::{
     MPF_APP2_IDENTIFIER, MP_ATTR_GAIN_MAP_IMAGE, MP_ATTR_PRIMARY_IMAGE,
 };
 
+/// Namespace that identifies an ISO 21496-1 APP2 segment, including its
+/// terminating zero byte.
 pub const ISO_GAIN_MAP_APP2_IDENTIFIER: &[u8] = b"urn:iso:std:iso:ts:21496:-1\0";
 const ICC_APP2_IDENTIFIER: &[u8] = b"ICC_PROFILE\0";
+/// Largest payload that a segment with a two-byte length field can carry.
 pub const MAX_APP_SEGMENT_PAYLOAD: usize = 65_533;
 
 fn invalid(message: impl Into<String>) -> FormatError {
     FormatError::invalid("dual-layer JPEG", message)
 }
 
+/// One APP segment to inject after the leading JFIF/Adobe segments.
 #[derive(Debug, Clone, Copy)]
 pub struct AppSegment<'a> {
     pub marker: u8,
@@ -21,23 +30,31 @@ pub struct AppSegment<'a> {
 
 #[derive(Debug, Clone, Copy)]
 pub struct DualLayerJpegAssembly<'a> {
+    /// Complete primary image, including its End Of Image marker.
     pub base: &'a [u8],
+    /// Complete gain-map image, including its End Of Image marker.
     pub gain_map: &'a [u8],
+    /// Segments for the primary image. The assembler adds the MPF index.
     pub base_segments: &'a [AppSegment<'a>],
+    /// Segments for the gain-map image.
     pub gain_segments: &'a [AppSegment<'a>],
 }
 
+/// Parsed layout of an assembled two-image JPEG.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DualLayerJpegIndex {
     pub base: JpegImage,
     pub gain_map: JpegImage,
     pub mp: MpIndex,
+    /// Offset of the TIFF header that MP entry data offsets refer to.
     pub mpf_tiff_start: usize,
     pub base_has_iso_declaration: bool,
     pub gain_map_has_iso_parameters: bool,
     pub base_has_icc: bool,
     pub gain_map_has_icc: bool,
+    /// Registered base declaration offsets, when the file carries one.
     pub registered_offsets: Option<RegisteredApp8Offsets>,
+    /// Offset of the registered declaration's APP8 marker.
     pub registered_app8_start: Option<usize>,
     pub gain_map_has_registered_payload: bool,
 }
@@ -62,6 +79,10 @@ fn app_segment_bytes(segment: &AppSegment<'_>) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Split an ICC profile into APP2 chunk payloads in carrier order.
+///
+/// Each chunk reserves the identifier, its sequence number and the chunk count
+/// inside the 65,533-byte segment limit.
 pub fn split_icc_app2(profile: &[u8]) -> Result<Vec<Vec<u8>>> {
     const MAX_CHUNK: usize = MAX_APP_SEGMENT_PAYLOAD - ICC_APP2_IDENTIFIER.len() - 2;
     if profile.is_empty() {
@@ -84,6 +105,7 @@ pub fn split_icc_app2(profile: &[u8]) -> Result<Vec<Vec<u8>>> {
         .collect())
 }
 
+/// Offset after the leading JFIF and Adobe APP segments.
 fn injection_offset(image: &JpegImage) -> usize {
     let mut offset = image.range.start + 2;
     for segment in image.segments.iter().skip(1) {
@@ -144,12 +166,18 @@ fn build_image(image: &JpegImage, data: &[u8], injected: &[AppSegment<'_>]) -> R
     Ok(output)
 }
 
+/// Remove the carriers that the assembler owns from one complete JPEG image.
+///
+/// The MPF index and ISO 21496-1 APP2 segments are dropped; every other
+/// segment, including ICC and Exif, keeps its bytes and order. Use this to
+/// repackage a source that already declares these carriers.
 pub fn strip_assembly_owned_segments(data: &[u8]) -> Result<Vec<u8>> {
     let image = single_image(data, "image")?;
     let mut output = Vec::with_capacity(image.range.len());
     let mut cursor = image.range.start;
     for segment in &image.segments {
         if segment.range.start > cursor {
+            // Entropy-coded data sits between a scan header and the next marker.
             output.extend_from_slice(
                 data.get(cursor..segment.range.start)
                     .ok_or_else(|| invalid("scan data is outside the image"))?,
@@ -182,12 +210,17 @@ pub fn strip_assembly_owned_segments(data: &[u8]) -> Result<Vec<u8>> {
     Ok(output)
 }
 
+/// Offsets that a registered base declaration must contain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegisteredApp8Offsets {
+    /// Distance from the declaration's APP8 marker to the second image.
     pub raw: u32,
+    /// The same distance in a view without APP segments other than JFIF.
     pub reduced: u32,
 }
 
+/// A reduced JFIF view retains only APP0 segments with the JFIF identity.
+/// Other APP0 namespaces, such as JFXX, are not JFIF declarations.
 fn excluded_from_reduced_view(segment: &crate::JpegSegment, image: &[u8]) -> bool {
     (0xe0..=0xef).contains(&segment.marker)
         && !(segment.marker == 0xe0
@@ -196,6 +229,13 @@ fn excluded_from_reduced_view(segment: &crate::JpegSegment, image: &[u8]) -> boo
                 .is_some_and(|payload| payload.starts_with(b"JFIF\0")))
 }
 
+/// Compute the registered base-declaration offsets for a planned assembly.
+///
+/// The declaration is expected as the last injected primary-image segment and
+/// carries `base_app8_payload_len` payload bytes. The reduced offset removes
+/// every non-JFIF APP segment between the declaration and the second image,
+/// including the declaration itself. This rule is implemented
+/// here and is not yet confirmed by an independent producer sample.
 pub fn registered_app8_offsets(
     base: &[u8],
     gain_map: &[u8],
@@ -215,6 +255,8 @@ pub fn registered_app8_offsets(
         marker: 0xe8,
         payload: &placeholder_payload,
     });
+    // The assembler adds the MPF index after the injected segments, so the
+    // planned layout must include it.
     segments.push(AppSegment {
         marker: 0xe2,
         payload: &mpf_payload,
@@ -263,6 +305,11 @@ pub fn registered_app8_offsets(
     })
 }
 
+/// Assemble a primary image and a gain-map image into one two-image JPEG.
+///
+/// Neither input may already carry an MPF index or an ISO 21496-1 APP2
+/// segment, because the assembler owns those carriers. An existing ICC profile
+/// is kept and the caller must not inject a second one.
 pub fn assemble_dual_layer_jpeg(assembly: &DualLayerJpegAssembly<'_>) -> Result<Vec<u8>> {
     let base = single_image(assembly.base, "primary image")?;
     let gain_map = single_image(assembly.gain_map, "gain-map image")?;
@@ -307,6 +354,7 @@ pub fn assemble_dual_layer_jpeg(assembly: &DualLayerJpegAssembly<'_>) -> Result<
     let mut image_one = build_image(&base, assembly.base, &base_segments)?;
     let image_two = build_image(&gain_map, assembly.gain_map, assembly.gain_segments)?;
 
+    // The placeholder occupies the same bytes as the final index.
     let placeholder_start = injection_offset(&base)
         + assembly
             .base_segments
@@ -358,6 +406,10 @@ pub fn assemble_dual_layer_jpeg(assembly: &DualLayerJpegAssembly<'_>) -> Result<
     Ok(output)
 }
 
+/// Read back the two-image layout and every association a writer must keep.
+///
+/// Offsets are checked against real image boundaries, not against declared
+/// sizes alone.
 pub fn index_dual_layer_jpeg(data: &[u8]) -> Result<DualLayerJpegIndex> {
     let mut images = scan_jpeg_images(data)?;
     if images.len() != 2 {
@@ -634,6 +686,8 @@ mod tests {
         assert_eq!(markers[0], 0xd8);
         assert_eq!(markers[1], 0xe0, "JFIF stays the first segment after SOI");
         assert_eq!(markers[2], 0xe2);
+        // An image without a leading APP0 segment receives injected segments
+        // directly after its SOI.
         let gain_markers = index
             .gain_map
             .segments
@@ -746,6 +800,7 @@ mod tests {
         .unwrap();
         let profile = icc(b"keep-me");
         let mut decorated = base.clone();
+        // Keep the JFIF APP0 segment first, then the carriers in file order.
         let insert_at = single_image(&base, "base").unwrap().segments[1].range.end;
         decorated.splice(insert_at..insert_at, segment(0xe2, &profile));
         decorated.splice(insert_at..insert_at, segment(0xe2, &mpf));
@@ -762,6 +817,7 @@ mod tests {
             image.icc_profile(&stripped).unwrap(),
             Some(b"keep-me".to_vec())
         );
+        // Entropy-coded data survives unchanged.
         let scan_end = image.scans[0].range.end;
         assert_eq!(stripped[scan_end - 4..scan_end], [0x11, 0xff, 0x00, 0x22]);
     }
@@ -793,6 +849,7 @@ mod tests {
                 .unwrap();
         assert!(offsets.raw > offsets.reduced);
 
+        // Assemble with the real declaration in the planned position.
         let mut declaration = vec![0xee; payload_len];
         declaration[..6].copy_from_slice(b"ITUT35");
         let base_segments = [
@@ -893,6 +950,8 @@ mod tests {
         assert_eq!(index.registered_offsets, None);
         assert!(!index.gain_map_has_registered_payload);
 
+        // The offset planner must locate the newly injected declaration,
+        // even when an unrelated APP8 already appears in the source.
         let offsets =
             registered_app8_offsets(&base, &gain, &base_segments, &gain_segments, 24).unwrap();
         let mut registered = vec![0u8; 24];
@@ -985,6 +1044,7 @@ mod tests {
         })
         .unwrap();
         let index = index_dual_layer_jpeg(&bytes).unwrap();
+        // Move the second MP entry offset one byte past the real SOI.
         let entry_start = index.mpf_tiff_start + 8 + 2 + 3 * 12 + 4 + 16;
         bytes[entry_start + 8] = bytes[entry_start + 8].wrapping_add(1);
         assert!(index_dual_layer_jpeg(&bytes).is_err());

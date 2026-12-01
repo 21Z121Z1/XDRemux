@@ -25,13 +25,13 @@ python3 -m unittest tests.validation.test_repository_layout -v
 
 ## Understand package checks
 
-The `portable-fast.yml` workflow tests the portable Rust core on Linux, Windows, and macOS. Its product package job uses `xcode-27`, arm64, and a macOS 27 deployment target.
+The `rust-cli-core.yml` workflow tests the portable Rust core on Linux, Windows, and macOS. Its product package job uses `xcode-27`, arm64, and a macOS 27 deployment target.
 
 Packaging checks each bundled Mach-O file's architecture and deployment target. It then runs real conversions outside the checkout with only system paths. Feature-specific native checks and app acceptance remain separate requirements.
 
 ## Keep tools with their owner
 
-App build and model-test launchers belong beside the Xcode project in [`apps/macos/XDRemuxApp/scripts/`](../apps/macos/XDRemuxApp/scripts/). Research training and export tools belong to their research area, such as [`research/oppo_styles/tools/`](../research/oppo_styles/tools/).
+Research training and export tools belong to their research area, such as [`research/oppo_styles/tools/`](../research/oppo_styles/tools/).
 
 Python regressions belong in [`tests/`](../tests/README.en.md). Real media belongs in [`fixtures/`](../fixtures/README.en.md). Small synthetic vectors belong in `tests/fixtures/`. Save generated reports in the ignored `artifacts/` directory.
 

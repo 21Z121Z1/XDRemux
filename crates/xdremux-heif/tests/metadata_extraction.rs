@@ -1,3 +1,6 @@
+//! Source HDR metadata must come from the item graph, not from the first
+//! matching box. These cases build fixed container bytes by hand so the reader
+//! is exercised independently of the assembler that writes production output.
 use xdremux_format::isobmff::{
     make_box, make_full_box, make_iinf_box, make_iloc_box, make_infe_box, make_ipma_box,
     make_iref_box, make_ispe_box, IlocEntry, IlocExtent, IpmaAssociation, IpmaEntry, IrefEntry,
@@ -30,6 +33,7 @@ fn light() -> ContentLightLevel {
     }
 }
 
+/// Registered metadata payload with a fixed dynamic section.
 fn registered_payload(with_static: bool) -> Vec<u8> {
     let mut section = Vec::new();
     if with_static {
@@ -53,6 +57,7 @@ fn registered_payload(with_static: bool) -> Vec<u8> {
 struct Carriers {
     mastering: bool,
     content_light: bool,
+    /// Registered metadata target: `None` disables the carrier.
     registered: Option<RegisteredTarget>,
 }
 
@@ -331,6 +336,7 @@ fn registered_metadata_for_the_derived_image_is_retained_with_its_dynamic_payloa
 
 #[test]
 fn an_unlinked_registered_item_describes_the_single_dual_layer_image() {
+    // GB/T 48347—2026 Annex C.5 lists a tmap dimg and an it35 item without cdsc.
     let built = build(
         Carriers {
             registered: Some(RegisteredTarget::Unlinked),
@@ -380,6 +386,7 @@ fn two_registered_items_for_the_same_image_are_ambiguous() {
 #[test]
 fn a_derived_image_that_describes_a_missing_primary_is_rejected() {
     let mut built = build(Carriers::default(), true);
+    // Break the dimg reference target so no derived image describes the primary.
     let position = built
         .bytes
         .windows(4)

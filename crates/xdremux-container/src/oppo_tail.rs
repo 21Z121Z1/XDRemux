@@ -121,6 +121,11 @@ fn source_tail_tag(source: &[u8]) -> [u8; 4] {
     *b"jxrs"
 }
 
+/// Return the exact source bytes after the standard HEIF body.
+///
+/// This is the canonical implementation of the product's `preserve` policy:
+/// unknown vendor manifest fields and byte representation are retained rather
+/// than normalized through a decode/re-encode cycle.
 pub fn complete_oppo_camera_tail(source: &[u8], manifest_info: &ManifestInfo) -> Result<Vec<u8>> {
     source
         .get(manifest_info.extension_start..)
@@ -138,6 +143,13 @@ fn find_subslice(haystack: &[u8], needle: &[u8], range: std::ops::Range<usize>) 
         .map(|offset| range.start + offset)
 }
 
+/// Preserve the complete source tail but neutralize selected manifest entry names.
+///
+/// The payload bytes and footer stay byte-identical. Only the first byte inside
+/// the quoted JSON name token changes to `x`, matching the established producer
+/// contract for `preserve-no-uhdr` / `preserve-no-hdr`. Searching for the quoted
+/// token avoids patching a nested-name substring such as `local.hdr.*` inside
+/// `src.local.hdr.*`.
 pub fn neutralize_oppo_camera_tail_entries<F>(
     source: &[u8],
     manifest_info: &ManifestInfo,
@@ -186,6 +198,11 @@ where
     Ok(tail)
 }
 
+/// Repack a filtered OPPO camera metadata tail without imposing product policy.
+///
+/// The caller owns the selection predicate. The container layer only preserves
+/// source payload bytes, original manifest order/version semantics, sorted JSON
+/// keys, and the vendor footer representation used by the existing product.
 pub fn pack_filtered_oppo_camera_tail<F>(
     source: &[u8],
     manifest_info: &ManifestInfo,

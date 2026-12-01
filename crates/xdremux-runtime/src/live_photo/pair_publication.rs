@@ -9,6 +9,7 @@ use xdremux_motion_photo::{
 
 use crate::{Result, RuntimeError};
 
+/// Immutable product-checked bytes. This does not prove native Photos acceptance.
 #[derive(Debug)]
 pub(super) struct CheckedPair {
     still: Vec<u8>,
@@ -67,6 +68,8 @@ pub(super) fn check_pair<'a>(
         .map_err(|error| RuntimeError::external("source Motion Photo media validation", error))?;
     let output_media = apple::media_payloads(movie)
         .map_err(|error| RuntimeError::external("Live Photo media validation", error))?;
+    // The derived style payload is one appended mdat. Compare all source
+    // media payloads before it, in source order, including the audio.
     let existing_output_media = if has_style_overlay {
         output_media
             .split_last()
@@ -101,6 +104,7 @@ enum ObservedFinalEntries {
     Pair(PublishedPair),
 }
 
+/// Observed paths for explicit recovery, never authority to unlink final entries.
 #[derive(Debug)]
 struct RetainedPair {
     staging: PathBuf,
@@ -153,6 +157,10 @@ fn retain_for_recovery(
     staging: tempfile::TempDir,
     observed: ObservedFinalEntries,
 ) -> Box<RetainedPair> {
+    // Publication hard-links capture.* to final entries. Never repair those
+    // names in place: doing so would also overwrite an observed final inode.
+    // New files retain the immutable checked buffers independently, and only a
+    // successful readback permits a complete-recovery claim.
     let image = staging.path().join("recovery.heic");
     let video = staging.path().join("recovery.mov");
     let recovery = super::write_synced_new(&image, &pair.still)
@@ -505,6 +513,7 @@ mod tests {
             fs::read(retained.staging.join("recovery.mov")).unwrap(),
             expected_movie
         );
+        // Further changes to either published inode cannot damage recovery.
         fs::write(&image, b"later still").unwrap();
         fs::write(&video, b"later movie").unwrap();
         assert_eq!(

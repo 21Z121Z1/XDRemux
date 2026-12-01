@@ -73,7 +73,7 @@ Photos 编辑、OPPO 相册显示或其他设备 UI 的结论，必须有对应�
 
 ## 单独说明研究证据
 
-可复用的 [`research.yml`](../../.github/workflows/ci.yml) 工作流包含可移植研究测试、原生载体回读和固定版本的 Photographic Styles 影调扫描。它还包含临时的系统 HEIF HDR 测量和 PVT 接受探针。
+可复用的 [`research.yml`](../../.github/workflows/research.yml) 工作流包含可移植研究测试、原生载体回读和固定版本的 Photographic Styles 影调扫描。它还包含临时的系统 HEIF HDR 测量和 PVT 接受探针。
 
 各任务使用准确的 PR 或 `main` SHA，并采用只读权限。手动重放不接受替代源码或密钥。原生影调和系统 HEIF 任务使用 `xcode-27`，测量产物保留一天。
 

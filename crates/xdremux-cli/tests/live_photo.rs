@@ -1,9 +1,6 @@
-mod common;
-use common::fixture_path as fixture;
-
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,6 +11,12 @@ use xdremux_motion_photo::{
 };
 
 static NEXT_TEMP_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+
+fn fixture(relative: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/motion-photo")
+        .join(relative)
+}
 
 fn arg(path: &Path) -> OsString {
     path.as_os_str().to_owned()

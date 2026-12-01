@@ -1,9 +1,7 @@
-mod common;
-use common::unique_dir as common_unique_dir;
-
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use xdremux_format::ChromaSampling;
 use xdremux_heif::validate_gain_map_structure;
@@ -13,13 +11,24 @@ fn public_proxdr_fixture() -> PathBuf {
         .join("../../fixtures/proxdr/oppo/find-x6-pro/lhdr-v1-01.heic")
 }
 
+fn unique_dir() -> PathBuf {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time must be after epoch")
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "xdremux-cli-convert-{}-{stamp}",
+        std::process::id()
+    ))
+}
+
 fn path_arg(path: &Path) -> OsString {
     path.as_os_str().to_owned()
 }
 
 #[test]
 fn convert_command_executes_full_rust_proxdr_pipeline() {
-    let work = common_unique_dir("convert");
+    let work = unique_dir();
     fs::create_dir_all(&work).expect("temporary test directory must be created");
     let input = public_proxdr_fixture();
     let output = work.join("output.heic");
@@ -49,6 +58,9 @@ fn convert_command_executes_full_rust_proxdr_pipeline() {
     let converted = fs::read(&output).expect("CLI must atomically publish the output file");
     let structure =
         validate_gain_map_structure(&converted).expect("CLI output Gain Map graph must validate");
+    // The real Find X6 Pro LHDR fixture carries monochrome gain semantics. The CLI
+    // contract is to preserve that semantic channel count rather than force the old
+    // synthetic RGB444 test shape.
     assert_eq!(structure.channel_count, 1);
     assert_eq!(structure.chroma_sampling, ChromaSampling::Mono400);
     assert_eq!(structure.luma_bit_depth, 8);

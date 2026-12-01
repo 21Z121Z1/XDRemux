@@ -23,6 +23,8 @@ static void Require(BOOL condition, NSString *message) {
     if (!condition) @throw [NSException exceptionWithName:@"XDStylesUnavailable" reason:message userInfo:nil];
 }
 
+// Compare logical Objective-C ABI types, independently of argument stack offsets.
+// Struct names are compiler labels; their exact field layout is checked.
 static BOOL TypeMatches(const char *actual, const char *expected) {
     while (*actual && strchr("rnNoORV",*actual)) actual++;
     if (*expected == '{') {
@@ -70,6 +72,8 @@ static CIImage *Canvas(CIImage *image, CGSize size) {
 }
 static NSDictionary *RenderRows(CIImage *image, CIContext *context, CGColorSpaceRef space, NSString *path, size_t rowLimit) {
     NSDictionary *facts;
+    // Each full-resolution float buffer must be released before the next
+    // representation is rendered in the persistent adapter process.
     @autoreleasepool {
     CGRect r=image.extent;
     size_t w=llround(r.size.width),h=llround(r.size.height);
@@ -85,6 +89,8 @@ static NSDictionary *RenderRows(CIImage *image, CIContext *context, CGColorSpace
         for(size_t y=0;y<h;y+=rows) {
             @autoreleasepool {
             size_t count=MIN(rows,h-y);
+            // Bitmap rows are top-down; Core Image bounds use a lower-left
+            // origin. Visit the top strip first to match full-frame readback.
             [context render:image toBitmap:data.mutableBytes rowBytes:w*16 bounds:CGRectMake(0,h-y-count,w,count) format:kCIFormatRGBAf colorSpace:space];
             const float *p=data.bytes;
             for(size_t i=0;i<w*count;i++) {
@@ -158,6 +164,7 @@ static NSDictionary *Decode(NSDictionary *request) {
     double scale=edge?fmin(1.,(double)edge/fmax(input.extent.size.width,input.extent.size.height)):1.;
     CGSize canvas=CGSizeMake(floor(input.extent.size.width*scale),floor(input.extent.size.height*scale));
     input=Canvas(input,canvas);
+    // Auxiliary dimensions may differ from the primary. Map each independently.
     CIImage *delta=Canvas(RawImage([dir stringByAppendingPathComponent:@"delta.heic"]),canvas);
     id space=[spaceClass displayP3ColorSpace];
     XDNUSize thumbSize={[configuration[@"thumbnailWidth"] longLongValue],[configuration[@"thumbnailHeight"] longLongValue]};
@@ -170,9 +177,11 @@ static NSDictionary *Decode(NSDictionary *request) {
     CIContext *context=Context(linear),*unmanaged=Context(NULL);
     NSDictionary *u=Render(unstyled,context,linear,[dir stringByAppendingPathComponent:@"unstyled.f32"]);
     Render(input,context,linear,[dir stringByAppendingPathComponent:@"original_sdr.f32"]);
+    // Store the original HDR as a baseline and a detail source, not as a scene reference.
     CIImage *hdr=[CIImage imageWithContentsOfURL:[NSURL fileURLWithPath:inputPath] options:@{kCIImageApplyOrientationProperty:@NO,kCIImageExpandToHDR:@YES}];
     NSDictionary *b=Render(Canvas(hdr,canvas),context,linear,[dir stringByAppendingPathComponent:@"original_hdr.f32"]);
     CIImage *lt=RawImage([dir stringByAppendingPathComponent:@"linear.heic"]);
+    // Unmanaged rendering preserves the stored Log-like values despite its ICC tag.
     NSDictionary *l=Render(lt,unmanaged,NULL,[dir stringByAppendingPathComponent:@"thumbnail_codes.f32"]);
     CGColorSpaceRelease(linear);
     NSMutableDictionary *facts=[@{@"schema_version":@2,@"metadata_version":stored[@"0"] ?: @(-1),@"orientation":@(orientation),
@@ -187,6 +196,7 @@ static NSDictionary *Decode(NSDictionary *request) {
         encoding[key]=value;
     }
     facts[@"linear_thumbnail_encoding"]=encoding;
+    // Decode only documented-by-measurement buffers; no claim to invert GTC here.
     for(NSString *key in @[@"globalToneCurveData",@"lightMapData",@"linearLightMapData"]) {
         if([properties respondsToSelector:NSSelectorFromString(key)]) {
             id data=[properties valueForKey:key];
@@ -213,6 +223,7 @@ static NSDictionary *Encode(NSDictionary *request) {
     Require([out.pathExtension.lowercaseString isEqualToString:@"exr"],@"Linear diagnostic output requires an EXR destination");
     Require([context writeOpenEXRRepresentationOfImage:image toURL:url options:@{} error:&error],error.description ?: @"EXR encoding failed");
     CGColorSpaceRelease(linear);
+    // Reopen and render the published representation to prove consumer decoding.
     CIImage *readback=[CIImage imageWithContentsOfURL:url options:@{kCIImageApplyOrientationProperty:@YES,kCIImageExpandToHDR:@YES}];
     const int inverse[]={0,1,2,3,4,5,8,7,6};
     readback=[readback imageByApplyingOrientation:inverse[orientation]];
@@ -290,6 +301,8 @@ NSDictionary *XDStylesPerform(NSDictionary *request, NSError **error) {
         failure=[NSError errorWithDomain:@"XDStylesNative" code:1 userInfo:@{NSLocalizedDescriptionKey:exception.reason ?: exception.name}];
     }
     }
+    // Both objects must survive the operation's pool. NSError** is an
+    // autoreleasing out parameter; assign it only after the pool has drained.
     if(error) *error=failure;
     return result;
 }

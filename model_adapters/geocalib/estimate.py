@@ -20,9 +20,11 @@ import time
 GEOCALIB_WEIGHTS_SHA256 = "86d6aeacd8bbd974c59ce39f61854e00d36911c732ad89be471476fd708722ac"
 GEOCALIB_REVISION = "1dedb29f94fc11b896c5f572005978aeebccd67f"
 
+
 PROBE_OUTPUT_LIMIT = 64 * 1024
 FRAME_OUTPUT_LIMIT = 16 * 1024 * 1024
 DIAGNOSTIC_OUTPUT_LIMIT = 64 * 1024
+
 
 def run_bounded(command: list[str], *, stdout_limit: int, stderr_limit: int = DIAGNOSTIC_OUTPUT_LIMIT,
                 timeout: float = 60) -> subprocess.CompletedProcess:
@@ -53,6 +55,7 @@ def run_bounded(command: list[str], *, stdout_limit: int, stderr_limit: int = DI
                         raise ValueError(f"{Path(command[0]).name} {name} exceeded {limit} bytes")
                     else:
                         buffer.extend(chunk)
+            # EOF alone does not mean the child exited; retain the same deadline.
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(command, timeout)
@@ -67,9 +70,11 @@ def run_bounded(command: list[str], *, stdout_limit: int, stderr_limit: int = DI
     result.check_returncode()
     return result
 
+
 def digest(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
 
 def source_duration(path: Path) -> float:
     result = run_bounded(
@@ -94,6 +99,7 @@ def source_duration(path: Path) -> float:
         raise ValueError("video duration must be finite and positive")
     return duration
 
+
 def check_package_revision() -> None:
     distribution = importlib.metadata.distribution("geocalib")
     direct = json.loads(distribution.read_text("direct_url.json") or "{}")
@@ -101,16 +107,20 @@ def check_package_revision() -> None:
     if direct.get("url") != expected:
         raise ValueError("install GeoCalib from the pinned revision in README.en.md")
 
+
 def shared_focal_uncertainty(covariance: list[list[float]], count: int, vertical_scale: float) -> float:
     dimensions = 2 * count + 1
     if len(covariance) != dimensions or any(len(row) != dimensions for row in covariance):
         raise ValueError("unexpected GeoCalib shared pinhole covariance dimensions")
     if not math.isfinite(vertical_scale) or vertical_scale <= 0:
         raise ValueError("invalid model preprocessing scale")
+    # This revision's shared-mode accessor indexes a gravity parameter at 2.
+    # The joint system puts the single focal parameter after 2 * count gravity parameters.
     variance = covariance[-1][-1]
     if not math.isfinite(variance) or variance < 0:
         raise ValueError("invalid shared focal covariance")
     return math.sqrt(variance) / 2 / vertical_scale
+
 
 def camera_observation(camera, uncertainty: float) -> dict:
     return {
@@ -119,6 +129,7 @@ def camera_observation(camera, uncertainty: float) -> dict:
         "principal_point_pixels": camera.c[0].tolist(),
         "focal_uncertainty_pixels": uncertainty,
     }
+
 
 def estimate(input_path: Path, weights: Path, count: int) -> dict:
     import numpy as np
@@ -175,6 +186,7 @@ def estimate(input_path: Path, weights: Path, count: int) -> dict:
         "shared_intrinsics": camera_observation(shared["camera"], uncertainty),
     }
 
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True)
@@ -202,6 +214,7 @@ def main() -> int:
         return 1
     print(args.output)
     return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

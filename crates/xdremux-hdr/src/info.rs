@@ -23,6 +23,12 @@ fn quantize_f32(value: f64) -> f64 {
     f64::from(value as f32)
 }
 
+/// Build the canonical 20-float private Gain Map info representation used by
+/// the current product for LHDR sources.
+///
+/// Values are intentionally quantized through `f32` before being returned as
+/// `f64`; the source format stores Float32 and existing Swift behavior depends
+/// on that rounding boundary.
 pub fn make_private_gain_map_info_floats(scale: &ResolvedScale) -> [f64; 20] {
     let mut output = [0.0_f64; 20];
 

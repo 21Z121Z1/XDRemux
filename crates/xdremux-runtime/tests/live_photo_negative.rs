@@ -1,7 +1,5 @@
-mod common;
-use common::fixture_path as fixture;
-
 use std::fs;
+use std::path::PathBuf;
 
 use xdremux_format::{
     isobmff::{parse_boxes, BoxHeader},
@@ -10,6 +8,12 @@ use xdremux_format::{
 use xdremux_heif::validate_gain_map_structure;
 use xdremux_motion_photo::{Input, MotionPhoto, ParseOptions, TrackKind, VendorDialect};
 use xdremux_runtime::PortableRuntime;
+
+fn fixture(relative: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/motion-photo")
+        .join(relative)
+}
 
 fn disable_motion_flag(source: &mut [u8]) {
     let flag = b":MotionPhoto=\"1\"";
@@ -58,6 +62,8 @@ fn second_member_failure_retains_partial_movie_and_complete_staged_pair() {
     let directory = tempfile::tempdir().unwrap();
     let input = fixture("samsung/heif-ultrahdr-01.heic");
     let source = fs::read(&input).unwrap();
+    // On standard Unix filesystems, MOV fits NAME_MAX while HEIC exceeds it.
+    // Check that boundary before relying on it to fail only the second link.
     let output = directory.path().join(format!("{}.heic", "a".repeat(251)));
     let movie = output.with_extension("mov");
     fs::write(&movie, b"legal MOV filename probe").unwrap();

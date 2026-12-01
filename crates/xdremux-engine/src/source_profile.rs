@@ -15,6 +15,10 @@ pub fn gain_map_channels_from_count(channel_count: u8) -> Result<GainMapChannels
     }
 }
 
+/// Converts a probed JPEG frame header into the engine's Gain Map source model.
+///
+/// Pixel decoding is intentionally not involved: dimensions, precision,
+/// component count, and sampling all come from the JPEG SOF profile.
 pub fn gain_map_source_profile_from_jpeg(frame: &JpegFrameProfile) -> Result<GainMapSourceProfile> {
     let source = GainMapSourceProfile {
         width: u32::from(frame.width),
@@ -31,6 +35,13 @@ pub fn gain_map_source_profile_from_jpeg(frame: &JpegFrameProfile) -> Result<Gai
     Ok(source)
 }
 
+/// Converts a parsed hvcC storage profile plus HEIF semantic channel evidence
+/// into the engine's Gain Map source model.
+///
+/// `semantic_channel_count` is deliberately separate from hvcC chroma sampling:
+/// HEIF `pixi` describes semantic image channels while hvcC describes coded
+/// chroma layout. Keeping both inputs prevents the old 3-channel == 4:4:4
+/// assumption from reappearing at the analysis boundary.
 pub fn gain_map_source_profile_from_hevc(
     width: u32,
     height: u32,

@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from urllib.parse import unquote, urlsplit
 
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_GROUPS = {"apple", "ci", "diagnostics", "distribution", "performance", "validation"}
 HARNESSES = (
@@ -19,11 +20,13 @@ HARNESSES = (
     "scripts/validation/verify_validate_only_harness.sh",
 )
 
+
 def tracked_paths() -> set[str]:
     result = subprocess.run(
         ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
     )
     return {os.fsdecode(path) for path in result.stdout.split(b"\0") if path}
+
 
 class RepositoryLayoutTests(unittest.TestCase):
     @classmethod
@@ -47,39 +50,15 @@ class RepositoryLayoutTests(unittest.TestCase):
                         self.assertGreaterEqual(len(parts), 3)
                         self.assertIn(parts[1], SCRIPT_GROUPS)
 
-    PRUNED_PREFIXES = (
-        "research/", "apps/", "benchmarks/", "xdremux_py/",
-        "scripts/diagnostics/", "scripts/performance/", "scripts/distribution/",
-        "scripts/apple/pvt_native_import/",
-    )
-    PRUNED_EXACT = {
-        "scripts/apple/check_live_photo_styles.py",
-        "scripts/apple/verify_cinematic_envelope.py",
-        "scripts/apple/probe_system_heif_hdr_api.sh",
-        "scripts/apple/run_style_tone_sweep.sh",
-        "scripts/apple/check_styles_version_hypothesis.sh",
-        "scripts/apple/measure_system_heif_hdr.sh",
-        "scripts/apple/check_style_tone_response.py",
-        "scripts/apple/build_apple_device_validation.sh",
-        "scripts/apple/build_live_photo_device_validation.sh",
-        "tests/test_performance_budget.py",
-        "tests/test_product_benchmark.py",
-        "tests/test_styles_revision_comparison.py",
-        "tests/test_macos_distribution.py",
-        "scripts/apple/render_proxdr_styles_color.sh",
-    }
-
     def test_workflow_and_script_references_use_exact_tracked_case(self) -> None:
         reference = re.compile(
             r"(?<![\w/])((?:scripts|tests|research)/[\w./-]+\.(?:sh|py|swift|tsv))\b"
         )
         for path in sorted(self.paths):
             if not (path.endswith((".sh", ".yml")) and
-                    path.startswith(("scripts/", "apps/", ".github/workflows/"))):
+                    path.startswith(("scripts/", ".github/workflows/"))):
                 continue
             for target in reference.findall((ROOT / path).read_text(encoding="utf-8")):
-                if target.startswith(self.PRUNED_PREFIXES) or target in self.PRUNED_EXACT:
-                    continue
                 with self.subTest(source=path, target=target):
                     self.assertIn(target, self.paths, "missing or incorrectly cased entrypoint")
 
@@ -104,8 +83,6 @@ class RepositoryLayoutTests(unittest.TestCase):
                 with self.subTest(source=path, target=target):
                     self.assertTrue(resolved.is_relative_to(ROOT), "link leaves repository")
                     relative = resolved.relative_to(ROOT).as_posix()
-                    if relative.startswith(self.PRUNED_PREFIXES) or (relative + "/").startswith(self.PRUNED_PREFIXES) or relative in self.PRUNED_EXACT:
-                        continue
                     self.assertTrue(
                         relative in self.paths or relative == "." or
                         any(item.startswith(relative.rstrip("/") + "/") for item in self.paths),
@@ -146,6 +123,8 @@ class RepositoryLayoutTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("bash"), "bash is required for shell entrypoints")
     def test_validation_builds_resolve_the_manifest_outside_repository_cwd(self) -> None:
+        # A failing test double stops before conversion. This proves path routing,
+        # not Rust conversion or native-framework behavior.
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             cargo = work / "cargo"
@@ -166,6 +145,7 @@ class RepositoryLayoutTests(unittest.TestCase):
                     self.assertEqual(Path(arguments[0]).resolve(), work.resolve())
                     index = arguments.index("--manifest-path")
                     self.assertEqual(Path(arguments[index + 1]), ROOT / "Cargo.toml")
+
 
 if __name__ == "__main__":
     unittest.main()

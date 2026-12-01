@@ -1,3 +1,5 @@
+//! Fixed synthetic 10/12-bit HEVC inputs exercise remux even when the host
+//! has only an eight-bit encoder. See vectors/README.md for provenance.
 use xdremux_codec::LibHeifProvider;
 use xdremux_engine::{ConversionRequest, HdrExportProfile};
 use xdremux_heif::extract_gain_map_hevc_resources;
@@ -34,6 +36,8 @@ fn remux_keeps_real_high_precision_gain_maps_and_every_compressed_byte() {
         let before = codec
             .decode_coded_item_normalized(source, first.gain_map_item_id, if rgb { 3 } else { 1 })
             .unwrap();
+        // Low bits are present in the actual decoded source; an 8-bit reduction
+        // would change these samples even if the output were relabeled 12-bit.
         assert!(before
             .samples
             .iter()

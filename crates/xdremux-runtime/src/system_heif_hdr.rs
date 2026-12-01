@@ -1,3 +1,15 @@
+//! Opt-in prototype: Core Image calculates the HEIF gain map.
+//!
+//! `XDREMUX_SYSTEM_GAIN_MAP=1` replaces the product base, after Rust has
+//! reconstructed linear HDR, with a HEIF written by
+//! `CIContext.writeHEIFRepresentationOfImage`. The SDR primary is Display P3
+//! RGBA8. The HDR image is extended-linear Display P3 RGBAh. Core Image is
+//! asked to derive the gain map through `kCIImageRepresentationHDRImage`.
+//! The default Styles path is unchanged when the variable is unset.
+//!
+//! Guided-filter weights, radius, and epsilon are provisional. They are not
+//! calibrated against private `CMIGuidedFilter`.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -287,6 +299,8 @@ fn encode_linear_pair(
     })
 }
 
+// Decode the exact RGBA8 bytes submitted to Core Image, including quantization
+// and clipping. They use Display P3's IEC sRGB transfer, not a new gain map.
 fn submitted_sdr_linear(rgba8: &[u8]) -> Vec<f32> {
     rgba8
         .as_chunks::<4>()
@@ -519,6 +533,9 @@ fn read_f32(path: &Path) -> Result<Vec<f32>> {
         .collect())
 }
 
+/// Core Image bitmap rows start at the bottom. The staged files use that
+/// order. Readback is flipped back to the top-down scene order before the
+/// error comparison.
 fn flip_rows(bytes: &[u8], row_bytes: usize) -> Result<Vec<u8>> {
     if row_bytes == 0 || !bytes.len().is_multiple_of(row_bytes) {
         return Err(RuntimeError::new(

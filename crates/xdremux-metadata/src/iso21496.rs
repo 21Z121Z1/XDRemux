@@ -22,6 +22,9 @@ fn push_u32_be(value: u32, output: &mut Vec<u8>) {
     output.extend_from_slice(&value.to_be_bytes());
 }
 
+// Bounded continued fractions. Source ISO never goes through this projection.
+// Generated/XMP values must meet both wire bounds and the documented error
+// budget; a value that cannot be represented is an error, never a clamp.
 fn rational(value: f64, signed: bool) -> Result<(i64, u32)> {
     let limit = if signed {
         if value.is_sign_negative() {
@@ -98,6 +101,7 @@ fn append_rational(value: f64, signed: bool, output: &mut Vec<u8>) -> Result<()>
     Ok(())
 }
 
+/// Serialize log-domain fields directly, without an exp2/log2 round trip.
 pub(crate) fn make_tmap_from_log_metadata(
     metadata: &crate::UltraHdrGainMapMetadata,
     use_base_colour_space: bool,
@@ -207,10 +211,15 @@ fn canonical_headrooms(info: &[f64]) -> Result<[f64; 2]> {
     Ok([info[16].log2(), info[17].log2()])
 }
 
+/// Generate an ISO 21496-1:2025 GainMapMetadata payload inside HEIF tmap.
+///
+/// A single set of metadata applies to RGB gain-map pixels when the three
+/// parameter sets agree. Distinct RGB parameters require the multichannel flag.
 pub fn make_apple_tmap_payload(info: &[f64]) -> Result<Vec<u8>> {
     make_apple_tmap_payload_with_colour_space(info, true)
 }
 
+/// As above, using the source's declared gain-map application colour space.
 pub fn make_apple_tmap_payload_with_colour_space(
     info: &[f64],
     use_base_colour_space: bool,
@@ -228,6 +237,8 @@ pub fn make_apple_tmap_payload_with_colour_space(
     )
 }
 
+/// Preserve an input gain map's metadata component count, even if its RGB
+/// parameter sets happen to agree. This count is independent of pixel channels.
 pub fn make_apple_tmap_payload_with_channel_count(
     info: &[f64],
     use_base_colour_space: bool,
@@ -242,10 +253,14 @@ pub fn make_apple_tmap_payload_with_channel_count(
     make_log_tmap(headrooms, channels, use_base_colour_space, channel_count)
 }
 
+/// Generate three metadata component records for ImageIO consumers.
+/// Uses the same checked signed/unsigned rational writer as the standard path.
 pub fn make_imageio_native_tmap_payload(info: &[f64]) -> Result<Vec<u8>> {
     make_apple_tmap_payload_with_channel_count(info, true, 3)
 }
 
+/// Legacy padded metadata helper retained for compatibility with older diagnostics.
+/// Its three inserted bytes are NOT part of ISO 21496-1:2025 Annex C.2.2.
 pub fn make_strict_tmap_payload(payload: &[u8]) -> Result<Vec<u8>> {
     if payload.len() != 62 && payload.len() != 142 {
         return Err(MetadataError::invalid(
@@ -263,6 +278,7 @@ pub fn make_strict_tmap_payload(payload: &[u8]) -> Result<Vec<u8>> {
     Ok(output)
 }
 
+/// Serialize `hdrgm` XMP with the source's base/alternate direction and offsets.
 pub fn make_hdrgm_xmp(info: &[f64]) -> Result<Vec<u8>> {
     let headrooms = canonical_headrooms(info)?;
     let c = [
@@ -466,6 +482,7 @@ mod tests {
 
     #[test]
     fn reversed_per_channel_gain_ranges_are_rejected_by_both_tmap_writers() {
+        // Ratios below unity and equal bounds are valid; only reversed ranges fail.
         for channel in 0..3 {
             let mut info = canonical_sample();
             info[channel] = 4.0;

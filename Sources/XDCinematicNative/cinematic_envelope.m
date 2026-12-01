@@ -45,6 +45,8 @@ static int XDFail(char *buffer, size_t capacity, int code, NSString *message) {
     return code;
 }
 
+// The public consumer decides whether a generated envelope is accepted. Do
+// not publish a MOV merely because the private serializers returned bytes.
 static BOOL XDValidatePendingAsset(NSString *path, char *errorBuffer, size_t errorCapacity) {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
     if (@available(macOS 27.0, *)) {
@@ -160,6 +162,7 @@ static NSData *XDGlobalCinematicVideoData(char *errorBuffer, size_t errorCapacit
     Method setSensor = XDRequireMethod(renderingClass, "setSensorID:", NO, "v20@0:8I16", errorBuffer, errorCapacity);
     Method setDepth = XDRequireMethod(renderingClass, "setSourceColorBitDepth:", NO, "v20@0:8I16", errorBuffer, errorCapacity);
     if (!setRenderingVersion || !setHardware || !setSensor || !setDepth) return nil;
+    // Native iPhone 18 Pro captures on iOS 27 use rendering version 5.
     ((PTSetUInt32)method_getImplementation(setRenderingVersion))(rendering, sel_registerName("setRenderingVersion:"), 5);
     ((PTSetUInt32)method_getImplementation(setHardware))(rendering, sel_registerName("setHwModelID:"), 32);
     ((PTSetUInt32)method_getImplementation(setSensor))(rendering, sel_registerName("setSensorID:"), 2309);
@@ -280,6 +283,9 @@ static NSData *XDResetPreprocessingDetectionFocusDistances(NSData *serialized,
                         XDFail(errorBuffer, errorCapacity, 3, @"unexpected serialized Cinematography detection size");
                         return nil;
                     }
+                    // Genuine capture-time detections carry unknown focus distance. Keep
+                    // the SPI refinement in timed rendering, but let Photos infer each
+                    // detection's distance during .needsPreprocessing.
                     XDWriteBE32(bytes, child + 32, 0xbf800000U);
                     detectionCount++;
                 }
@@ -300,6 +306,8 @@ static NSData *XDResetPreprocessingDetectionFocusDistances(NSData *serialized,
 }
 
 static CGImagePropertyOrientation XDVisionOrientation(CGAffineTransform transform) {
+    // AVFoundation keeps encoded buffers unrotated. Give Vision the display
+    // orientation, then map its rectangles back to the encoded image.
     if (fabs(transform.b) > fabs(transform.a)) {
         if (transform.b > 0) return transform.c < 0 ? kCGImagePropertyOrientationRight : kCGImagePropertyOrientationLeftMirrored;
         return transform.c > 0 ? kCGImagePropertyOrientationLeft : kCGImagePropertyOrientationRightMirrored;
@@ -337,6 +345,9 @@ static CGFloat XDRectOverlap(CGRect a, CGRect b) {
     return total > 0 ? common / total : 0;
 }
 
+// Identity belongs to a subject's lifetime, never to its rank in one frame.
+// Object and human seeds remain distinct. A center fallback uses the separate
+// autofocus track and cannot inherit a subject's disparity history.
 @interface XDTrackedSubject : NSObject
 @property long long trackIdentifier;
 @property long long groupIdentifier;
@@ -376,6 +387,7 @@ static CGFloat XDSubjectMatch(CGRect previous, CGRect candidate) {
     CGFloat containment = CGRectIsNull(common) ? 0 : common.size.width * common.size.height / smaller;
     CGFloat distance = hypot(CGRectGetMidX(previous) - CGRectGetMidX(candidate),
                              CGRectGetMidY(previous) - CGRectGetMidY(candidate));
+    // Containment permits face/upper-body detector changes for one actor.
     return overlap >= 0.15 || (containment >= 0.6 && distance < 0.2) ? overlap + containment * 0.1 : 0;
 }
 
@@ -393,12 +405,19 @@ static NSData *XDSerializeTimedRendering(float focusDisparity, float aperture, f
         [cls alloc], sel_registerName("initWithMinorVersion:"), 1);
     Method setVisibleCrop = XDRequireMethod(cls, "setVisCropFactor:", NO, "v24@0:816", errorBuffer, errorCapacity);
     if (!object || !setVisibleCrop) return nil;
+    // PTCinematographyFrame derives its focal length from the timed-rendering
+    // focal and this two-axis visible crop. The class default is (0, 0), which
+    // leaves the parsed frame focal at zero even when a focal length is set.
+    // Synthetic RGB has no optical-crop measurement, so use the identity crop.
     ((PTSetFloat2)method_getImplementation(setVisibleCrop))(
         object, sel_registerName("setVisCropFactor:"), (vector_float2){1.0f, 1.0f});
     Method setSensorCrop = XDRequireMethod(cls, "setTotalSensorCropRectSize:", NO,
                                           "v32@0:8{CGSize=dd}16", errorBuffer, errorCapacity);
     if (!setSensorCrop || !isfinite(encodedSize.width) || !isfinite(encodedSize.height) ||
         encodedSize.width <= 0 || encodedSize.height <= 0) return nil;
+    // Ordinary video has no measured sensor region. A virtual region with the
+    // encoded image size keeps rendering geometry valid without borrowing a
+    // camera sample's overscan or stabilization crop.
     ((void (*)(id, SEL, CGSize))method_getImplementation(setSensorCrop))(
         object, sel_registerName("setTotalSensorCropRectSize:"), encodedSize);
     const struct { const char *name; float value; } floatFields[] = {
@@ -434,6 +453,9 @@ static BOOL XDSavePixelBuffer(CVPixelBufferRef pixelBuffer, NSString *path) {
 }
 
 static uint32_t XDApproximateSceneIlluminanceMilliLux(CVPixelBufferRef pixelBuffer) {
+    // The ordinary source has no sensor illuminance. Approximate a stable
+    // per-frame value from the video-range luma histogram; this is a proxy,
+    // not a recovered physical lux measurement.
     if (!pixelBuffer || CVPixelBufferGetPlaneCount(pixelBuffer) < 1 ||
         CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
         return 1;
@@ -459,6 +481,8 @@ static uint32_t XDApproximateSceneIlluminanceMilliLux(CVPixelBufferRef pixelBuff
     CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
     if (count == 0) return 1;
 
+    // Ignore the darkest and brightest 1% so a small black border, specular
+    // pixel, or subtitle does not dominate the scene-level estimate.
     uint64_t trim = count / 100;
     uint64_t skip = trim;
     uint64_t take = count - 2 * trim;
@@ -475,6 +499,8 @@ static uint32_t XDApproximateSceneIlluminanceMilliLux(CVPixelBufferRef pixelBuff
         take -= usedHere;
     }
     double normalizedMean = normalizedSum / (double)(count - 2 * trim);
+    // Approximate the capture lux scale using the luma level of the genuine
+    // iPhone reference clips as an anchor (~0.38 video-range luma ~= 76 lux).
     double milliLux = normalizedMean * 200000.0;
     return (uint32_t)llround(fmax(1.0, fmin(200000.0, milliLux)));
 }
@@ -535,6 +561,8 @@ static BOOL XDWriteMediaAndMetadata(AVURLAsset *asset, AVAssetTrack *videoTrack,
         XDFail(errorBuffer, errorCapacity, 5, [NSString stringWithFormat:@"cannot create AVAssetWriter: %@", error.localizedDescription]);
         return NO;
     }
+    // The default movie time scale (600) also rounds the last edit duration
+    // of fractional-rate sources even when the video track retains its scale.
     if (videoTrack.naturalTimeScale > 0) writer.movieTimeScale = videoTrack.naturalTimeScale;
     writer.metadata = @[
         XDMetadataItem(@"mdta/com.apple.quicktime.cinematic-video", @"com.apple.metadata.datatype.raw-data", globalCinematicData),
@@ -607,6 +635,8 @@ static BOOL XDWriteMediaAndMetadata(AVURLAsset *asset, AVAssetTrack *videoTrack,
     AVAssetWriterInput *metadataInput = [[AVAssetWriterInput alloc] initWithMediaType:AVMediaTypeMetadata outputSettings:nil sourceFormatHint:formatDescription];
     CFRelease(formatDescription);
     metadataInput.expectsMediaDataInRealTime = NO;
+    // Keep metadata timestamps exactly representable for arbitrary source
+    // rates (including 30000/1001); a fixed 15360 scale rounds those timestamps.
     CMTimeScale metadataTimeScale = videoTrack.naturalTimeScale > 0 ? videoTrack.naturalTimeScale : 15360;
     metadataInput.mediaTimeScale = metadataTimeScale;
     AVAssetWriterInputMetadataAdaptor *metadataAdaptor = [[AVAssetWriterInputMetadataAdaptor alloc] initWithAssetWriterInput:metadataInput];
@@ -616,6 +646,8 @@ static BOOL XDWriteMediaAndMetadata(AVURLAsset *asset, AVAssetTrack *videoTrack,
     }
     [writer addInput:metadataInput];
 
+    // RGB does not recover the camera's physical illuminance sensor reading.
+    // Keep the required timed field explicit as a synthetic placeholder.
     AVMutableMetadataItem *firstIlluminanceItem = XDMetadataItem(
         @"mdta/com.apple.quicktime.scene-illuminance", @"com.apple.quicktime.milli-lux", @0);
     AVTimedMetadataGroup *firstIlluminanceGroup = [[AVTimedMetadataGroup alloc]
@@ -701,6 +733,8 @@ static BOOL XDWriteMediaAndMetadata(AVURLAsset *asset, AVAssetTrack *videoTrack,
                 XDMetadataItem(@"mdta/com.apple.quicktime.cinematic-video.cinematography", @"com.apple.metadata.datatype.raw-data", cinematographyPayloads[nextGroup]),
                 XDMetadataItem(@"mdta/com.apple.quicktime.cinematic-video.rendering", @"com.apple.metadata.datatype.raw-data", renderingPayloads[nextGroup]),
                 XDMetadataItem(@"mdta/com.apple.quicktime.aperture-float", @"com.apple.metadata.datatype.float32", @([row[@"aperture"] floatValue])),
+                // A needsPreprocessing capture has not materialized disparity. Keep the native
+                // pending sentinel; refined focus distance remains in the Cinematography payload.
                 XDMetadataItem(@"mdta/com.apple.quicktime.disparity-float", @"com.apple.metadata.datatype.float32", @-1.0f),
             ];
             AVTimedMetadataGroup *timedGroup = [[AVTimedMetadataGroup alloc] initWithItems:items timeRange:range];
@@ -757,6 +791,9 @@ static BOOL XDWriteMediaAndMetadata(AVURLAsset *asset, AVAssetTrack *videoTrack,
         XDFail(errorBuffer, errorCapacity, 5, workerError);
         return NO;
     }
+    // A nil sample can mean either EOF or a failed read. Multiple tracks
+    // share this reader, so validate its terminal status only after every
+    // media pump has drained, and before finalizing the output container.
     if (reader.status != AVAssetReaderStatusCompleted) {
         NSString *reason = reader.error.localizedDescription ?: @"source media read did not complete";
         [writer cancelWriting];
@@ -878,6 +915,11 @@ int xdremux_cinematic_generate(const char *input_path, const char *output_path,
             [[NSFileManager defaultManager] removeItemAtPath:tempDirectory error:nil];
             return XDFail(error_buffer, error_buffer_size, 3, @"Apple Cinematography track allocator API is unavailable");
         }
+        // Capture IDs occupy the native recorded namespaces. A new PTScript
+        // otherwise starts in the public editor's namespaces (0x12 / 0x13).
+        // Reopening such a script resets the edit allocator and collides with
+        // the first recorded subject. Set both allocators before building the
+        // detection/group/frame/decision graph; never rewrite serialized IDs.
         PTInitTrackAllocator initAllocator = (PTInitTrackAllocator)method_getImplementation(allocatorInit);
         id trackAllocator = initAllocator([allocatorClass alloc], sel_registerName("initWithTrackIdentifier:"), 1LL);
         id focusAllocator = initAllocator([allocatorClass alloc], sel_registerName("initWithTrackIdentifier:"), 0x1000000001LL);
@@ -965,6 +1007,7 @@ int xdremux_cinematic_generate(const char *input_path, const char *output_path,
                     [[NSFileManager defaultManager] removeItemAtPath:tempDirectory error:nil];
                     return XDFail(error_buffer, error_buffer_size, 73, @"cannot preserve transient disparity output for Apple refinement");
                 }
+                // Keep transient depth alive through native object tracking.
                 __attribute__((objc_precise_lifetime)) id disparityOwner = CFBridgingRelease(inferred);
                 inferred = (__bridge CVPixelBufferRef)disparityOwner;
 
@@ -986,6 +1029,9 @@ int xdremux_cinematic_generate(const char *input_path, const char *output_path,
                         face.boundingBox.size.height > 0) [subjects addObject:face];
                 }
                 CNDetectionType subjectType = CNDetectionTypeHumanFace;
+                // Back-facing actors have no face rectangle. Use independently
+                // detected ear landmarks to seed a head instead of focusing
+                // through the larger torso/background mixture.
                 NSMutableArray<NSDictionary *> *headCandidates = [NSMutableArray array];
                 if (subjects.count == 0) {
                     VNDetectHumanRectanglesRequest *bodyRequest = [[VNDetectHumanRectanglesRequest alloc] init];
@@ -1045,6 +1091,8 @@ int xdremux_cinematic_generate(const char *input_path, const char *output_path,
                     if (headCandidates.count > 2) [headCandidates removeObjectsInRange:NSMakeRange(2, headCandidates.count - 2)];
                     candidates = headCandidates;
                 }
+                // Keep animal anatomy separate from generic saliency. Match
+                // head landmarks to a recognized body before asserting species.
                 if (candidates.count == 0) {
                     VNRecognizeAnimalsRequest *animals = [[VNRecognizeAnimalsRequest alloc] init];
                     VNDetectAnimalBodyPoseRequest *poses = [[VNDetectAnimalBodyPoseRequest alloc] init];
@@ -1140,6 +1188,10 @@ int xdremux_cinematic_generate(const char *input_path, const char *output_path,
                             (XDHeadType([candidate[@"type"] unsignedLongLongValue]) || subject.detectionType == CNDetectionTypeHumanHead || subject.detectionType == CNDetectionTypeUnknown))) {
                             CNDetectionType candidateType = [candidate[@"type"] unsignedLongLongValue];
                             if (subject.detectionType != candidateType) {
+                                // Each track retains one detection type. Reuse
+                                // an animal part's ID within its actor group so
+                                // a returning head resolves earlier decisions.
+                                // Human reseeds retain their allocator behavior.
                                 NSNumber *identifier = XDAnimalFamily(candidateType) ? subject.trackIdentifiersByType[@(candidateType)] : nil;
                                 if (!identifier) {
                                     identifier = @(nextTrack(trackAllocator, sel_registerName("nextTrackIdentifier")));
@@ -1161,6 +1213,7 @@ int xdremux_cinematic_generate(const char *input_path, const char *output_path,
                 for (NSUInteger candidateIndex = 0; candidateIndex < candidates.count && visibleSubjects.count < 2; ++candidateIndex) {
                     if ([usedCandidates containsIndex:candidateIndex]) continue;
                     NSDictionary *candidate = candidates[candidateIndex];
+                    // Avoid duplicating an object seed covered by a live actor.
                     CGRect candidateRect = [candidate[@"rect"] rectValue];
                     BOOL duplicate = NO;
                     for (XDTrackedSubject *subject in visibleSubjects) {
@@ -1181,11 +1234,16 @@ int xdremux_cinematic_generate(const char *input_path, const char *output_path,
                 }
                 activeSubjects = visibleSubjects;
                 XDTrackedSubject *selected = previousSelected && [activeSubjects containsObject:previousSelected] ? previousSelected : nil;
+                // Retain a valid selected actor through brief detector gaps.
+                // Prefer a newly visible actor over a non-human object seed.
                 if (!selected || !selected.human) {
                     for (XDTrackedSubject *subject in activeSubjects) {
                         if (!selected || (subject.human && !selected.human)) selected = subject;
                     }
                 }
+                // A materially larger head can become the foreground actor even
+                // while the previous actor remains trackable. Retain smaller
+                // changes so detector jitter does not force a focus rack.
                 for (XDTrackedSubject *subject in activeSubjects) {
                     if (XDHeadType(subject.detectionType) && (!selected ||
                         subject.rect.size.width * subject.rect.size.height >
@@ -1311,6 +1369,9 @@ int xdremux_cinematic_generate(const char *input_path, const char *output_path,
         }
         Method calculate = XDRequireMethod(scriptClass, "_calculateTrackDecisions", NO, "@16@0:8", error_buffer, error_buffer_size);
         id calculated = calculate ? ((PTObjectGetter)method_getImplementation(calculate))(script, sel_registerName("_calculateTrackDecisions")) : nil;
+        // Before the refiner has a disparity sequence, some runtimes do not
+        // calculate track decisions. Seed it with every base decision, rather
+        // than dropping all subject switches to the initial decision.
         NSArray *resolvedDecisions = [calculated isKindOfClass:NSArray.class] && [calculated count] > 0
             ? calculated : baseDecisions;
         ((void (*)(id, SEL, id))method_getImplementation(setTrackDecisions))(
@@ -1371,6 +1432,9 @@ int xdremux_cinematic_generate(const char *input_path, const char *output_path,
                 return XDFail(error_buffer, error_buffer_size, 3, [NSString stringWithFormat:@"refiner PTS mismatch at frame %lu", (unsigned long)frameIndex]);
             }
             float focus = ((PTFloatGetter)method_getImplementation(focusGetter))(frame, sel_registerName("focusDistance"));
+            // During a rack the refiner may select a different detection from
+            // the capture decision. Keep its actual focus detection/header in
+            // agreement, and retain the independent base selection separately.
             id refinedDetection = ((PTObjectGetter)method_getImplementation(refinedFocusDetection))(
                 frame, sel_registerName("focusDetection"));
             long long refinedTrack = refinedDetection
@@ -1384,6 +1448,10 @@ int xdremux_cinematic_generate(const char *input_path, const char *output_path,
                 frame, sel_registerName("setFocusTrackNumber:"), @(refinedTrack));
             ((void (*)(id, SEL, id))method_getImplementation(setBaseFocusTrackNumber))(
                 frame, sel_registerName("setBaseFocusTrackNumber:"), row[@"selectedTrack"]);
+            // This MOV is still a capture-time .needsPreprocessing asset. Its
+            // image-derived focus estimate is not an observed capture focus;
+            // match genuine capture metadata and let Photos resolve focus from
+            // the materialized disparity resource.
             ((void (*)(id, SEL, float))method_getImplementation(setCaptureFocus))(
                 frame, sel_registerName("setFocusDistance:"), -1.0f);
             ((void (*)(id, SEL, float))method_getImplementation(setCaptureRawFocus))(

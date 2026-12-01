@@ -13,9 +13,11 @@ import plistlib
 import subprocess
 import tempfile
 
+
 def digest(path):
     with Path(path).open('rb') as f:
         return hashlib.file_digest(f, 'sha256').hexdigest()
+
 
 def invoke(command, *, env=None, payload=None, timeout=300):
     result = subprocess.run(command, env=env, input=payload, text=True,
@@ -24,7 +26,9 @@ def invoke(command, *, env=None, payload=None, timeout=300):
         raise AssertionError(f'{command[0]} exited {result.returncode}: {result.stderr[-6000:]}')
     return json.loads(result.stdout)
 
+
 def native(adapter, request):
+    # Two frames exercise the persistent protocol, including response delimiters.
     requests = [dict(schema_version=2, **request),
                 dict(schema_version=2, operation='capabilities')]
     result = subprocess.run([str(adapter), '--persistent-json-lines'],
@@ -35,6 +39,7 @@ def native(adapter, request):
     assert len(lines) == 2, 'native responses must be separate JSON lines'
     assert json.loads(lines[1])['schema_version'] == 2
     return json.loads(lines[0])
+
 
 def reference_check(adapter, inputs, bundles, configs, output):
     import numpy as np
@@ -55,6 +60,9 @@ def reference_check(adapter, inputs, bundles, configs, output):
         data = np.load(config['arrays'])
         baseline = data[config.get('baseline', 'hdr')]
         shape = baseline.shape[:2]
+        # Geometry was frozen when the independent references were produced.
+        # Select only the exact HEIF display orientation using its ORIGINAL HDR,
+        # never using RAW or the new reconstruction to fit spatial parameters.
         candidates = []
         for turns in range(4):
             for mirror in [False, True]:
@@ -97,6 +105,7 @@ def reference_check(adapter, inputs, bundles, configs, output):
     output.write_text(json.dumps(rows,indent=2)+'\n')
     return rows
 
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--cli', type=Path, required=True)
@@ -128,12 +137,15 @@ def main():
         versions.add(report['native']['metadata_version']); orientations.add(report['native']['orientation'])
     assert versions=={8,9,15,16},versions
     assert {1,3,6}.issubset(orientations),orientations
+    # No-overwrite check through the public command, including the manifest.
     first = sources[0]; bundle = bundles[Path(first).stem]; saved = digest(bundle/'report.json')
     again = subprocess.run([str(args.cli),'reconstruct-styles','--input',first,'--output-dir',str(args.output_dir/'photos'),'--max-edge','1024'],env=env,capture_output=True,text=True,timeout=30)
     assert again.returncode==1 and digest(bundle/'report.json')==saved
+    # Missing resources must fail without publishing a bundle.
     invalid = args.output_dir/'invalid.heic'; invalid.write_bytes(b'not a HEIF')
     bad = subprocess.run([str(args.cli),'reconstruct-styles','--input',str(invalid),'--output-dir',str(args.output_dir/'rejected')],env=env,capture_output=True,text=True,timeout=30)
     assert bad.returncode==1 and not (args.output_dir/'rejected/invalid.reconstructed').exists()
+    # Reject unknown metadata BEFORE calling native reverse selectors or opening aux images.
     d = args.output_dir/'unknown-version';d.mkdir()
     (d/'styles.plist').write_bytes(plistlib.dumps({'0':255,'1':bytes(51840),'2':True}))
     request=dict(schema_version=2,operation='styles-decode-reverse',input_path=first,output_path=str(d),max_edge=1024,supported_metadata_versions=[8,9,15,16])
@@ -151,6 +163,7 @@ def main():
                          'unknown-version rejection','source integrity','RAW spatial holdout' if references else 'no RAW references supplied'])
     (args.output_dir/'validation.json').write_text(json.dumps(summary,indent=2)+'\n')
     print(json.dumps(dict(passed=True,photos=len(sources),metadata_versions=sorted(versions),raw_comparisons=len(references)),indent=2))
+
 
 if __name__=='__main__':
     main()

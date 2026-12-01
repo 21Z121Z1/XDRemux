@@ -54,9 +54,16 @@ class PerformanceDesignArchitectureTests(unittest.TestCase):
         self.assertIn('case usingHardwareAcceleratedEncoder = "using_hardware_accelerated_encoder"', source)
         self.assertIn('case encoderID = "encoder_id"', source)
 
+        benchmark = self.source("scripts/performance/benchmark_apple_videotoolbox_primitive.py")
+        self.assertIn('"report_schema_version": 1', benchmark)
+        self.assertIn('"hardware_acceleration_allowed": True', benchmark)
+        self.assertIn('"hardware_accelerated_samples"', benchmark)
+        self.assertIn('"observed_encoder_ids"', benchmark)
+
     def test_apple_adapter_transport_is_persistent_bounded_and_fail_closed(self) -> None:
         rust = self.source("crates/xdremux-runtime/src/apple_adapter.rs")
         swift = self.source("Sources/XDRemuxAppleAdapter/main.swift")
+        lifecycle = self.source("scripts/performance/characterize_apple_adapter_launches.py")
         for marker in (
             "--persistent-json-lines",
             "MAX_APPLE_ADAPTER_FRAME_BYTES",
@@ -79,14 +86,33 @@ class PerformanceDesignArchitectureTests(unittest.TestCase):
             "runPersistentTransport",
         ):
             self.assertIn(marker, swift)
+        self.assertIn("exec ", lifecycle)
+        self.assertIn("$@", lifecycle)
 
     def test_hdr_benchmarks_distinguish_source_family_and_output_profile(self) -> None:
+        benchmark = self.source("scripts/performance/benchmark_rust_product.py")
+        for case in (
+            "hdr-lhdr-mono400",
+            "hdr-uhdr-rgb444",
+            "oppo-compatible-lhdr-rgb420",
+            "oppo-compatible-uhdr-rgb420",
+        ):
+            self.assertIn(case, benchmark)
+        self.assertNotIn('"standard-hdr"', benchmark)
+        self.assertIn('codec_path="portable-libheif"', benchmark)
+
         codec_benchmark = self.source(
             "crates/xdremux-codec/src/bin/xdremux-codec-gainmap-bench.rs"
         )
         for profile in ("mono400", "rgb444", "rgb420"):
             self.assertIn(f'"{profile}"', codec_benchmark)
         self.assertIn("encode_gain_map_tiles(&request)", codec_benchmark)
+
+        workflow = self.source(".github/workflows/performance.yml")
+        self.assertIn("Measure isolated portable Gain Map codec primitives", workflow)
+        self.assertIn("GitHub Actions hosted $(sw_vers -productName)", workflow)
+        self.assertIn("$(sw_vers -productVersion) ($(uname -m))", workflow)
+        self.assertIn("not treated as an RGB 4:4:4 Gain Map backend", workflow)
 
 
 if __name__ == "__main__":

@@ -1,3 +1,5 @@
+//! Checked HDR property payloads. Values are supplied by the source or caller;
+//! this module does not infer mastering conditions or content light levels.
 use crate::{MetadataError, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,8 +19,10 @@ impl HdrTransfer {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MasteringDisplay {
+    /// CIE xy, in units of 0.00002. The source's array order is retained.
     pub primaries: [[u16; 2]; 3],
     pub white_point: [u16; 2],
+    /// cd/m2 in units of 0.0001.
     pub maximum_luminance: u32,
     pub minimum_luminance: u32,
 }
@@ -74,6 +78,7 @@ impl MasteringDisplay {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContentLightLevel {
+    /// cd/m2; zero denotes an unknown measurement.
     pub maximum_content_light_level: u16,
     pub maximum_frame_average_light_level: u16,
 }
@@ -129,10 +134,17 @@ impl HdrStaticMetadata {
         Ok(())
     }
 
+    /// True when neither component is declared. An absent component stays
+    /// absent; a zero content light level is a declared value, not absence.
     pub fn is_empty(&self) -> bool {
         self.mastering_display.is_none() && self.content_light_level.is_none()
     }
 
+    /// Combine two declarations that describe the same HDR image.
+    ///
+    /// A component declared by only one carrier is kept. A component declared
+    /// by both carriers must be equal; disagreement is a conflict and never
+    /// resolved by preferring one carrier.
     pub fn merge(&self, other: &Self) -> Result<Self> {
         let mastering_display = match (&self.mastering_display, &other.mastering_display) {
             (Some(a), Some(b)) if a != b => {

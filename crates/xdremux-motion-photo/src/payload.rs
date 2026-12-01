@@ -56,6 +56,8 @@ impl From<io::Error> for MotionPhotoCopyError {
 
 pub type CopyResult<T> = std::result::Result<T, MotionPhotoCopyError>;
 
+/// Copies a bounded byte range with the publication rules of
+/// [`copy_payload_range_with_options`] and the default size limits.
 pub fn copy_payload_range(
     source_path: impl AsRef<Path>,
     range: ByteRange,
@@ -70,6 +72,14 @@ pub fn copy_payload_range(
     )
 }
 
+/// Copies an exact range, replacing the destination only after the copy is complete.
+///
+/// A failed copy preserves the source and any existing destination, removing only
+/// its own staging file. Destination entries used to resolve the source are
+/// rejected. Distinct hard links and safe destination symlinks are replaced as
+/// entries without changing their targets. Alias checks can require directory
+/// read access; a failed check leaves both entries intact. Callers must keep
+/// source and destination path resolution stable during the operation.
 pub fn copy_payload_range_with_options(
     source_path: impl AsRef<Path>,
     range: ByteRange,

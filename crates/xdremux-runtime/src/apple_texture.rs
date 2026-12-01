@@ -1,3 +1,4 @@
+//! One image-bound Texture transaction, coordinated by the Rust Styles owner.
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -18,6 +19,8 @@ fn invalid(detail: impl Into<String>) -> RuntimeError {
     RuntimeError::new("Texture Styles generation", detail)
 }
 
+/// Run the same producers as the verified research path, but import their
+/// resources into the full-resolution HDR Styles file instead of its SDR copy.
 pub(super) fn generate(
     adapter: &AppleAdapterClient,
     input: &Path,
@@ -105,6 +108,7 @@ fn metadata(people: &[TexturePerson]) -> Result<Vec<u8>> {
     apple_texture_property_list(&people).map_err(|e| RuntimeError::external("Texture metadata", e))
 }
 
+/// The app must not reuse a plain HDR output for the combined Styles intent.
 pub(super) fn validate_existing(executable: &Path, input: &Path) -> Result<()> {
     let bytes =
         fs::read(input).map_err(|e| RuntimeError::external("Styles validation input", e))?;

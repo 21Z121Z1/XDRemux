@@ -13,6 +13,7 @@ const REND_TELE_3X: &[u8] = include_bytes!("../assets/apple-portrait/rend-tele-3
 const REND_TETRAPRISM_5X: &[u8] =
     include_bytes!("../assets/apple-portrait/rend-tetraprism-5x.rend");
 
+/// Dynamic REND record identifiers controlled by the recovered XHLRB logic.
 pub const APPLE_XHLRB_DYNAMIC_RECORD_IDS: [u16; 14] = [
     0x0190, 0x0191, 0x0192, 0x0193, 0x0194, 0x0195, 0x0196, 0x0197, 0x0198, 0x0199, 0x01c2, 0x01c3,
     0x01c4, 0x01c5,
@@ -155,6 +156,10 @@ impl AppleRendDocument {
         &self.records
     }
 
+    /// Serialize the producer format exactly.
+    ///
+    /// `signed_identifier_order` matches the established Swift producer bridge,
+    /// which sorts record identifiers through their signed Int16 bit pattern.
     pub fn serialized(&self, signed_identifier_order: bool) -> Result<Vec<u8>, AppleRendError> {
         validate_records(&self.records)?;
         let mut records = self.records.clone();
@@ -182,6 +187,10 @@ impl AppleRendDocument {
         Ok(output)
     }
 
+    /// Replace matching record identifiers while preserving producer order.
+    /// New identifiers are appended in caller order, matching the old Swift
+    /// dictionary-backed builder once the final signed-ID serialization sort is
+    /// applied.
     pub fn replacing(
         &self,
         replacements: impl IntoIterator<Item = AppleRendRecord>,
@@ -314,6 +323,8 @@ fn scene_activation(
     Ok(fitted_primary_gain.clamp(0.005, 0.25) / 0.25)
 }
 
+/// Build the per-image Apple Portrait rendering parameters from Rust-owned
+/// source facts, the canonical static lens profile, and recovered XHLRB logic.
 pub fn build_apple_portrait_rendering_parameters(
     profile: ApplePortraitLensProfileId,
     focus_disparity: f64,

@@ -1,12 +1,31 @@
-mod common;
-use common::{fixture_path as fixture, unique_dir as common_unique_dir};
-
+//! The convert entry point must publish a two-image JPEG when the output
+//! extension asks for one, and must refuse options that container cannot carry.
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use xdremux_format::dual_jpeg::index_dual_layer_jpeg;
+
+fn fixture(path: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(path)
+}
+
+fn unique_dir() -> PathBuf {
+    static UNIQUE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time must be after epoch")
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "xdremux-cli-jpeg-{}-{stamp}-{}",
+        std::process::id(),
+        UNIQUE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ))
+}
 
 fn path_arg(path: &Path) -> OsString {
     path.as_os_str().to_owned()
@@ -33,7 +52,7 @@ fn convert(input: &Path, output: &Path, extra: &[&str]) -> (u8, String, String) 
 
 #[test]
 fn a_jpeg_destination_publishes_a_two_image_jpeg() {
-    let work = common_unique_dir("jpeg-output");
+    let work = unique_dir();
     fs::create_dir_all(&work).expect("temporary directory");
     let input = fixture("proxdr/oppo/find-x7-ultra/lhdr-v2-05.heic");
     let output = work.join("converted.jpg");
@@ -48,6 +67,7 @@ fn a_jpeg_destination_publishes_a_two_image_jpeg() {
     assert!(index.gain_map_has_iso_parameters);
     assert!(index.base_has_icc, "the Display P3 base must keep its ICC");
 
+    // An independent ISO/JPEG gain-map reader must accept the published file.
     match Command::new("ultrahdr_app").arg("-h").arg("1").output() {
         Ok(_) => {
             let probe = Command::new("ultrahdr_app")
@@ -73,7 +93,7 @@ fn a_jpeg_destination_publishes_a_two_image_jpeg() {
 
 #[test]
 fn a_jpeg_destination_refuses_an_explicit_bt2020_profile() {
-    let work = common_unique_dir("jpeg-output");
+    let work = unique_dir();
     fs::create_dir_all(&work).expect("temporary directory");
     let input = fixture("proxdr/oppo/find-x7-ultra/lhdr-v2-05.heic");
     let output = work.join("converted.jpg");
@@ -90,7 +110,7 @@ fn a_jpeg_destination_refuses_an_explicit_bt2020_profile() {
 
 #[test]
 fn validate_reports_a_published_two_image_jpeg() {
-    let work = common_unique_dir("jpeg-output");
+    let work = unique_dir();
     fs::create_dir_all(&work).expect("temporary directory");
     let input = fixture("proxdr/oppo/find-x7-ultra/lhdr-v2-05.heic");
     let output = work.join("converted.jpg");
@@ -143,7 +163,7 @@ fn validate_reports_a_published_two_image_jpeg() {
 
 #[test]
 fn the_registered_flag_refuses_a_source_without_registered_metadata() {
-    let work = common_unique_dir("jpeg-output");
+    let work = unique_dir();
     fs::create_dir_all(&work).expect("temporary directory");
     let input = fixture("proxdr/oppo/find-x7-ultra/lhdr-v2-05.heic");
     let output = work.join("registered.jpg");
@@ -166,7 +186,7 @@ fn the_registered_flag_refuses_a_source_without_registered_metadata() {
 
 #[test]
 fn the_registered_flag_requires_the_jpeg_container() {
-    let work = common_unique_dir("jpeg-output");
+    let work = unique_dir();
     fs::create_dir_all(&work).expect("temporary directory");
     let input = fixture("proxdr/oppo/find-x7-ultra/lhdr-v2-05.heic");
     let output = work.join("registered.heic");

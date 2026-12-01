@@ -7,7 +7,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ProductOwnershipTests(unittest.TestCase):
     def test_python_tooling_does_not_publish_a_second_cli(self) -> None:
-        self.assertFalse((ROOT / "pyproject.toml").exists())
+        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('name = "xdremux-python-tools"', pyproject)
+        self.assertNotIn("[project.scripts]", pyproject)
+        self.assertNotIn('project.entry-points."pipx.run"', pyproject)
+        self.assertNotIn("Environment :: Console", pyproject)
+        self.assertNotIn("End Users/Desktop", pyproject)
+
         for relative in (
             "xdremux_py/__main__.py",
             "xdremux_py/cli.py",
@@ -36,7 +42,9 @@ class ProductOwnershipTests(unittest.TestCase):
         self.assertTrue(all("XDRemuxAppleAdapter" in path.parts for path in swift_sources))
 
     def test_python_package_contains_only_research_tooling(self) -> None:
-        self.assertFalse((ROOT / "xdremux_py").exists())
+        package_root = ROOT / "xdremux_py"
+        allowed = {"__init__.py", "apple_reverse_key1_training.py"}
+        self.assertEqual({path.name for path in package_root.glob("*.py")}, allowed)
 
     def test_development_docs_name_rust_as_the_only_product_core(self) -> None:
         english = (ROOT / "docs/development.en.md").read_text(encoding="utf-8")

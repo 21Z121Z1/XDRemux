@@ -1,15 +1,21 @@
-mod common;
-use common::unique_dir as common_unique_dir;
-
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
 fn motion_photo_fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/motion-photo/samsung/jpeg-ultrahdr-01.jpg")
+}
+
+fn unique_dir() -> PathBuf {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time must be after epoch")
+        .as_nanos();
+    std::env::temp_dir().join(format!("xdremux-cli-jobs-{}-{stamp}", std::process::id()))
 }
 
 fn run_batch(input: &Path, output: &Path) -> (u8, Value, Vec<u8>) {
@@ -33,7 +39,7 @@ fn run_batch(input: &Path, output: &Path) -> (u8, Value, Vec<u8>) {
 
 #[test]
 fn bounded_parallel_batch_keeps_receipts_ordered_and_checkpoint_reusable() {
-    let root = common_unique_dir("batch-jobs");
+    let root = unique_dir();
     let input = root.join("input");
     let output = root.join("output");
     fs::create_dir_all(&input).unwrap();

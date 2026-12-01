@@ -1,3 +1,4 @@
+//! Exercise the process boundary without mutating the test process environment.
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -261,6 +262,8 @@ fn successful_batch_validation_and_categorization_json_are_locale_independent() 
 #[test]
 fn human_output_translates_labels_but_not_user_paths() {
     let scratch = Scratch::new();
+    // These real Unicode/special-character names work on APFS, NTFS and the
+    // Linux runner filesystem. Keep translation-like words inside the path.
     let name = scratch.0.path().join("原片 error converted '[]#🟦.heic");
     let original = fs::read(fixture()).unwrap();
     fs::copy(fixture(), &name).unwrap();
@@ -336,6 +339,9 @@ fn current_feature_conflicts_remain_usage_errors_in_both_languages() {
     assert!(english.stderr.is_empty() && chinese.stderr.is_empty());
 }
 
+// Linux's runner filesystem accepts opaque byte names. APFS rejects these at
+// fixture creation (EILSEQ), before the CLI can run; its real path coverage is
+// the Unicode/special-character process regression above.
 #[cfg(target_os = "linux")]
 #[test]
 fn non_unicode_input_arguments_remain_opaque_and_locale_independent() {
@@ -361,6 +367,8 @@ fn non_unicode_input_arguments_remain_opaque_and_locale_independent() {
     ];
     let english = run(&args, &[("XDREMUX_LANG", "en")]);
     let chinese = run(&args, &[("XDREMUX_LANG", "zh-CN")]);
+    // The existing JSON PathBuf serializer rejects non-Unicode paths. Language
+    // selection must preserve that failure and payload, not reinterpret bytes.
     assert_eq!(english.status.code(), Some(1), "{english:?}");
     assert_eq!(english.status.code(), chinese.status.code());
     assert_eq!(english.stdout, chinese.stdout);

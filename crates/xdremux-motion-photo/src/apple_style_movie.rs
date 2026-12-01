@@ -1,3 +1,4 @@
+//! XDRemux's derived Apple Styles overlay on a canonical Live Photo MOV.
 use xdremux_format::isobmff::{make_box, parse_boxes, BoxHeader};
 use xdremux_format::{FormatError, FourCC};
 
@@ -10,6 +11,7 @@ const TEXTURE_NAME: &str = "com.apple.quicktime.texturestyle-info";
 pub struct AppleLiveStyleFrames<'a> {
     pub track_id: u32,
     pub timescale: u32,
+    /// The display-order timestamps, followed by the exclusive end time.
     pub boundaries: &'a [u64],
     pub width: u16,
     pub height: u16,
@@ -125,6 +127,7 @@ fn log_sample_entry(frames: &AppleLiveStyleFrames<'_>) -> Result<Vec<u8>> {
     entry[41] = 1;
     entry[74..78].copy_from_slice(&[0, 24, 255, 255]);
     entry.extend_from_slice(&wrap(b"hvcC", frames.hvcc)?);
+    // Apple Log's Rec.2020 sample entry includes its own transfer identifier.
     entry.extend_from_slice(&wrap(b"colr", b"nclc\0\x09\0\x01\0\x09")?);
     entry.extend_from_slice(&wrap(b"logs", b"com.apple.rec2020.apple-log")?);
     wrap(b"hvc1", &entry)
@@ -284,6 +287,8 @@ fn append_styles_metadata(data: &[u8], meta: &BoxHeader) -> Result<Vec<u8>> {
     wrap(b"meta", &rebuilt)
 }
 
+// The Photos saver needs a version-1 QuickTime sound description to pass AAC
+// through with its magic cookie. Only the sample description changes.
 fn quicktime_aac_track(
     data: &[u8],
     track: &BoxHeader,
@@ -383,6 +388,9 @@ fn replace_one_child(
     make_box(parent.kind, &payload)
 }
 
+/// Preserve the canonical movie's original media bytes and track offsets.
+/// These new tracks describe an unstyled motion complement. Each displayed
+/// frame has its own valid reference even when it cannot use matte interpolation.
 pub fn add_apple_live_style_tracks(
     movie: &[u8],
     frames: &AppleLiveStyleFrames<'_>,
@@ -525,6 +533,8 @@ pub fn add_apple_live_style_tracks(
             new_header.extend_from_slice(&movie[atom.box_range()]);
         }
     }
+    // Keep the original track order. Some consumers select the first video
+    // track without interpreting the auxiliary handler.
     new_header.extend_from_slice(&added);
     let overlay = wrap(b"mdat", &payload)?;
     if overlay.len() != payload.len() + 8 {
