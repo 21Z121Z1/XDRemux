@@ -25,6 +25,7 @@ on:
       - "scripts/performance/benchmark_apple_videotoolbox_primitive.py"
       - "scripts/performance/characterize_apple_adapter_launches.py"
       - "scripts/performance/check_performance_budget.py"
+      - "crates/xdremux-cli/examples/performance_numeric.rs"
       - ".github/workflows/performance.yml"
   push:
     branches:
@@ -47,6 +48,7 @@ on:
       - "scripts/performance/benchmark_apple_videotoolbox_primitive.py"
       - "scripts/performance/characterize_apple_adapter_launches.py"
       - "scripts/performance/check_performance_budget.py"
+      - "crates/xdremux-cli/examples/performance_numeric.rs"
       - ".github/workflows/performance.yml"
   workflow_dispatch:
 
@@ -105,6 +107,14 @@ jobs:
           swift build -c release --product xdremux-apple-adapter \
             2>&1 | tee artifacts/performance/apple-adapter-build.log
           echo "XDREMUX_PERF_APPLE_ADAPTER=$(swift build -c release --show-bin-path)/xdremux-apple-adapter" >> "$GITHUB_ENV"
+
+      - name: Check Rust numeric performance budget parity
+        shell: bash
+        run: |
+          cargo test --locked --release -p xdremux-cli --example performance_numeric
+          cargo build --locked --release -p xdremux-cli --example performance_numeric
+          XDREMUX_PERF_NUMERIC="$GITHUB_WORKSPACE/target/release/examples/performance_numeric" \
+            python3 -m unittest tests.test_performance_budget.PerformanceBudgetTests.test_rust_numeric_budget_parity -v
 
       - name: Check performance policy
         shell: bash
@@ -192,6 +202,13 @@ jobs:
             --expected-head "$(git rev-parse HEAD)" \
             "${advisory_args[@]}" \
             2>&1 | tee artifacts/performance/regression-budget.log
+          target/release/examples/performance_numeric \
+            --baseline benchmarks/macos27-arm64-product-baseline.json \
+            --benchmark artifacts/performance/product-benchmark.json \
+            --launches artifacts/performance/apple-adapter-launches.json \
+            --expected-head "$(git rev-parse HEAD)" \
+            "${advisory_args[@]}" \
+            2>&1 | tee artifacts/performance/regression-budget-rust.log
 
       - name: Compare exact Styles revisions on the same runner
         if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
