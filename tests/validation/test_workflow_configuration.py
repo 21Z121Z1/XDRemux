@@ -355,8 +355,18 @@ class WorkflowConfigurationTests(unittest.TestCase):
         workflow = self.workflow("rust-proxdr-real-fixtures.yml")
         self.assertNotIn("cargo test", workflow)
         self.assertIn("sha256sum -c SHA256SUMS", workflow)
-        self.assertIn("Inspect every ProXDR fixture through Rust", workflow)
-        self.assertIn("Convert representative real fixtures through Rust CLI", workflow)
+
+    def test_real_fixture_job_runs_one_rust_verifier_per_event(self):
+        workflow = self.workflow("rust-proxdr-real-fixtures.yml")
+        self.assertNotIn("python3", workflow)
+        example = "target/debug/examples/revision_equivalence"
+        self.assertRegex(workflow, r"cargo build[^\n]*--bin xdremux --example revision_equivalence")
+        steps = re.split(r"(?m)^      - ", workflow)
+        standalone, differential = [step for step in steps if f"run: {example}" in step]
+        self.assertIn("if: github.event_name != 'pull_request'", standalone)
+        self.assertIn(f"{example} --check-only target/debug/xdremux", standalone)
+        self.assertIn("if: github.event_name == 'pull_request'", differential)
+        self.assertIn("archive/differential-base/target/debug/xdremux target/debug/xdremux", differential)
 
     def test_broad_performance_diagnostics_require_manual_replay(self):
         workflow = self.workflow("performance.yml")

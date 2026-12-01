@@ -1,11 +1,22 @@
-//! Compare two independently built CLI revisions on the same runner and inputs.
+//! Check canonical fixtures or compare two independently built CLI revisions.
 //! Live Photo pairs must validate before byte comparison masks the generated
 //! identifier and metadata-track clock. Native Apple rendering is a separate check.
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use serde_json::Value;
 use xdremux_format::isobmff::{parse_boxes, BoxHeader};
+
+const REPRESENTATIVE: [&str; 6] = [
+    "fixtures/proxdr/oppo/find-x6-pro/lhdr-v1-01.heic",
+    "fixtures/proxdr/oppo/find-x7-ultra/lhdr-v2-01.heic",
+    "fixtures/proxdr/oppo/find-x7-ultra/lhdr-v2-xpan-01.heic",
+    "fixtures/proxdr/oppo/find-x9-ultra/uhdr-hr-01.heic",
+    "fixtures/proxdr/oppo/find-x9-ultra/uhdr-master-v2-01.heic",
+    "fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic",
+];
 
 fn run(cli: &Path, root: &Path, arguments: &[&str]) -> Output {
     Command::new(cli)
@@ -40,22 +51,73 @@ fn collect_heic(directory: &Path, paths: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(directory).unwrap() {
         let entry = entry.unwrap();
         let path = entry.path();
-        if entry.file_type().unwrap().is_dir() {
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
             collect_heic(&path, paths);
-        } else if path
-            .extension()
-            .is_some_and(|extension| extension == "heic")
-        {
+        } else if kind.is_file() && entry.file_name().as_encoded_bytes().ends_with(b".heic") {
             paths.push(path);
         }
     }
 }
 
-fn compare_command(base: &Path, head: &Path, root: &Path, arguments: &[&str]) {
-    let a = success(base, root, arguments);
-    let b = success(head, root, arguments);
-    same_bytes(&format!("{arguments:?} stdout"), &a.stdout, &b.stdout);
-    same_bytes(&format!("{arguments:?} stderr"), &a.stderr, &b.stderr);
+fn validate_inspections(records: &[Value]) -> Result<(), String> {
+    let mut modes = BTreeSet::new();
+    for record in records {
+        if record["schema_version"] != 1 || record["kind"] != "pro-xdr" {
+            return Err(format!("not routed as schema-v1 ProXDR: {record}"));
+        }
+        if !record["input"]
+            .as_str()
+            .is_some_and(|input| input.starts_with("fixtures/proxdr/"))
+        {
+            return Err(format!(
+                "unexpected inspection input path: {}",
+                record["input"]
+            ));
+        }
+        if !record["gain_map_bytes"]
+            .as_u64()
+            .is_some_and(|bytes| bytes > 0)
+        {
+            return Err(format!("empty private Gain Map in {}", record["input"]));
+        }
+        modes.insert(record["hdr_mode"].as_str());
+    }
+    if modes != BTreeSet::from([Some("lhdr"), Some("uhdr")]) {
+        return Err(format!("expected LHDR and UHDR coverage, got {modes:?}"));
+    }
+    Ok(())
+}
+
+fn inspect_fixtures(base: Option<&Path>, head: &Path, root: &Path) {
+    let mut fixtures = Vec::new();
+    collect_heic(&root.join("fixtures/proxdr"), &mut fixtures);
+    fixtures.sort();
+    assert_eq!(fixtures.len(), 14, "expected 14 ProXDR fixtures");
+    let mut records = Vec::with_capacity(fixtures.len());
+    for path in fixtures {
+        let relative = path.strip_prefix(root).unwrap().to_str().unwrap();
+        let args = ["inspect", relative, "--json"];
+        let candidate = success(head, root, &args);
+        if let Some(base) = base {
+            let reference = success(base, root, &args);
+            same_bytes(
+                &format!("{relative} inspection stdout"),
+                &reference.stdout,
+                &candidate.stdout,
+            );
+            same_bytes(
+                &format!("{relative} inspection stderr"),
+                &reference.stderr,
+                &candidate.stderr,
+            );
+        }
+        let record: Value = serde_json::from_slice(&candidate.stdout)
+            .unwrap_or_else(|error| panic!("{relative} inspection: {error}"));
+        records.push(record);
+    }
+    validate_inspections(&records).unwrap_or_else(|error| panic!("{error}"));
+    println!("{}", serde_json::to_string_pretty(&records).unwrap());
 }
 
 fn compare_conversion(
@@ -154,7 +216,7 @@ fn mask_metadata_track_clock(movie: &mut [u8]) {
 
 #[derive(Debug, PartialEq)]
 struct LivePhotoPackage {
-    report: serde_json::Value,
+    report: Value,
     members: [Vec<u8>; 3],
 }
 
@@ -181,7 +243,7 @@ fn validate_pair(cli: &Path, root: &Path, package: &Path) -> LivePhotoPackage {
         root,
         &["validate", package.to_str().unwrap(), "--json"],
     );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["valid"], true);
     assert_eq!(report["kind"], "live-photo");
     let identifier = report["details"]["value"]["content_identifier"]
@@ -292,42 +354,61 @@ fn compare_failure(base: &Path, head: &Path, root: &Path, directory: &Path) {
 
 fn main() {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    assert_eq!(
-        arguments.len(),
-        2,
-        "expected baseline and candidate CLI paths"
+    let (base, head) = match arguments.as_slice() {
+        [mode, head] if mode == "--check-only" => (None, head),
+        [base, head] => (
+            Some(fs::canonicalize(base).expect("baseline executable")),
+            head,
+        ),
+        _ => panic!("usage: revision_equivalence [--check-only | BASELINE] CANDIDATE"),
+    };
+    let head = fs::canonicalize(head).expect("candidate executable");
+    assert_ne!(
+        base.as_deref(),
+        Some(head.as_path()),
+        "comparison requires independent executables"
     );
-    let base = fs::canonicalize(&arguments[0]).unwrap();
-    let head = fs::canonicalize(&arguments[1]).unwrap();
-    assert_ne!(base, head, "comparison requires independent executables");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let temporary = tempfile::tempdir().unwrap();
-    let output = temporary.path().join("output.heic");
+    inspect_fixtures(base.as_deref(), &head, &root);
+
+    for input in REPRESENTATIVE {
+        let output = temporary.path().join(Path::new(input).file_name().unwrap());
+        if let Some(base) = base.as_deref() {
+            compare_conversion(base, &head, &root, input, &output, &[], &["--semantic"]);
+        } else {
+            println!("Convert: {input}");
+            let result = success(
+                &head,
+                &root,
+                &[
+                    "convert",
+                    "--input",
+                    input,
+                    "--output",
+                    output.to_str().unwrap(),
+                ],
+            );
+            print!("{}", String::from_utf8_lossy(&result.stdout));
+            eprint!("{}", String::from_utf8_lossy(&result.stderr));
+            let metadata = fs::metadata(output).unwrap();
+            assert!(
+                metadata.is_file() && metadata.len() > 0,
+                "empty conversion for {input}"
+            );
+            println!("output_bytes={}", metadata.len());
+        }
+    }
+    let Some(base) = base else {
+        println!("PASS: 14 ProXDR inspections and six representative conversions");
+        return;
+    };
 
     compare_live_photo(&base, &head, &root, temporary.path());
     println!("Equivalent: Live Photo pair binding and duplicate publication");
 
-    let mut fixtures = Vec::new();
-    collect_heic(&root.join("fixtures/proxdr"), &mut fixtures);
-    fixtures.sort();
-    assert_eq!(fixtures.len(), 14);
-    for path in fixtures {
-        let relative = path.strip_prefix(&root).unwrap().to_str().unwrap();
-        compare_command(&base, &head, &root, &["inspect", relative, "--json"]);
-    }
-
-    let representative = [
-        "fixtures/proxdr/oppo/find-x6-pro/lhdr-v1-01.heic",
-        "fixtures/proxdr/oppo/find-x7-ultra/lhdr-v2-01.heic",
-        "fixtures/proxdr/oppo/find-x7-ultra/lhdr-v2-xpan-01.heic",
-        "fixtures/proxdr/oppo/find-x9-ultra/uhdr-hr-01.heic",
-        "fixtures/proxdr/oppo/find-x9-ultra/uhdr-master-v2-01.heic",
-        "fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic",
-    ];
-    for input in representative {
-        compare_conversion(&base, &head, &root, input, &output, &[], &["--semantic"]);
-    }
-    for input in [representative[0], representative[3]] {
+    let output = temporary.path().join("output.heic");
+    for input in [REPRESENTATIVE[0], REPRESENTATIVE[3]] {
         for profile in ["bt2020-pq", "bt2020-hlg"] {
             compare_conversion(
                 &base,
@@ -351,4 +432,40 @@ fn main() {
     }
     compare_failure(&base, &head, &root, temporary.path());
     println!("PASS: 14 inspections, 12 still conversions, Live Photo binding, and failed-publication equivalence");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn canonical_inspection_requires_proxdr_schema_and_both_hdr_modes() {
+        let lhdr = json!({
+            "schema_version": 1,
+            "kind": "pro-xdr",
+            "input": "fixtures/proxdr/sample.heic",
+            "gain_map_bytes": 12,
+            "hdr_mode": "lhdr",
+        });
+        let mut uhdr = lhdr.clone();
+        uhdr["hdr_mode"] = json!("uhdr");
+        assert!(validate_inspections(&[lhdr.clone(), uhdr.clone()]).is_ok());
+
+        for (field, value) in [
+            ("schema_version", json!(2)),
+            ("kind", json!("unknown")),
+            ("input", json!("other/sample.heic")),
+            ("gain_map_bytes", json!(0)),
+            ("hdr_mode", json!("lhdr")),
+            ("hdr_mode", Value::Null),
+        ] {
+            let mut invalid = uhdr.clone();
+            invalid[field] = value;
+            assert!(
+                validate_inspections(&[lhdr.clone(), invalid]).is_err(),
+                "accepted invalid {field}"
+            );
+        }
+    }
 }
