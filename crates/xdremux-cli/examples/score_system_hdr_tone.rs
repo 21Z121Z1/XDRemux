@@ -44,7 +44,9 @@ fn mean_luminance(renderer: &Path) -> Result<f64> {
         .checked_mul(dimension("height")?)
         .filter(|count| *count != 0)
         .ok_or("invalid texture geometry")?;
-    let expected = pixels.checked_mul(8).ok_or("texture byte count overflows")?;
+    let expected = pixels
+        .checked_mul(8)
+        .ok_or("texture byte count overflows")?;
     let raw = fs::read(renderer.join("_outputImageTexture.bin"))?;
     if raw.len() != expected {
         return Err(format!(
@@ -56,7 +58,7 @@ fn mean_luminance(renderer: &Path) -> Result<f64> {
     }
     let mut sum = 0.0;
     let mut correction = 0.0;
-    for pixel in raw.chunks_exact(8) {
+    for pixel in raw.as_chunks::<8>().0 {
         // Every finite binary16 value is exactly representable in f64.
         // Alpha is not part of the original luminance measurement.
         let rgb = [0, 2, 4].map(|offset| {
