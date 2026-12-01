@@ -1,6 +1,6 @@
-//! Numeric performance budget and measured-summary verification.
-//! The existing evidence checker remains responsible for media identities,
-//! exact canonical receipts, batch bindings and workload admission.
+//! Performance budget and schema-v2 evidence verification.
+#[path = "performance_support/evidence.rs"]
+mod evidence;
 use clap::Parser;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -254,6 +254,9 @@ fn evaluate(args: &Args) -> Result<Verdict> {
             let iterations = count(&measured["iterations"], "iterations")?;
             verify_summary(case, iterations, name)?;
         }
+    }
+    if !args.historical_replay {
+        evidence::verify(&measured, &cases)?;
     }
     let mut verdict = Verdict::default();
     println!("product performance regression budget (Rust numeric verification):");

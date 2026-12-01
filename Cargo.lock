@@ -885,6 +885,7 @@ dependencies = [
  "jpeg-encoder",
  "serde_json",
  "tempfile",
+ "uuid",
  "xdremux-codec",
  "xdremux-container",
  "xdremux-engine",

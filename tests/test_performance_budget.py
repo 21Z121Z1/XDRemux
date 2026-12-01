@@ -131,7 +131,7 @@ class PerformanceBudgetTests(unittest.TestCase):
             write_json(baseline_path, baseline() if baseline_value is None else baseline_value)
             write_json(benchmark_path, benchmark_value)
             write_json(launches_path, launch_value)
-            return subprocess.run(
+            result = subprocess.run(
                 [
                     sys.executable,
                     str(CHECKER),
@@ -151,6 +151,12 @@ class PerformanceBudgetTests(unittest.TestCase):
                 capture_output=True,
                 check=False,
             )
+            if binary := os.environ.get("XDREMUX_PERF_NUMERIC"):
+                rust = subprocess.run([binary, *result.args[2:]], cwd=ROOT,
+                                      text=True, capture_output=True, timeout=30)
+                self.assertEqual(rust.returncode, result.returncode,
+                                 f"Rust: {rust.stderr}\nPython: {result.stderr}")
+            return result
 
     def test_rust_numeric_budget_parity(self) -> None:
         binary = os.environ.get("XDREMUX_PERF_NUMERIC")
