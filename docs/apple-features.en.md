@@ -160,7 +160,7 @@ The owning implementations are [apple_photographic_styles.rs](../crates/xdremux-
 
 ### Native Styles checks
 
-The native tone experiment runs separately from product conversion. It checks out `21Z121Z1/Photographic_Style_Research` at `37dd551`. It runs `consumer-model/harness/run_tone_sweep.py` on the `xcode-27` image through [research.yml](../.github/workflows/research.yml).
+The native tone experiment runs separately from product conversion. It checks out `21Z121Z1/Photographic_Style_Research` at `37dd551`. It runs `consumer-model/harness/run_tone_sweep.py` on the `xcode-27` image through [research.yml](../.github/workflows/ci.yml).
 
 The test sets only `inputToneBias`. It has no color control. The tone values are −1, −0.75, −0.5, −0.35, −0.15, 0, 0.15, 0.35, 0.5, 0.75, and 1.
 

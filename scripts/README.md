@@ -25,7 +25,7 @@ python3 -m unittest tests.validation.test_repository_layout -v
 
 ## 理解产品包检查
 
-`rust-cli-core.yml` 工作流在 Linux、Windows 和 macOS 上测试可移植 Rust 核心。产品包任务使用 `xcode-27`、arm64 和 macOS 27 部署目标。
+`portable-fast.yml` 工作流在 Linux、Windows 和 macOS 上测试可移植 Rust 核心。产品包任务使用 `xcode-27`、arm64 和 macOS 27 部署目标。
 
 打包时检查每个内置 Mach-O 文件的架构和部署目标，再在检出目录之外，仅使用系统路径执行真实转换。特定功能的原生检查与 App 验收仍须分别完成。
 

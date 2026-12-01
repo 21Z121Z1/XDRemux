@@ -65,7 +65,7 @@ Every helper invocation must have a time limit and must explicitly reap its chil
 
 The complete macOS product targets Apple silicon (`arm64`) and macOS 27 or newer. The app, Swift package, and product archive use a macOS 27.0 deployment target. The adapter rejects unsupported hosts before it reports capabilities.
 
-The [`rust-cli-core.yml`](../.github/workflows/rust-cli-core.yml) workflow builds one arm64 product package on the `xcode-27` runner. It uses [`scripts/distribution/`](../scripts/distribution/) and retains the root Swift package and both native targets. Separate Rust core jobs run on Linux, Windows, and macOS. These jobs do not establish the complete Apple feature set on each platform.
+The [`rust-cli-core.yml`](../.github/workflows/portable-fast.yml) workflow builds one arm64 product package on the `xcode-27` runner. It uses [`scripts/distribution/`](../scripts/distribution/) and retains the root Swift package and both native targets. Separate Rust core jobs run on Linux, Windows, and macOS. These jobs do not establish the complete Apple feature set on each platform.
 
 The package includes:
 

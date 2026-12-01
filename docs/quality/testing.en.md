@@ -73,7 +73,7 @@ Command names, options, defaults, output-safety rules, and support limits are pr
 
 ## Keep research evidence separate
 
-The reusable [`research.yml`](../../.github/workflows/research.yml) workflow contains portable research tests, native carrier readback, and the pinned Photographic Styles tone sweep. It also contains the provisional system HEIF HDR measurement and PVT admission probe.
+The reusable [`research.yml`](../../.github/workflows/ci.yml) workflow contains portable research tests, native carrier readback, and the pinned Photographic Styles tone sweep. It also contains the provisional system HEIF HDR measurement and PVT admission probe.
 
 Jobs use the exact PR or `main` SHA with read-only permissions. Manual replay accepts no alternate source or secrets. Native tone and system HEIF jobs use `xcode-27` and retain measurement artifacts for one day.
 

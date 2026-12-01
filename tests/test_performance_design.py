@@ -88,12 +88,6 @@ class PerformanceDesignArchitectureTests(unittest.TestCase):
             self.assertIn(f'"{profile}"', codec_benchmark)
         self.assertIn("encode_gain_map_tiles(&request)", codec_benchmark)
 
-        workflow = self.source(".github/workflows/performance.yml")
-        self.assertIn("Measure isolated portable Gain Map codec primitives", workflow)
-        self.assertIn("GitHub Actions hosted $(sw_vers -productName)", workflow)
-        self.assertIn("$(sw_vers -productVersion) ($(uname -m))", workflow)
-        self.assertIn("not treated as an RGB 4:4:4 Gain Map backend", workflow)
-
 
 if __name__ == "__main__":
     unittest.main()

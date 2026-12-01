@@ -1,0 +1,234 @@
+name: XDRemux Portable Fast Checks
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Package.swift"
+      - "Sources/**"
+      - "crates/**"
+      - "fixtures/SHA256SUMS"
+      - "fixtures/proxdr/**"
+      - "scripts/ci/**"
+      - "scripts/validation/**"
+      - "tests/**"
+      - ".github/workflows/portable-fast.yml"
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Package.swift"
+      - "Sources/**"
+      - "crates/**"
+      - "fixtures/SHA256SUMS"
+      - "fixtures/proxdr/**"
+      - "scripts/ci/**"
+      - "scripts/validation/**"
+      - "tests/**"
+      - ".github/workflows/portable-fast.yml"
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fast-lint-and-policy:
+    name: fast-lint-and-policy (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install libheif + HEVC on Linux
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libheif-dev libheif-plugin-x265 libheif-plugin-libde265
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "ubuntu-fast"
+      - name: Verify Cargo.lock and formatting
+        shell: bash
+        run: |
+          cargo metadata --locked --no-deps --format-version 1 > /dev/null
+          cargo fmt --all -- --check
+      - name: Run repository policy and CI selection regressions
+        shell: bash
+        run: python3 -m unittest discover -s tests -p "test_*.py" -v
+      - name: Run workspace clippy
+        shell: bash
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Run deterministic invariant property tests
+        shell: bash
+        run: cargo test --locked --workspace --test invariants_props
+
+  portable-matrix:
+    name: portable-cli (${{ matrix.os }})
+    needs: fast-lint-and-policy
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - name: Install libheif + HEVC on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libheif-dev libheif-plugin-x265 libheif-plugin-libde265
+      - name: Install libheif + HEVC on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          brew install libheif
+          echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
+      - name: Cache Windows vcpkg libheif
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_INSTALLATION_ROOT }}\installed\x64-windows-static-md
+          key: windows-vcpkg-libheif-x64-static-md-v1
+      - name: Install libheif + HEVC on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $triplet = "x64-windows-static-md"
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "libheif[hevc]:$triplet"
+          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VCPKG_DEFAULT_TRIPLET=$triplet" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "$env:VCPKG_INSTALLATION_ROOT\installed\$triplet\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: stable
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "portable-${{ matrix.os }}"
+      - name: Build canonical Rust CLI
+        run: cargo build --locked -p xdremux-cli
+      - name: Test portable Rust CLI semantics
+        run: cargo test --locked -p xdremux-classification -p xdremux-engine -p xdremux-source -p xdremux-runtime -p xdremux-cli
+      - name: Verify Android-compatible HEIF Exif emission
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p xdremux-codec portable::primary_heif::tests::encodes_exif_with_android_readable_identifier_without_changing_tiff
+
+  real-proxdr-fixtures:
+    name: real-proxdr-fixtures (ubuntu)
+    needs: fast-lint-and-policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - name: Install portable HEVC provider
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libheif-dev libheif-plugin-x265 libheif-plugin-libde265
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: stable
+          cache: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "ubuntu-fast"
+      - name: Verify canonical fixture identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd fixtures && sha256sum -c SHA256SUMS)
+          test "$(find fixtures/proxdr -type f -name '*.heic' | wc -l)" -eq 14
+      - name: Build canonical Rust CLI
+        run: cargo build --locked -p xdremux-cli
+      - name: Inspect every ProXDR fixture through Rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/inspect"
+          while IFS= read -r path; do
+            name="$(echo "$path" | tr '/.' '__')"
+            target/debug/xdremux inspect "$path" --json > "$RUNNER_TEMP/inspect/$name.json"
+          done < <(find fixtures/proxdr -type f -name '*.heic' | sort)
+          python3 - "$RUNNER_TEMP/inspect" <<'PY'
+          import json
+          import pathlib
+          import sys
+          root = pathlib.Path(sys.argv[1])
+          records = []
+          for path in sorted(root.glob('*.json')):
+              record = json.loads(path.read_text())
+              if record['schema_version'] != 1 or record['kind'] != 'pro-xdr':
+                  raise SystemExit(f"not routed as schema-v1 ProXDR: {record}")
+              if not record['input'].startswith('fixtures/proxdr/'):
+                  raise SystemExit(f"unexpected inspection input path: {record['input']}")
+              records.append(record)
+          if len(records) != 14:
+              raise SystemExit(f"expected 14 inspections, found {len(records)}")
+          modes = {record['hdr_mode'] for record in records}
+          if modes != {'lhdr', 'uhdr'}:
+              raise SystemExit(f"expected LHDR and UHDR coverage, got {sorted(modes)}")
+          if any(record['gain_map_bytes'] <= 0 for record in records):
+              raise SystemExit('every ProXDR fixture must expose a non-empty private Gain Map')
+          print(json.dumps(records, indent=2))
+          PY
+      - name: Convert representative real fixtures through Rust CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/converted"
+          cases=(
+            fixtures/proxdr/oppo/find-x6-pro/lhdr-v1-01.heic
+            fixtures/proxdr/oppo/find-x7-ultra/lhdr-v2-01.heic
+            fixtures/proxdr/oppo/find-x7-ultra/lhdr-v2-xpan-01.heic
+            fixtures/proxdr/oppo/find-x9-ultra/uhdr-hr-01.heic
+            fixtures/proxdr/oppo/find-x9-ultra/uhdr-master-v2-01.heic
+            fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic
+          )
+          for input in "${cases[@]}"; do
+            output="$RUNNER_TEMP/converted/$(basename "$input")"
+            echo "::group::convert $input"
+            target/debug/xdremux convert --input "$input" --output "$output"
+            test -s "$output"
+            echo "output_bytes=$(stat -c %s "$output")"
+            echo "::endgroup::"
+          done

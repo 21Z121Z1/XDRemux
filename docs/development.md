@@ -65,7 +65,7 @@ Swift package 对外提供一个可执行产品 `xdremux-apple-adapter`，其 Sw
 
 完整 macOS 产品面向 Apple silicon（`arm64`）和 macOS 27 或更新版本。App、Swift package 和产品归档使用 macOS 27.0 部署目标。适配器在报告能力前拒绝不支持的主机。
 
-[`rust-cli-core.yml`](../.github/workflows/rust-cli-core.yml) 工作流使用 `xcode-27` 运行器构建一个 arm64 产品包。打包实现位于 [`scripts/distribution/`](../scripts/distribution/)，保留根 Swift package 和两个原生目标。Linux、Windows 和 macOS 分别运行 Rust 核心检查。这些检查不能证明各平台均具备完整的 Apple 功能。
+[`rust-cli-core.yml`](../.github/workflows/portable-fast.yml) 工作流使用 `xcode-27` 运行器构建一个 arm64 产品包。打包实现位于 [`scripts/distribution/`](../scripts/distribution/)，保留根 Swift package 和两个原生目标。Linux、Windows 和 macOS 分别运行 Rust 核心检查。这些检查不能证明各平台均具备完整的 Apple 功能。
 
 产品包包含：
 

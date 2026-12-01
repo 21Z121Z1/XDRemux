@@ -160,7 +160,7 @@ Photos 的 Tone ±1 和 Color ±1 滑块位置不是源文件事实。可移植�
 
 ### 原生摄影风格检查
 
-原生色调实验独立于产品转换。它检出 `21Z121Z1/Photographic_Style_Research` 的 `37dd551`，通过 [research.yml](../.github/workflows/research.yml) 在 `xcode-27` 镜像上运行 `consumer-model/harness/run_tone_sweep.py`。
+原生色调实验独立于产品转换。它检出 `21Z121Z1/Photographic_Style_Research` 的 `37dd551`，通过 [research.yml](../.github/workflows/ci.yml) 在 `xcode-27` 镜像上运行 `consumer-model/harness/run_tone_sweep.py`。
 
 测试只设置 `inputToneBias`，没有颜色控制。色调取值为 −1、−0.75、−0.5、−0.35、−0.15、0、0.15、0.35、0.5、0.75 和 1。
 
