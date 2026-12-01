@@ -97,15 +97,6 @@ Prediction publishes one complete ZIP through an atomic hard link on the same fi
 
 The ZIP contains bounded, finite resource values and a report bound to their hashes. It is not a HEIC carrier. The report identifies the source and decoded sidecars without inventing hardware, person, scene, or capture fields.
 
-## Archived model artifacts
-
-The Core ML packages are retained on [archive/research-models-20261201](https://github.com/21Z121Z1/XDRemux/tree/archive/research-models-20261201), not in the product checkout. Reproduce package identity tests with the pinned archival commit:
-
-```bash
-git worktree add --detach archive/research-models 1ba4159045996d79156f4b6a4509fba2a4d69413
-export XDREMUX_RESEARCH_MODELS="$PWD/archive/research-models/research/oppo_styles/models"
-```
-
 ## Interpret the evidence
 
 The [UniversalPhotographicStyleStateNet model card](models/UniversalPhotographicStyleStateNet.model-card.en.md) separates package identity from historical private measurements. The preserved `.mlpackage` is research evidence. The removed Swift environment switch is not a supported API.

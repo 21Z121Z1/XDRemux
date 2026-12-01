@@ -31,7 +31,7 @@ Run from the repository root:
 
 ```bash
 python -m research.oppo_styles.tools.predict_reverse_key1_coreml \
-  --model "$XDREMUX_RESEARCH_MODELS/ReverseKey1Ensemble.mlpackage" \
+  --model research/oppo_styles/models/ReverseKey1Ensemble.mlpackage \
   --styled /data/styled.png \
   --unstyled /data/unstyled.png \
   --output /data/key1.bin \

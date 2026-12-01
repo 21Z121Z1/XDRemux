@@ -152,7 +152,7 @@ def checkout_facts(repo, expected):
 
 def source_bindings(repo):
     trees = {}
-    for path in ('Cargo.toml', 'Cargo.lock', 'Package.swift', 'crates', 'Sources', 'fixtures'):
+    for path in ('Cargo.toml', 'Cargo.lock', 'Package.swift', 'crates', 'Sources', 'apps', 'fixtures'):
         trees[path] = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD:' + path],
                                               text=True, timeout=10).strip()
     paths = subprocess.check_output(['git', '-C', str(repo), 'ls-files', 'scripts/apple/pvt_native_import'],

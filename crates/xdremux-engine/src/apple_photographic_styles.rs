@@ -26,6 +26,11 @@ pub const APPLE_STYLE_LIGHT_MAP_SIDE: usize = 32;
 pub const APPLE_STYLE_LIGHT_MAP_BYTE_COUNT: usize =
     APPLE_STYLE_LIGHT_MAP_SIDE * APPLE_STYLE_LIGHT_MAP_SIDE * 2;
 
+/// SmartStyle state for the Standard, reversible Styles resources we generate.
+///
+/// This is a separate consumer input from the Styles coefficient plist. These
+/// fields include the Standard Texture edit marker from the native carrier;
+/// they describe our generated edit state, not an Apple camera or capture UUID.
 pub fn apple_style_maker_apple_dictionary() -> BTreeMap<String, BTreeMap<String, i64>> {
     BTreeMap::from([(
         "84".to_owned(),
@@ -40,14 +45,25 @@ pub fn apple_style_maker_apple_dictionary() -> BTreeMap<String, BTreeMap<String,
 const IDENTITY_INDICES: [usize; 3] = [3, 7, 11];
 const DIRECT_PARAMETER_INDICES: [usize; 6] = [0, 1, 2, 3, 7, 11];
 
+/// Photographic Style that selects the Key 1 coefficient box.
+///
+/// Constant and linear terms share one limit. Quadratic terms use the other.
+/// The styles plist has no bounds field, so the fitter applies the box for the
+/// style being written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppleKey1Style {
     Standard,
     Gold,
+    /// Amber, Bright, Natural, and every other non-Standard style.
     Other,
 }
 
 impl AppleKey1Style {
+    /// Map a style name to a Key 1 box.
+    ///
+    /// `Standard` and `Gold` match after trimming, ignoring ASCII case. Every
+    /// other name, including Amber, Bright, Natural, and an empty name, uses
+    /// [`Self::Other`].
     pub fn from_name(name: &str) -> Self {
         let name = name.trim();
         if name.eq_ignore_ascii_case("Standard") {
@@ -59,6 +75,7 @@ impl AppleKey1Style {
         }
     }
 
+    /// `(linear, quadratic)` absolute limits for this style.
     fn term_bounds(self) -> (f64, f64) {
         match self {
             Self::Standard => (1.0 / 4.0, 3.0 / 16.0),
@@ -68,6 +85,10 @@ impl AppleKey1Style {
     }
 }
 
+/// Style written by the current Photographic Styles transaction.
+///
+/// That transaction generates Standard resources. Key 1 fitting uses this
+/// value unless a revert request names a different style.
 pub const APPLE_GENERATED_KEY1_STYLE: AppleKey1Style = AppleKey1Style::Standard;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -237,6 +258,14 @@ impl fmt::Display for AppleStyleDataError {
 
 impl Error for AppleStyleDataError {}
 
+/// Apple Log constants from the macOS 26A434 exponential decoder.
+///
+/// `_appleLogToLinear` and `sw_appleLogToLinear` always take this branch.
+/// The second compare in the CI kernel tests the constant positive toe
+/// threshold, so the quadratic toe is never selected. `G` in
+/// `L = (2^((code - C) / A) - B) / G` is 1 for the transfer itself. Styles
+/// still divides by `baseline_exposure` before encoding; that division is not
+/// a second `G`.
 #[allow(clippy::excessive_precision)]
 pub const APPLE_LOG_A: f64 = 0.085_504_792_630_672_45;
 #[allow(clippy::excessive_precision)]
@@ -244,6 +273,13 @@ pub const APPLE_LOG_B: f64 = 0.009_640_520_438_551_903;
 #[allow(clippy::excessive_precision)]
 pub const APPLE_LOG_C: f64 = 0.693_369_448_184_967;
 
+/// Encode one linear sample as an Apple Log code in \[0, 1\].
+///
+/// This is the exact inverse of [`apple_log_decode`]. Values that would fall
+/// below code 0, including a non-positive `linear + B`, clamp to 0. Values
+/// above the code-1 linear value clamp to 1. The camera-side encoder toe is
+/// unverified and is not applied: the macOS consumer decoder does not invert
+/// it.
 pub fn apple_log_encode(linear: f64) -> f64 {
     let lifted = linear + APPLE_LOG_B;
     if lifted.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
@@ -252,11 +288,31 @@ pub fn apple_log_encode(linear: f64) -> f64 {
     (APPLE_LOG_A * lifted.log2() + APPLE_LOG_C).clamp(0.0, 1.0)
 }
 
+/// Decode one Apple Log code with the macOS exponential branch.
+///
+/// `L = (2^((code - C) / A) - B) / G` with `G = 1`. Codes outside the stored
+/// \[0, 1\] range are clamped before the exponential, which is the code-range
+/// limit of this transfer. The CI kernel also clamps the linear result to
+/// caller-supplied bounds; those bounds are not separate numeric immediates
+/// of this decoder, and clamping the code keeps the result inside the range
+/// the encoder can store.
 pub fn apple_log_decode(code: f64) -> f64 {
     let code = code.clamp(0.0, 1.0);
     2.0_f64.powf((code - APPLE_LOG_C) / APPLE_LOG_A) - APPLE_LOG_B
 }
 
+/// Encode the reconstructed HDR reference for the Styles Linear Thumbnail.
+///
+/// Divide each linear Display P3 channel by plist key 4, then apply Apple Log.
+/// The result is a 16-bit code in \[0, 65535\]. The input remains in linear
+/// Display P3; this does not convert it to the BT.2020 gamut of Apple Log
+/// video, and it does not replace Apple Log with sRGB, PQ, HLG, or linear.
+/// `encoding_gain` belongs to the renderer metadata and must not be applied a
+/// second time here.
+///
+/// Quantize to 16-bit only after the log curve so the Main10 encoder receives
+/// the Apple Log codes directly. An 8-bit quantization would leave most of the
+/// 10-bit HEVC range unused. HDR values above SDR white still survive.
 pub fn apple_style_linear_thumbnail_codes(
     hdr_rgb: &[f32],
     baseline_exposure: f32,
@@ -276,6 +332,8 @@ pub fn apple_style_linear_thumbnail_codes(
             if !value.is_finite() {
                 return Err(AppleStyleDataError::NonFiniteValue { index });
             }
+            // Float64 division also prevents finite f32 HDR/exposure pairs
+            // from overflowing before the log compresses them.
             let linear = f64::from(value) / f64::from(baseline_exposure);
             let code = apple_log_encode(linear);
             Ok((code * 65_535.0).round() as u16)
@@ -283,6 +341,7 @@ pub fn apple_style_linear_thumbnail_codes(
         .collect()
 }
 
+/// Build the verified identity key-1 payload used by CMImaging.
 pub fn apple_style_identity_data() -> Vec<u8> {
     let mut block =
         Vec::with_capacity(APPLE_STYLE_BLOCK_VALUE_COUNT * APPLE_STYLE_VALUE_BYTE_COUNT);
@@ -302,6 +361,13 @@ pub fn apple_style_identity_data() -> Vec<u8> {
     result
 }
 
+/// Build the protocol identity global-tone-curve resource.
+///
+/// The curve is the 257-entry little-endian table used by the established
+/// Apple producer: a two-byte count followed by 256 sRGB-encoded samples and
+/// one terminal sample. It is a portable resource construction rule, so it
+/// belongs beside the rest of the Rust-owned Styles metadata policy rather
+/// than in the Apple adapter.
 pub fn apple_style_identity_global_tone_curve() -> Vec<u8> {
     let mut output = Vec::with_capacity(516);
     output.extend_from_slice(&257_u16.to_le_bytes());
@@ -324,6 +390,13 @@ pub fn apple_style_identity_global_tone_curve() -> Vec<u8> {
     output
 }
 
+/// Derive the per-photo Linear Thumbnail metadata from the same-photo Base
+/// and reconstructed HDR luminance distributions.
+///
+/// The constants are the bounded behavior-equivalent calibration already
+/// documented by the producer contract. They describe a source-derived
+/// proxy for the unavailable camera-time LTMDigitalGain; they are not a donor
+/// image or a scene-independent identity fallback.
 #[allow(clippy::excessive_precision)]
 pub fn apple_style_linear_metadata(
     base_luminance: &[f32],
@@ -360,6 +433,22 @@ pub fn apple_style_linear_metadata(
     })
 }
 
+/// Build the shared per-channel global tone curve used by Styles key 3.
+///
+/// `PISemanticStyleFilter` samples one 256-node curve independently on each
+/// channel. The x value is `min(E · S, 1)`, where `S` is the linear thumbnail
+/// after its base gain. These arrays are that code and the displayed primary
+/// channel, interleaved RGB, with no luminance reduction and no percentile
+/// normalization on either axis. `E` is the consumer's extra exposure and is
+/// not a source fact; callers pass the `S` they will hand to the consumer.
+///
+/// Empty bins are filled from neighboring observed means. The monotone
+/// projection is pool-adjacent-violators on those means. There is no parametric
+/// family and no forced `(0, 0)` or `(1, 1)` endpoint. The 516-byte wire layout
+/// is unchanged: a 257 count, 256 sRGB-encoded nodes on the existing 65534
+/// scale, and one repeated final node.
+/// Returned samples and fit error use the encoded nodes as decoded by the
+/// measured macOS consumer, so downstream statistics describe the written LUT.
 pub fn apple_style_monotonic_global_tone_curve(
     thumbnail_rgb: &[f32],
     primary_rgb: &[f32],
@@ -399,6 +488,9 @@ pub fn apple_style_monotonic_global_tone_curve(
     }
     let last = *fitted.last().unwrap_or(&0.0);
     data.extend_from_slice(&encode_gtc_node(f64::from(last)).to_le_bytes());
+    // macOS reads 256 f32 nodes after inverse sRGB on a fixed 65535 scale.
+    // The iPhone firmware ratio/half stage has a different, unproven binding.
+    // Neither endpoint normalization nor the repeated final word belongs here.
     let linear_samples = data[2..514]
         .as_chunks::<2>()
         .0
@@ -523,6 +615,11 @@ fn isotonic_curve(values: &[f64], counts: &[f64]) -> Result<Vec<f32>, AppleStyle
     Ok(fitted)
 }
 
+/// Sample the 256 linear GTC nodes with the 26A434 half coordinate.
+///
+/// The consumer converts `code * 255` to half, promotes it back to float, and
+/// adds `0.5` before a clamp-to-edge texture fetch. Texel centers sit on that
+/// half-pixel grid, so the interpolation coordinate is the half-quantized code.
 pub fn sample_gtc_linear(samples: &[f32], code: f32) -> f32 {
     if samples.len() != 256 {
         return 0.0;
@@ -536,6 +633,7 @@ pub fn sample_gtc_linear(samples: &[f32], code: f32) -> f32 {
     samples[lower] * (1.0 - fraction) + samples[upper] * fraction
 }
 
+/// Apply the shared GTC to each channel code with the consumer's half coordinate.
 pub fn apple_style_apply_global_tone_curve(
     codes: &[f32],
     samples: &[f32],
@@ -560,11 +658,13 @@ fn srgb_encode(linear: f64) -> f64 {
     }
 }
 
+/// Return a stable lowercase SHA-256 digest for a style payload.
 pub fn apple_style_data_sha256(data: &[u8]) -> String {
     let digest = Sha256::digest(data);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Validate the fixed Float16 key-1 layout and report identity residuals.
 pub fn validate_apple_style_data(data: &[u8]) -> Result<AppleStyleDataFacts, AppleStyleDataError> {
     if data.len() != APPLE_STYLE_BYTE_COUNT {
         return Err(AppleStyleDataError::InvalidLength {
@@ -608,6 +708,7 @@ pub fn validate_apple_style_data(data: &[u8]) -> Result<AppleStyleDataFacts, App
     })
 }
 
+/// Build the polynomial basis used by the portable style solver.
 pub fn apple_style_polynomial_basis(
     red: f32,
     green: f32,
@@ -630,15 +731,18 @@ pub fn apple_style_polynomial_basis(
     ])
 }
 
-#[derive(Clone, Copy)]
-struct HuberWeight(f64);
-
-impl HuberWeight {
-    fn evaluate(self, residual: f64) -> f64 {
-        (self.0 / self.0.max(residual.abs())).min(1.0)
-    }
+fn huber_weight(threshold: f64, residual: f64) -> f64 {
+    (threshold / threshold.max(residual.abs())).min(1.0)
 }
 
+/// Fit the bounded global quadratic style transform used to initialize the
+/// constrained solver.
+///
+/// The renderer remains a platform primitive, but this policy is pure numeric
+/// work: sample the RGB pair deterministically, run three Huber-weighted IRLS
+/// passes, add the same trace-scaled ridge, and clamp each coefficient to the
+/// Key 1 box for `style`. Keeping it here means a future Apple adapter can
+/// provide observations without owning a second solver.
 pub fn apple_style_fit_global_polynomial(
     style: AppleKey1Style,
     source_rgb8: &[f32],
@@ -696,7 +800,7 @@ pub fn apple_style_fit_global_polynomial(
                     })
                     .sum::<f64>();
                 let residual = observed - predicted;
-                let mut weight = HuberWeight(4.0 / 255.0).evaluate(residual);
+                let mut weight = huber_weight(4.0 / 255.0, residual);
                 if source_value <= 2.0 || source_value >= 253.0 {
                     weight *= 0.25;
                 }
@@ -735,6 +839,13 @@ pub fn apple_style_fit_global_polynomial(
     Ok(coefficients)
 }
 
+/// Parameter-major finite-difference observations consumed by the constrained
+/// style refinement solve.
+///
+/// The Apple renderer is allowed to produce the perturbed rasters, but it does
+/// not own the sampling or solve policy. Keeping the sampled storage here also
+/// preserves the bounded-memory contract: at most
+/// `APPLE_STYLE_REFINEMENT_MAX_PIXELS` pixels are retained by the Jacobian.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppleStyleSampledJacobian {
     rgb_value_count: usize,
@@ -744,6 +855,7 @@ pub struct AppleStyleSampledJacobian {
 }
 
 impl AppleStyleSampledJacobian {
+    /// Allocate the exact sample grid used by the refinement solver.
     pub fn new(rgb_value_count: usize) -> Result<Self, AppleStyleDataError> {
         if rgb_value_count < 3 || !rgb_value_count.is_multiple_of(3) {
             return Err(AppleStyleDataError::InvalidRgbRaster {
@@ -762,6 +874,8 @@ impl AppleStyleSampledJacobian {
         })
     }
 
+    /// Populate one parameter column from a renderer perturbation and return
+    /// its sampled derivative RMS in the renderer's native 8-bit domain.
     pub fn populate_parameter(
         &mut self,
         parameter: usize,
@@ -820,6 +934,9 @@ impl AppleStyleSampledJacobian {
     }
 }
 
+/// One optional scalar response constraint added to the sampled RGB normal
+/// equations. The fixed-size derivative prevents a caller from supplying a
+/// second, differently-sized solver parameter vector.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AppleStyleScalarRow {
     pub derivative: [f64; APPLE_STYLE_REFINEMENT_PARAMETER_COUNT],
@@ -827,6 +944,12 @@ pub struct AppleStyleScalarRow {
     pub weight: f64,
 }
 
+/// Solve one bounded constrained-polynomial refinement update.
+///
+/// This is the policy half of the constrained refinement contract. A
+/// platform adapter may render the finite-difference candidates and report
+/// scalar observations, while Rust owns deterministic sampling, Huber weights,
+/// normalization, ridge regularization, linear solving, and update bounds.
 pub fn apple_style_solve_refinement_update(
     current_rgb: &[f32],
     target_rgb: &[f32],
@@ -871,7 +994,7 @@ pub fn apple_style_solve_refinement_update(
         for channel in 0..3 {
             let sample = pixel * 3 + channel;
             let residual = f64::from(target_rgb[sample] - current_rgb[sample]);
-            let huber_weight = HuberWeight(12.0).evaluate(residual);
+            let huber_weight = huber_weight(12.0, residual);
             sample_count += 1;
             for row in 0..count {
                 let row_value = f64::from(jacobian.derivative(row, sample_ordinal));
@@ -892,6 +1015,9 @@ pub fn apple_style_solve_refinement_update(
         });
     }
 
+    // Mean-scale the pixel block so scalar-response rows have
+    // sample-count-independent weights. The pure pixel solution is unchanged
+    // because the linear system is scale invariant.
     if sample_count > 0 {
         let normalization = 1.0 / sample_count as f64;
         for row in 0..count {
@@ -932,6 +1058,7 @@ pub fn apple_style_solve_refinement_update(
     Ok(solution)
 }
 
+/// The four public Vision score buckets consumed by Apple's scene-type policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppleStyleSceneClass {
     Food,
@@ -940,6 +1067,8 @@ pub enum AppleStyleSceneClass {
     Outdoor,
 }
 
+/// Vision observations passed from a platform primitive to the Rust scene
+/// policy. Scores are confidence values and therefore must already be in 0..1.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AppleStyleSceneScores {
     pub food: f64,
@@ -948,6 +1077,7 @@ pub struct AppleStyleSceneScores {
     pub outdoor: f64,
 }
 
+/// The product-level scene choice used in the style property-list contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppleStyleSceneDecision {
     pub scene_type: u8,
@@ -955,6 +1085,11 @@ pub struct AppleStyleSceneDecision {
     pub native_default_applied: bool,
 }
 
+/// Resolve the current iPhone scene-type priority in Rust.
+///
+/// Vision classification is a platform observation. The thresholds and
+/// priority are product policy and remain portable here: food, sunset, indoor,
+/// outdoor, then the native default scene type 0.
 pub fn resolve_apple_style_scene_type(
     scores: AppleStyleSceneScores,
 ) -> Result<AppleStyleSceneDecision, AppleStyleDataError> {
@@ -987,6 +1122,9 @@ pub fn resolve_apple_style_scene_type(
     })
 }
 
+/// Derive the source-dependent face exposure boost used by the style plist.
+/// Missing or non-positive medians deliberately resolve to the neutral value;
+/// the caller still has to provide a credible person observation.
 pub fn apple_style_face_exposure_boost(
     global_median: f64,
     person_median: f64,
@@ -1006,6 +1144,7 @@ pub fn apple_style_face_exposure_boost(
     }
 }
 
+/// Typed source for one 32×32 style control map.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AppleStyleLightMapRequest<'a> {
     pub luma: &'a [f32],
@@ -1014,6 +1153,14 @@ pub struct AppleStyleLightMapRequest<'a> {
     pub storage_orientation: u8,
 }
 
+/// Build one 32×32 Float16 control map in primary-item storage order.
+///
+/// The stored value is the area mean of the guide in that cell. The 26A434
+/// consumer upsamples `c` and `d` with its own guided filter (`r = 1`,
+/// `eps ≈ 0.05`) and then forms `q = mix(mix(d, c, l_b), mix(d, c, l_f), m)`.
+/// This map is not that upsample and it is not multiplied onto luminance.
+/// No scale or offset is applied: those constants are not source facts, and
+/// the later functions that consume `q` are not inverted here.
 pub fn apple_style_light_map(
     request: &AppleStyleLightMapRequest<'_>,
 ) -> Result<Vec<u8>, AppleStyleDataError> {
@@ -1092,6 +1239,7 @@ pub fn apple_style_light_map(
     Ok(output)
 }
 
+/// The nine-number distribution stored for each style statistics channel.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AppleStyleDistribution {
     pub black_point: f64,
@@ -1105,6 +1253,12 @@ pub struct AppleStyleDistribution {
     pub white_point: f64,
 }
 
+/// Compute the nine-number distribution stored by the Styles producer.
+///
+/// The empty-input values intentionally match the established Apple
+/// producer: `highKey` is one while all other fields are zero. Keeping this
+/// behavior in the engine means every statistics consumer uses one portable
+/// percentile implementation rather than a runtime-local approximation.
 pub fn apple_style_distribution(values: &[f32]) -> AppleStyleDistribution {
     let mut sorted = values
         .iter()
@@ -1148,6 +1302,9 @@ pub fn apple_style_distribution(values: &[f32]) -> AppleStyleDistribution {
     }
 }
 
+/// The fixed statistics dictionary consumed by the Apple style property-list
+/// contract. An explicit field for every producer channel makes omissions
+/// impossible at the call site and keeps the metadata schema in Rust.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AppleStyleStatistics {
     pub linear_gtc_image: AppleStyleDistribution,
@@ -1162,6 +1319,7 @@ pub struct AppleStyleStatistics {
     pub tone_mapped_image_skin_based: AppleStyleDistribution,
 }
 
+/// Typed input for the version-15 Apple Photographic Styles metadata object.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AppleStylePropertyListRequest<'a> {
     pub style_data: &'a [u8],
@@ -1181,6 +1339,12 @@ pub struct AppleStylePropertyListRequest<'a> {
     pub face_exposure_boost: f64,
 }
 
+/// Synthesize the binary property list carried by the Styles MIME item.
+///
+/// `PropertyListSerialization` is a platform primitive for consuming this
+/// object, not a product-policy boundary. Rust validates every fixed-size
+/// resource, constructs the complete key schema, and emits a deterministic
+/// binary plist without delegating metadata synthesis to the platform adapter.
 pub fn apple_style_property_list(
     request: &AppleStylePropertyListRequest<'_>,
 ) -> Result<Vec<u8>, AppleStyleDataError> {
@@ -1537,6 +1701,13 @@ fn write_fixed_width(output: &mut Vec<u8>, value: u64, width: usize) {
     output.extend_from_slice(&value.to_be_bytes()[8 - width..]);
 }
 
+/// Render parameters for the verified semantic-tone stage.
+///
+/// `tone_mix` is `g` in `T = mix(X, GTC(X), g)`. The LTM and highlight values
+/// are `l` and `h` in the background and foreground branches. `person_matte`
+/// is `m`. These are consumer render parameters. This struct does not map a
+/// Photos Tone or Color slider position onto them; that mapping is not a
+/// source fact.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AppleStyleSemanticTone {
     pub exposure: f64,
@@ -1548,6 +1719,14 @@ pub struct AppleStyleSemanticTone {
     pub person_matte: f64,
 }
 
+/// Evaluate one channel of the 26A434 semantic-tone stage.
+///
+/// `X = min(E · S, 1)`, `T = mix(X, GTC(X), g)`, then the ratio `T / A` is
+/// mixed with the LTM and highlight parameters and multiplied back by `A`.
+/// Below `1/255` the ratio is cleared before those mixes. The threshold is
+/// evaluated in `f64`; the consumer's half subtraction is not reproduced.
+/// Color, saturation, skin, and selective-color stages are later in the
+/// shader and are not part of this result.
 pub fn apple_style_semantic_tone_channel(
     primary: f64,
     thumbnail: f64,
@@ -1593,8 +1772,14 @@ fn mix(start: f64, end: f64, weight: f64) -> f64 {
     start * (1.0 - weight) + end * weight
 }
 
+/// Displayed primary and the image a remove-style revert should recover.
+///
+/// Both buffers are interleaved linear RGB at the same resolution. The revert
+/// processor reads the displayed primary. The polynomial is fit so that
+/// applying it to that primary approximates `recovered_rgb`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AppleStyleRevertRequest<'a> {
+    /// Style being written. Selects the Key 1 coefficient box.
     pub style: AppleKey1Style,
     pub width: usize,
     pub height: usize,
@@ -1602,6 +1787,21 @@ pub struct AppleStyleRevertRequest<'a> {
     pub recovered_rgb: &'a [f32],
 }
 
+/// Fit key1 per 12×9 spotlight cell and per luminance plane.
+///
+/// The payload is x-major: `((x * 9 + y) * 8 + plane)`, then the existing
+/// 10×3 quadratic block `[1, R, G, B, R², RG, RB, G², GB, B²]`. Plane weights
+/// use `b = 0.5 * (mean + max)` and Gaussian centers `(k + 1) / 9` with
+/// `σ = 2.5`, which is the current `inputIsLinear = false` consumer. Spatial
+/// weights use the default spotlight coordinate. The solved value is the
+/// residual added to identity, so remove-style of an unchanged image stays the
+/// identity transform.
+///
+/// A plane whose samples do not identify a coefficient keeps that coefficient
+/// at the identity residual. Solved residuals are clamped to the Key 1 box for
+/// `request.style`. The existing numerical ridge is only a stabilizer for that
+/// underdetermined case. It is not a scene calibration. Half rounding of the
+/// plane weight and the optional 3×3 spatial filter are not reproduced.
 pub fn apple_style_revert_local_data(
     request: &AppleStyleRevertRequest<'_>,
 ) -> Result<Vec<u8>, AppleStyleDataError> {
@@ -1779,6 +1979,15 @@ pub fn apple_style_revert_local_data(
     Ok(result)
 }
 
+/// Key 1 for the Standard style this product writes.
+///
+/// Photos applies this polynomial to the displayed primary. The SDR primary and
+/// the linear-thumbnail codes differ by the gain-map ratio. That ratio, including
+/// a per-channel 3-channel gain, does not fit in the Standard coefficient box.
+/// Solving it clamps cross-channel terms and paints a 12×9 color grid. This
+/// function checks that both rasters are finite and the same shape, then returns
+/// the identity polynomial. The linear thumbnail and global tone curve still
+/// carry the scene.
 pub fn apple_style_standard_key1(
     width: usize,
     height: usize,
@@ -1803,6 +2012,12 @@ pub fn apple_style_standard_key1(
     Ok(apple_style_identity_data())
 }
 
+/// Evaluate a key-1 payload on an interleaved linear RGB image.
+///
+/// Spatial spotlight weights and luminance-plane weights match
+/// [`apple_style_revert_local_data`]. Stored half values already include the
+/// identity diagonal. This is the remove-style polynomial applied to the
+/// displayed primary.
 pub fn apple_style_apply_local(
     width: usize,
     height: usize,
@@ -1946,6 +2161,7 @@ fn style_coefficient_index(
         + channel
 }
 
+/// Serialize bounded coefficient deltas over the verified identity payload.
 pub fn apple_style_data_from_coefficient_deltas(
     style: AppleKey1Style,
     coefficient_deltas: &[f64],
@@ -1969,6 +2185,7 @@ pub fn apple_style_data_from_coefficient_deltas(
     Ok(result)
 }
 
+/// Serialize the six direct editor parameters into the full coefficient block.
 pub fn apple_style_data_from_parameters(
     style: AppleKey1Style,
     parameters: &[f64],
@@ -1987,6 +2204,7 @@ pub fn apple_style_data_from_parameters(
     apple_style_data_from_coefficient_deltas(style, &deltas)
 }
 
+/// Add bounded coefficient deltas to an existing Float16 key-1 payload.
 pub fn apple_style_data_apply_coefficient_deltas(
     style: AppleKey1Style,
     base: &[u8],
@@ -2111,6 +2329,8 @@ mod tests {
             "Apple Log float round trip max abs {worst}"
         );
 
+        // The former quadratic toe maps linear 0 to about 0.150. The
+        // exponential inverse maps it back to 0 and uses a different code.
         let zero = apple_log_encode(0.0);
         let quadratic_toe = 47.287_112_36 * (0.0_f64 + 0.056_410_88).powi(2);
         assert!(
@@ -2121,6 +2341,7 @@ mod tests {
         assert!((apple_log_decode(apple_log_encode(0.001)) - 0.001).abs() <= 1.0e-5);
         assert!((apple_log_decode(apple_log_encode(0.009)) - 0.009).abs() <= 1.0e-5);
 
+        // Below linear + B the log is undefined. Clamp the code; do not use the toe.
         assert_eq!(apple_log_encode(-0.05), 0.0);
         assert_eq!(apple_log_encode(-0.1), 0.0);
         let toe_at_dark = 47.287_112_36 * (-0.05_f64 + 0.056_410_88).powi(2);
@@ -2137,6 +2358,8 @@ mod tests {
             eight_bit << 8,
             "16-bit Apple Log code collapsed to an 8-bit high byte"
         );
+        // Normalizing by the same exposure used in the metadata must leave
+        // the reference unchanged, including HDR channels above 1.0.
         let exposed = rgb.map(|value| value * 4.0);
         assert_eq!(
             apple_style_linear_thumbnail_codes(&exposed, 4.0).unwrap(),
@@ -2229,6 +2452,8 @@ mod tests {
         let thumbnail = (0..256)
             .flat_map(|i| [i as f32 / 255.; 3])
             .collect::<Vec<_>>();
+        // A sub-white endpoint distinguishes fixed-65535 Mac decoding from
+        // endpoint normalization. Include the sRGB toe and non-grid values.
         let primary = thumbnail
             .iter()
             .map(|code| 0.0002 + 0.37123 * code * code)
@@ -3064,6 +3289,7 @@ mod tests {
         let quadratic = 4 * APPLE_STYLE_CHANNEL_COUNT;
         let mut deltas = vec![0.0; APPLE_STYLE_BLOCK_VALUE_COUNT];
 
+        // Above the retired ±1/8 linear box, inside Standard's 1/4 box.
         deltas[linear] = 0.20;
         assert!(
             apple_style_data_from_coefficient_deltas(AppleKey1Style::Standard, &deltas).is_ok()
@@ -3083,6 +3309,7 @@ mod tests {
             Err(AppleStyleDataError::CoefficientOutOfBounds { index: 0, .. })
         ));
 
+        // Between Standard 1/4 and the other-style 3/8 box.
         deltas[linear] = 0.30;
         assert!(
             apple_style_data_from_coefficient_deltas(AppleKey1Style::Standard, &deltas).is_err()
@@ -3090,6 +3317,7 @@ mod tests {
         assert!(apple_style_data_from_coefficient_deltas(AppleKey1Style::Other, &deltas).is_ok());
         assert!(apple_style_data_from_coefficient_deltas(AppleKey1Style::Gold, &deltas).is_ok());
 
+        // Between the other-style 3/8 box and Gold's 3/4 box.
         deltas[linear] = 0.50;
         assert!(apple_style_data_from_coefficient_deltas(AppleKey1Style::Other, &deltas).is_err());
         assert!(apple_style_data_from_coefficient_deltas(AppleKey1Style::Gold, &deltas).is_ok());
@@ -3099,6 +3327,7 @@ mod tests {
             Err(AppleStyleDataError::CoefficientOutOfBounds { index: 0, .. })
         ));
 
+        // Above the retired ±1/16 quadratic box, inside Standard's 3/16 box.
         deltas[linear] = 0.0;
         deltas[quadratic] = 0.10;
         assert!(
@@ -3113,6 +3342,7 @@ mod tests {
             }) if quadratic_index == quadratic
         ));
 
+        // Between Standard 3/16 and the other-style 1/4 quadratic box.
         deltas[quadratic] = 0.22;
         assert!(
             apple_style_data_from_coefficient_deltas(AppleKey1Style::Standard, &deltas).is_err()
@@ -3121,6 +3351,7 @@ mod tests {
         deltas[quadratic] = 0.25 + 1e-6;
         assert!(apple_style_data_from_coefficient_deltas(AppleKey1Style::Other, &deltas).is_err());
 
+        // Between the other-style 1/4 box and Gold's 5/8 quadratic box.
         deltas[quadratic] = 0.50;
         assert!(apple_style_data_from_coefficient_deltas(AppleKey1Style::Other, &deltas).is_err());
         assert!(apple_style_data_from_coefficient_deltas(AppleKey1Style::Gold, &deltas).is_ok());

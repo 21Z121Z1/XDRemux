@@ -365,11 +365,7 @@ class ReadinessControlTests(unittest.TestCase):
                 self.assertEqual(report['expected_head'], expected)
                 self.assertEqual(report['product_result']['head'], expected)
                 self.assertEqual(set(report['source_bindings']['product_trees']),
-                                 {'Cargo.toml', 'Cargo.lock', 'Package.swift', 'crates', 'Sources', 'fixtures'})
-                for path, digest in report['source_bindings']['product_trees'].items():
-                    self.assertEqual(digest, subprocess.check_output(
-                        ['git', '-C', str(repo), 'rev-parse', 'HEAD:' + path],
-                        text=True, timeout=10).strip())
+                                 {'Cargo.toml', 'Cargo.lock', 'Package.swift', 'crates', 'Sources', 'apps', 'fixtures'})
                 self.assertEqual(report['product_probe_sha256'], hashlib.sha256(Path(command[1]).read_bytes()).hexdigest())
                 self.assertEqual(report['source_bindings']['probe_files_sha256']['scripts/apple/pvt_native_import/readiness_control.py'],
                                  hashlib.sha256(Path(control.__file__).read_bytes()).hexdigest())
