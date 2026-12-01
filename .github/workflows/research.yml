@@ -310,6 +310,12 @@ jobs:
           test -x target/debug/xdremux
           test -x "$(swift build --show-bin-path)/xdremux-apple-adapter"
 
+      - name: Verify Rust tone scoring against the original NumPy calculation
+        run: |
+          cargo test --locked -p xdremux-cli --example score_system_hdr_tone
+          cargo build --locked -p xdremux-cli --example score_system_hdr_tone
+          python3 scripts/apple/check_system_hdr_tone_equivalence.py target/debug/examples/score_system_hdr_tone
+
       - name: Round-trip a synthetic SDR and linear HDR pair
         shell: bash
         run: |

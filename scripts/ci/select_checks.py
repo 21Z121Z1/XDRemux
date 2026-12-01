@@ -39,7 +39,8 @@ RESEARCH = {
     ),
     "system-heif-hdr-api": (
         "scripts/apple/probe_system_heif_hdr_api.sh", "scripts/apple/measure_system_heif_hdr.sh",
-        "scripts/apple/score_system_hdr_tone.py", "tests/test_style_tone_response.py",
+        "scripts/apple/score_system_hdr_tone.py", "scripts/apple/check_system_hdr_tone_equivalence.py",
+        "crates/xdremux-cli/examples/score_system_hdr_tone.rs", "tests/test_style_tone_response.py",
         "crates/xdremux-runtime/tests/system_heif_hdr.rs",
     ),
     "pvt-native-import": (

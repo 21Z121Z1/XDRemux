@@ -41,4 +41,8 @@ python3 "$repo_root/scripts/apple/score_system_hdr_tone.py" \
   "$out_dir/tone" \
   "$out_dir/tone-shape.json"
 
+# Compare the actual native textures before removing the render buffers.
+python3 "$repo_root/scripts/apple/check_system_hdr_tone_equivalence.py" \
+  --actual "$out_dir/tone" "$out_dir/tone-shape.json"
+
 find "$out_dir/tone" -type f \( -name '*.f32' -o -name '*.bin' -o -name '*.f16' \) -delete

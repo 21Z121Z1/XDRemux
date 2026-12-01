@@ -61,6 +61,8 @@ class CheckSelectionTests(unittest.TestCase):
                          {"portable-evidence", "style-tone-response"})
         self.assertEqual(self.selected_jobs(["scripts/apple/probe_system_heif_hdr_api.sh"]),
                          {"portable-evidence", "system-heif-hdr-api"})
+        self.assertEqual(self.selected_jobs(["crates/xdremux-cli/examples/score_system_hdr_tone.rs"]),
+                         {"system-heif-hdr-api"})
         self.assertEqual(self.selected_jobs(["scripts/apple/check_styles_version_hypothesis.sh"]),
                          {"portable-evidence", "styles-version-control"})
 
