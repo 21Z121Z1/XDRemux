@@ -13,8 +13,8 @@ use crate::direct::{DirectHevcGainMap, GainMapChannels};
 use crate::error::Result;
 use crate::graph::{
     build_tmap_ftyp, ceil_div, child, existing_idat_payload, invalid, normalized_existing_location,
-    one_top_level, property_index_of_kind as associated_property_index, raw_box, raw_property, AUXC,
-    AUXL, CDSC, COLR, DIMG, GRID, HVC1, HVCC, IMIR, IROT, ISPE, MIME, PIXI, TMAP,
+    one_top_level, property_index_of_kind as associated_property_index, raw_box, raw_property,
+    AUXC, AUXL, CDSC, COLR, DIMG, GRID, HVC1, HVCC, IMIR, IROT, ISPE, MIME, PIXI, TMAP,
 };
 
 fn append_property(output: &mut Vec<u8>, next_index: &mut u16, raw: &[u8]) -> Result<u16> {

@@ -241,13 +241,20 @@ pub(crate) fn item_payload(
     Ok(payload)
 }
 
-pub(crate) fn associated_properties(meta: &ParsedMeta, item_id: u32) -> Result<Vec<IpmaAssociation>> {
+pub(crate) fn associated_properties(
+    meta: &ParsedMeta,
+    item_id: u32,
+) -> Result<Vec<IpmaAssociation>> {
     meta.ipma
         .entries
         .iter()
         .find(|entry| entry.item_id == item_id)
         .map(|entry| entry.associations.clone())
-        .ok_or_else(|| invalid(format!("semantic scaffold item {item_id} has no ipma entry")))
+        .ok_or_else(|| {
+            invalid(format!(
+                "semantic scaffold item {item_id} has no ipma entry"
+            ))
+        })
 }
 
 pub(crate) fn property_index_of_kind(meta: &ParsedMeta, item_id: u32, kind: FourCC) -> Option<u16> {
@@ -493,7 +500,11 @@ pub(crate) fn rewrite_meta_and_relocate_iloc(
     .map_err(|error| invalid(format!("canonical relocated iloc: {error}")))?;
     let final_meta = build_meta(&final_iloc)?;
     if final_meta.len() != preliminary_meta.len() {
-        let label = if owner == "consumer" { "canonical" } else { owner };
+        let label = if owner == "consumer" {
+            "canonical"
+        } else {
+            owner
+        };
         return Err(invalid(format!(
             "{label} iloc rewrite changed meta size unexpectedly"
         )));
@@ -549,7 +560,9 @@ mod tests {
     fn grid_and_property_errors_retain_original_owner() {
         for owner in ["native HEIF", "Photographic Styles"] {
             assert_eq!(
-                make_grid_payload(0, 1, 8, 8, owner).unwrap_err().to_string(),
+                make_grid_payload(0, 1, 8, 8, owner)
+                    .unwrap_err()
+                    .to_string(),
                 format!("invalid HEIF: invalid {owner} grid geometry")
             );
             let mut bytes = vec![1, 2];

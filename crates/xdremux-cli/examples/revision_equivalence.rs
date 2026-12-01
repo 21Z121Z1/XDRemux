@@ -40,7 +40,10 @@ fn collect_heic(directory: &Path, paths: &mut Vec<PathBuf>) {
         let path = entry.path();
         if entry.file_type().unwrap().is_dir() {
             collect_heic(&path, paths);
-        } else if path.extension().is_some_and(|extension| extension == "heic") {
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "heic")
+        {
             paths.push(path);
         }
     }
@@ -80,7 +83,11 @@ fn compare_conversion(
     same_bytes("validation stdout", &reference.stdout, &candidate.stdout);
     same_bytes("validation stderr", &reference.stderr, &candidate.stderr);
     same_bytes(&format!("{input} {options:?}"), &expected, &actual);
-    same_bytes("source media", &source, &fs::read(root.join(input)).unwrap());
+    same_bytes(
+        "source media",
+        &source,
+        &fs::read(root.join(input)).unwrap(),
+    );
     fs::remove_file(output).unwrap();
     println!("Equivalent: {input} {options:?}");
 }
@@ -108,8 +115,16 @@ fn compare_failure(base: &Path, head: &Path, root: &Path, directory: &Path) {
     assert_eq!(a.status.code(), b.status.code());
     same_bytes("failure stdout", &a.stdout, &b.stdout);
     same_bytes("failure stderr", &a.stderr, &b.stderr);
-    same_bytes("candidate failed input", malformed, &fs::read(input).unwrap());
-    same_bytes("candidate failed output", sentinel, &fs::read(output).unwrap());
+    same_bytes(
+        "candidate failed input",
+        malformed,
+        &fs::read(input).unwrap(),
+    );
+    same_bytes(
+        "candidate failed output",
+        sentinel,
+        &fs::read(output).unwrap(),
+    );
 }
 
 fn main() {
@@ -144,15 +159,7 @@ fn main() {
         "fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic",
     ];
     for input in representative {
-        compare_conversion(
-            &base,
-            &head,
-            &root,
-            input,
-            &output,
-            &[],
-            &["--semantic"],
-        );
+        compare_conversion(&base, &head, &root, input, &output, &[], &["--semantic"]);
     }
     for input in [representative[0], representative[3]] {
         for profile in ["bt2020-pq", "bt2020-hlg"] {

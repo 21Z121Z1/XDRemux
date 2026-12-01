@@ -8,6 +8,7 @@ use xdremux_format::isobmff::{
 use xdremux_format::{parse_hvcc_profile, ChromaSampling, FourCC, HevcDecoderConfigurationProfile};
 
 use crate::error::Result;
+pub(crate) use crate::graph::one_top_level;
 use crate::graph::{invalid, COLR, DIMG, GRID, HVC1, HVCC, ISPE, PIXI, TMAP};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -588,21 +589,6 @@ struct GridGeometry {
     columns: u32,
     width: u32,
     height: u32,
-}
-
-pub(crate) fn one_top_level<'a>(
-    boxes: &'a [BoxHeader],
-    kind: FourCC,
-    context: &str,
-) -> Result<&'a BoxHeader> {
-    let mut matches = boxes.iter().filter(|header| header.kind == kind);
-    let Some(first) = matches.next() else {
-        return Err(invalid(format!("{context} is missing")));
-    };
-    if matches.next().is_some() {
-        return Err(invalid(format!("{context} appears more than once")));
-    }
-    Ok(first)
 }
 
 fn property_box<'a>(source: &'a [u8], property: &PropertyInfo) -> Result<(&'a [u8], BoxHeader)> {
