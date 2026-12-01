@@ -8,8 +8,6 @@ import fnmatch
 
 from scripts.ci.agent_completion_gate import changed_files, repository_root, resolve_commit
 
-
-# Changes to selection or its owning workflow exercise every selected consumer.
 COMMON = (
     ".github/workflows/research.yml", "scripts/ci/**",
     "tests/validation/test_ci_selection.py",
@@ -67,7 +65,6 @@ RESEARCH = {
     ),
 }
 
-
 def select(paths: list[str], *, manual: bool = False) -> dict[str, str]:
     code_paths = [path for path in paths if not path.endswith(".md")]
     product = manual or bool(code_paths)
@@ -83,7 +80,6 @@ def select(paths: list[str], *, manual: bool = False) -> dict[str, str]:
         )
         result[job] = str(selected).lower()
     return result
-
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -102,7 +98,6 @@ def main() -> None:
     print("base=" + base)
     for name, value in select(paths, manual=args.event == "workflow_dispatch").items():
         print(name + "=" + value)
-
 
 if __name__ == "__main__":
     main()

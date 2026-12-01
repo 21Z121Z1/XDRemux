@@ -21,7 +21,6 @@ URI = b'tag:apple.com,2026:photo:metadata:texture_styles\0'
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
-
 def run(args, log, env=None, success=True):
     with Path(log).open('wb') as stream:
         process = subprocess.run([str(a) for a in args], cwd=ROOT, stdout=stream,
@@ -29,14 +28,13 @@ def run(args, log, env=None, success=True):
     if (process.returncode == 0) != success:
         raise AssertionError(f'{args[0]} exit {process.returncode}; see {log}')
 
-
 def texture(path):
     from scripts.diagnostics.inspect_oppo_heif import boxes, inspect, payload_for_item
     raw = Path(path).read_bytes()
     top = []
     for box in boxes(raw, 0, len(raw)):
         top.append(box)
-        if box['type'] == 'mdat': break  # A real OPPO extension can follow mdat.
+        if box['type'] == 'mdat': break
     meta = next(b for b in top if b['type'] == 'meta')
     children = list(boxes(raw, meta['payload_start']+4, meta['end']))
     iinf = next(b for b in children if b['type'] == 'iinf')
@@ -56,7 +54,6 @@ def texture(path):
     idat=next((b for b in children if b['type']=='idat'),None)
     return plistlib.loads(payload_for_item(raw,item['location'],idat)),report
 
-
 def readback(adapter,path,output):
     request={'schema_version':2,'operation':'texture-readback','input_path':str(path),'output_path':str(output)}
     result=subprocess.run([str(adapter)],input=(json.dumps(request)+'\n').encode(),capture_output=True,timeout=180)
@@ -64,7 +61,6 @@ def readback(adapter,path,output):
     data=json.loads(output.read_text())
     assert not data.get('exception'),data.get('exception')
     return data
-
 
 def check(path, baseline, adapter, directory):
     data,graph=texture(path); plain,original=texture(baseline)
@@ -89,9 +85,6 @@ def check(path, baseline, adapter, directory):
             'decoded_dimensions':[facts['decoded_width'],facts['decoded_height']],
             'native_groups':[sorted(p['imageStats']) for p in people]}
 
-
-# This transparent observer forwards real requests and responses. It copies
-# reports while caller-owned staging still exists. It never supplies SPI data.
 WRAPPER = r'''#!/usr/bin/env python3
 import json,os,shutil,subprocess,sys
 from pathlib import Path
@@ -147,7 +140,6 @@ finally:
   try:child.wait(timeout=5)
   except subprocess.TimeoutExpired:child.kill();child.wait()
 '''
-
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -211,6 +203,5 @@ def main():
     finally:
         (out/'result.json').write_text(json.dumps(summary,indent=2)+'\n')
     print(json.dumps(summary,indent=2))
-
 
 if __name__=='__main__':main()

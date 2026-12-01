@@ -1,4 +1,3 @@
-//! Texture wire reports and workfiles stay behind the runtime's Apple adapter.
 use std::fs;
 use std::path::{Path, PathBuf};
 

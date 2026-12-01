@@ -28,8 +28,6 @@ impl PairPublicationError {
         }
     }
 
-    /// An entry created by this attempt before its second publication failed.
-    /// Another writer may have changed it since; this is not deletion authority.
     pub fn partial_output(&self) -> Option<&Path> {
         self.partial_output.as_deref()
     }
@@ -70,10 +68,6 @@ fn entry_exists(path: &Path) -> PairPublicationResult<bool> {
     }
 }
 
-/// Check a destination without deleting final entries, sidecars or directories.
-///
-/// Empty destinations and complete validated pairs are accepted. Partial or
-/// invalid pairs require explicit recovery; their names do not prove ownership.
 pub fn reconcile_live_photo_pair<F>(
     image: &Path,
     video: &Path,
@@ -108,16 +102,6 @@ where
     ))
 }
 
-/// Publish an already validated pair with per-entry atomic no-clobber links.
-///
-/// Finals must be distinct siblings. Caller-owned staging may be in a private
-/// directory on the same filesystem and is retained on success and failure.
-/// The MOV entry is claimed first. Failure of the still link preserves that
-/// entry and reports its path; callers must retain staging for explicit recovery.
-/// No final entry is replaced or unlinked. Two paths are not a system-atomic
-/// transaction, and another writer can still actively replace them itself.
-/// The destination filesystem must support hard links; unsupported filesystems
-/// fail closed with the original I/O error rather than falling back to overwrite.
 pub fn publish_live_photo_pair(
     temporary_image: &Path,
     temporary_video: &Path,

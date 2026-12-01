@@ -11,7 +11,6 @@ import tempfile
 import unittest
 from urllib.parse import unquote, urlsplit
 
-
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_GROUPS = {"apple", "ci", "diagnostics", "distribution", "performance", "validation"}
 HARNESSES = (
@@ -20,13 +19,11 @@ HARNESSES = (
     "scripts/validation/verify_validate_only_harness.sh",
 )
 
-
 def tracked_paths() -> set[str]:
     result = subprocess.run(
         ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
     )
     return {os.fsdecode(path) for path in result.stdout.split(b"\0") if path}
-
 
 class RepositoryLayoutTests(unittest.TestCase):
     @classmethod
@@ -149,8 +146,6 @@ class RepositoryLayoutTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("bash"), "bash is required for shell entrypoints")
     def test_validation_builds_resolve_the_manifest_outside_repository_cwd(self) -> None:
-        # A failing test double stops before conversion. This proves path routing,
-        # not Rust conversion or native-framework behavior.
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             cargo = work / "cargo"

@@ -9,10 +9,6 @@ use crate::{MetadataError, Result};
 const ISO_NAMESPACE: &[u8] = xdremux_format::dual_jpeg::ISO_GAIN_MAP_APP2_IDENTIFIER;
 const XMP_CONTEXT: &str = "Ultra HDR hdrgm XMP";
 const ISO_CONTEXT: &str = "ISO 21496-1 JPEG metadata";
-/// ISO 21496-1 APP2 payload for the primary image: the four-byte version.
-///
-/// The primary image declares only that the file carries the metadata; the
-/// parameters stay with the gain-map image.
 pub const fn iso_gain_map_base_app2_payload() -> [u8; 4] {
     [0, 0, 0, 0]
 }
@@ -20,7 +16,6 @@ const MAX_XMP_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct UltraHdrGainMapMetadata {
-    /// Adobe/ISO gain-map values are expressed in log2 stops.
     pub gain_map_min: [f64; 3],
     pub gain_map_max: [f64; 3],
     pub gamma: [f64; 3],
@@ -30,21 +25,15 @@ pub struct UltraHdrGainMapMetadata {
     pub hdr_capacity_max: f64,
     pub channel_count: u8,
     pub use_base_color_space: bool,
-    /// ISO APP2 metadata defines an alternate-image ICC binding. Android
-    /// hdrgm instead defines HDR colorimetry from the primary image profile.
     pub uses_iso_colorimetry: bool,
-    // Required ISO bytes retain the exact signed/unsigned rational fields.
-    // Optional future tails are ignored, as permitted by Annex C.2.1.
     iso_payload: Option<Vec<u8>>,
 }
 
 impl UltraHdrGainMapMetadata {
-    /// Remux ISO rationals directly. Only the application-space flag may be
-    /// resolved by the caller (C.4.7); XMP uses the checked float writer.
     pub fn to_tmap_payload(&self, use_base_colour_space: bool) -> Result<Vec<u8>> {
         self.validate()?;
         if let Some(source) = &self.iso_payload {
-            let mut payload = vec![0]; // HEIF ToneMapImage version
+            let mut payload = vec![0];
             payload.extend_from_slice(source);
             payload[5] = (payload[5] & !0x40) | if use_base_colour_space { 0x40 } else { 0 };
             decode_iso_payload(&payload[1..])?;
@@ -53,10 +42,6 @@ impl UltraHdrGainMapMetadata {
         crate::iso21496::make_tmap_from_log_metadata(self, use_base_colour_space)
     }
 
-    /// ISO 21496-1 APP2 payload for the gain-map image, excluding the namespace.
-    ///
-    /// This is the same checked payload as the HEIF tone-map item without the
-    /// container version byte. Only the application-space flag is resolved.
     pub fn to_iso_app2_payload(&self, use_base_colour_space: bool) -> Result<Vec<u8>> {
         self.validate()?;
         if let Some(source) = &self.iso_payload {
@@ -69,8 +54,6 @@ impl UltraHdrGainMapMetadata {
         Ok(tmap[1..].to_vec())
     }
 
-    /// XMP is a floating-point compatibility projection; the ISO rationals
-    /// remain authoritative. Avoid exp2/log2 overflow and decimal truncation.
     pub fn to_hdrgm_xmp(&self) -> Result<Vec<u8>> {
         self.validate()?;
         if let Some(source) = &self.iso_payload {
@@ -108,8 +91,6 @@ impl UltraHdrGainMapMetadata {
         ))
     }
 
-    /// Float compatibility view for calculations and diagnostics. ISO remux
-    /// must use to_tmap_payload to retain source rational values and ordering.
     pub fn to_info_floats(&self) -> Result<[f64; 20]> {
         self.validate()?;
         let mut info = [0.0_f64; 20];
@@ -142,8 +123,6 @@ impl UltraHdrGainMapMetadata {
 
     pub fn validate(&self) -> Result<()> {
         if let Some(source) = &self.iso_payload {
-            // Public float observations must not be edited independently of
-            // the exact source facts that will be serialized.
             let mut expected = decode_iso_payload(source)?;
             expected.iso_payload = None;
             let mut observed = self.clone();
@@ -208,8 +187,6 @@ impl UltraHdrGainMapMetadata {
     }
 }
 
-// Two distinct u32/u32 values differ by at least 1/(u32::MAX^2).
-// Forty decimal places preserve that ordering in XMP text even when f64 cannot.
 fn decimal_headroom((numerator, denominator): (u32, u32)) -> String {
     let mut value = (numerator / denominator).to_string();
     let mut remainder = u64::from(numerator % denominator);
@@ -517,7 +494,6 @@ fn decode_iso_payload(payload: &[u8]) -> Result<UltraHdrGainMapMetadata> {
             format!("unsupported minimum version {minimum_version}"),
         ));
     }
-    // ISO 21496-1:2025, Annex C.2.2: flag bits are in MSB order.
     let flags = cursor.u8()?;
     if flags & 0x3f != 0 {
         return Err(MetadataError::invalid(
@@ -528,8 +504,6 @@ fn decode_iso_payload(payload: &[u8]) -> Result<UltraHdrGainMapMetadata> {
     let channel_count: u8 = if flags & 0x80 != 0 { 3 } else { 1 };
     let use_base_color_space = flags & 0x40 != 0;
 
-    // Each rational carries its own denominator; the 2025 layout has
-    // no optional common-denominator or reverse-direction fields.
     let base = (cursor.u32()?, cursor.u32()?);
     let alternate = (cursor.u32()?, cursor.u32()?);
     let base_headroom = fraction_unsigned(base.0, base.1, "baseHdrHeadroom")?;
@@ -558,7 +532,6 @@ fn decode_iso_payload(payload: &[u8]) -> Result<UltraHdrGainMapMetadata> {
             maximum.1,
             &format!("gainMapMax[{channel}]"),
         )?);
-        // i32 * u32 fits i64, including i32::MIN and u32::MAX.
         if i64::from(minimum.0) * i64::from(maximum.1) > i64::from(maximum.0) * i64::from(minimum.1)
         {
             return Err(MetadataError::invalid(
@@ -610,8 +583,6 @@ fn decode_iso_payload(payload: &[u8]) -> Result<UltraHdrGainMapMetadata> {
     })
 }
 
-/// Read the actual HEIF tone-map item without projecting source rationals
-/// through an XMP round-trip. Any optional extension bytes remain untouched.
 pub fn parse_heif_tmap_metadata(payload: &[u8]) -> Result<UltraHdrGainMapMetadata> {
     if payload.first() != Some(&0) {
         return Err(MetadataError::invalid(
@@ -622,7 +593,6 @@ pub fn parse_heif_tmap_metadata(payload: &[u8]) -> Result<UltraHdrGainMapMetadat
     decode_iso_payload(&payload[1..])
 }
 
-/// Check the actual HEIF metadata bytes after a writer has changed representation.
 pub(crate) fn validate_tmap_payload(payload: &[u8]) -> Result<()> {
     parse_heif_tmap_metadata(payload).map(|_| ())
 }
@@ -687,12 +657,6 @@ fn parse_iso_jpeg(jpeg: &[u8]) -> Result<Option<UltraHdrGainMapMetadata>> {
     Ok(None)
 }
 
-/// Parse public gain-map metadata from a compressed Ultra HDR gain-map JPEG.
-///
-/// Prefer ISO APP2 as recommended by Android's cross-format compatibility guide.
-/// An invalid or unsupported ISO payload is an error under XDRemux's conversion
-/// policy, even when XMP is valid. Only absent ISO permits the Android hdrgm path.
-/// The caller must pass the located gain JPEG, not the baseline's version-only APP2.
 pub fn parse_ultrahdr_gain_map_metadata(jpeg: &[u8]) -> Result<Option<UltraHdrGainMapMetadata>> {
     if let Some(metadata) = parse_iso_jpeg(jpeg)? {
         return Ok(Some(metadata));
@@ -789,8 +753,6 @@ mod tests {
         for flags in [0, 0x40, 0x80, 0xc0] {
             let iso = iso_payload(flags);
             let expected = decode_iso_payload(&iso).unwrap();
-            // XMP conflicts with ISO's gains and flag; malformed XMP must also
-            // be irrelevant when the gain JPEG supplies valid ISO metadata.
             for xmp in [Some(XMP), Some(b"<x:xmpmeta broken".as_slice()), None] {
                 let parsed = parse_ultrahdr_gain_map_metadata(&gain_jpeg(Some(&iso), xmp))
                     .unwrap()
@@ -850,8 +812,6 @@ mod tests {
         let mut payload = iso_payload(0);
         payload[13..17].fill(0);
         assert!(decode_iso_payload(&payload).is_err());
-        // ISO permits the HDR baseline -> SDR alternate direction. It also
-        // permits a constant gain interval, signed offsets and future tails.
         payload[5..9].copy_from_slice(&2_u32.to_be_bytes());
         payload[29..33].copy_from_slice(&0_i32.to_be_bytes());
         payload[45..49].copy_from_slice(&(-1_i32).to_be_bytes());
@@ -881,7 +841,6 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("gainMapMin"));
-        // The reverse ordering is valid and must retain all rational bytes.
         payload[21..25].copy_from_slice(&2_147_483_645_u32.to_be_bytes());
         payload[25..29].copy_from_slice(&2_147_483_646_u32.to_be_bytes());
         payload[29..33].copy_from_slice(&2_147_483_646_u32.to_be_bytes());
@@ -915,13 +874,11 @@ mod tests {
         let mut edited = metadata.clone();
         edited.gamma[0] = 2.;
         assert!(edited.to_tmap_payload(false).is_err());
-        // Equal values expressed with different denominators are still invalid.
         payload[5..9].copy_from_slice(&1_u32.to_be_bytes());
         payload[9..13].copy_from_slice(&2_u32.to_be_bytes());
         payload[13..17].copy_from_slice(&2_u32.to_be_bytes());
         payload[17..21].copy_from_slice(&4_u32.to_be_bytes());
         assert!(decode_iso_payload(&payload).is_err());
-        // No canonical exp2 normalization may destroy otherwise valid ISO data.
         payload[13..17].copy_from_slice(&u32::MAX.to_be_bytes());
         payload[17..21].copy_from_slice(&1_u32.to_be_bytes());
         payload[37..41].copy_from_slice(&u32::MAX.to_be_bytes());

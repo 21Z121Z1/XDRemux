@@ -1,21 +1,14 @@
-//! Carry vendor XMP that is already present on the source into a public
-//! Motion Photo. This module does not invent gallery fields from APK strings.
-
 use xdremux_engine::ConversionTarget;
 
 use crate::{Result, RuntimeError};
 
 const OPLUS_CAMERA: &str = "http://ns.oplus.com/photos/1.0/camera/";
 
-/// What a destination may copy. A namespace of `None` means no vendor attributes
-/// are added, even when the source has them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VendorMetadataCarry {
     pub destination: &'static str,
     pub container: &'static str,
     pub preserve_namespace: Option<&'static str>,
-    /// Leave out resources the public container cannot express, and name them.
-    /// Still, primary video, and gain-map images are never in that set.
     pub leave_out_unmapped: bool,
     pub gaps: &'static [&'static str],
 }
@@ -149,9 +142,6 @@ struct VendorAttribute {
     value: String,
 }
 
-/// Copy already-present vendor attributes into `output`. Video bytes stay a
-/// single preserved suffix or `mpvd` payload; this function checks that the
-/// caller-supplied video length still describes one range after the edit.
 pub(crate) fn carry_vendor_metadata(
     marker_source: &[u8],
     source_xmp: Option<&[u8]>,
@@ -213,9 +203,6 @@ pub(crate) fn carry_vendor_metadata(
 
 const VIVO_CAMERA: &str = "http://ns.vivo.com/photos/1.0/camera/";
 
-/// Copy VCamera attributes already on the source. `VMotionPhotoVersion=1` is the
-/// muxer default when the source has none. Source and media-kit values are not
-/// invented.
 pub(crate) fn write_vivo_camera_reference(
     marker_source: &[u8],
     output: &mut Vec<u8>,

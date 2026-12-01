@@ -2,9 +2,6 @@ use xdremux_engine::GainMapEncodeProfile;
 
 use crate::{CodecError, Result};
 
-/// Restore tightly packed RGB16LE display codes to HEIF coded order without
-/// reducing their precision. Mirroring and rotation follow ipma order; the
-/// inverse samples each coded pixel from its forward-mapped display position.
 pub fn undo_heif_rgb16(
     data: &[u8],
     width: u32,
@@ -95,7 +92,6 @@ pub struct Raster8 {
     pub data: Vec<u8>,
 }
 
-/// Coded-orientation normalized components, decoded without an 8-bit reduction.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NormalizedRaster {
     pub width: u32,
@@ -154,11 +150,6 @@ impl Raster8 {
         Ok(())
     }
 
-    /// Undo a HEIF `irot` that libheif has already applied to this raster.
-    ///
-    /// `quarter_turns_ccw` is the angle stored on the item. The returned raster
-    /// is the coded orientation Apple keeps for a gain map, Style Delta Map,
-    /// and Linear Thumbnail.
     pub fn undo_irot(&self, quarter_turns_ccw: u8) -> Result<Self> {
         self.validate()?;
         let inverse_ccw = (4 - (quarter_turns_ccw & 0x03)) & 0x03;
@@ -247,23 +238,13 @@ impl GainMapTileEncodeRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedHevcTile {
     pub payload: Vec<u8>,
-    /// Coded storage width of this tile. Grid edge cropping belongs to the
-    /// parent grid item, so padded edge tiles retain the full tile width here.
     pub width: u32,
-    /// Coded storage height of this tile; see `width`.
     pub height: u32,
 }
 
-/// One primary HEVC item extracted from a complete HEIF container.
-///
-/// The item payload and hvcC record are kept together because an ISO-BMFF
-/// graph cannot safely reuse one without the other. Higher layers can use
-/// this for a resource-oriented remux (for example, the Apple Photographic
-/// Styles Linear Thumbnail) without reaching into libheif's container model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedHevcResource {
     pub payload: Vec<u8>,
-    /// HEVCDecoderConfigurationRecord payload without the outer hvcC box.
     pub hvcc: Vec<u8>,
     pub width: u32,
     pub height: u32,
@@ -276,7 +257,6 @@ pub struct EncodedGainMapTiles {
     pub tile_width: u32,
     pub tile_height: u32,
     pub tiles: Vec<EncodedHevcTile>,
-    /// HEVCDecoderConfigurationRecord payload without the outer hvcC box.
     pub hvcc: Vec<u8>,
     pub profile: GainMapEncodeProfile,
 }
@@ -293,17 +273,11 @@ pub struct JpegRasterDecodeRequest {
     pub format: RasterPixelFormat,
 }
 
-/// Portable request for a complete single-image HEIC base rendition.
-///
-/// This is intentionally separate from Gain Map tile encoding: callers that
-/// transcode JPEG Motion Photo stills need one normal primary image container,
-/// while HDR conversion continues to preserve an already-compressed HEIF base.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrimaryHeifEncodeRequest {
     pub raster: Raster8,
     pub quality: u8,
     pub icc_profile: Option<Vec<u8>>,
-    /// Raw EXIF beginning at the TIFF `II`/`MM` header, as required by libheif.
     pub exif_tiff: Option<Vec<u8>>,
 }
 
@@ -331,7 +305,6 @@ mod tests {
 
     #[test]
     fn rgb16_inverse_preserves_channels_for_all_rotations_and_mirror_orders() {
-        // Six distinct RGB16 colors, including low bits that RGB8 cannot keep.
         let pixels: Vec<[u16; 3]> = (0..6).map(|n| [1001 + n, 20003 + n, 50007 + n]).collect();
         let pack = |indices: &[usize; 6]| {
             indices

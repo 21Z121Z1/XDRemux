@@ -1,5 +1,3 @@
-//! The convert entry point must publish a two-image JPEG when the output
-//! extension asks for one, and must refuse options that container cannot carry.
 mod common;
 use common::{fixture_path as fixture, unique_dir as common_unique_dir};
 
@@ -50,7 +48,6 @@ fn a_jpeg_destination_publishes_a_two_image_jpeg() {
     assert!(index.gain_map_has_iso_parameters);
     assert!(index.base_has_icc, "the Display P3 base must keep its ICC");
 
-    // An independent ISO/JPEG gain-map reader must accept the published file.
     match Command::new("ultrahdr_app").arg("-h").arg("1").output() {
         Ok(_) => {
             let probe = Command::new("ultrahdr_app")

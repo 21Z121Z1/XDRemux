@@ -158,11 +158,6 @@ fn is_same_stem_sibling(image: &Path, video: &Path) -> bool {
     is_mov(video) && image.parent() == video.parent() && image.file_stem() == video.file_stem()
 }
 
-/// Resolves one user-visible photo asset from an image and an optional sibling MOV candidate.
-///
-/// A video is claimed only when it is a same-stem sibling MOV and the caller-supplied validator
-/// proves the pair. The validator is deliberately injected: content-identifier parsing belongs to
-/// the Motion Photo / Live Photo format layer, while classification owns the asset grouping policy.
 pub fn resolve_photo_asset(
     primary_image: impl Into<PathBuf>,
     companion_video: Option<PathBuf>,
@@ -265,12 +260,6 @@ fn destination_directory(
     directory
 }
 
-/// Plans categorization for already-resolved photo assets without touching the filesystem.
-///
-/// `existing_destinations` contains opaque content fingerprints for paths that already exist on
-/// disk. The planner also reserves destinations selected for earlier assets. If any resource in a
-/// multi-resource asset conflicts, the whole asset advances to the next sequence so a Live Photo
-/// can never be split across `name.*` and `name (2).*`.
 pub fn plan_photo_assets(
     inputs: &[PhotoAssetPlanningInput],
     root: CategorizationDestinationRoot,

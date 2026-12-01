@@ -44,8 +44,6 @@ fn safe_log2(value: f64) -> f64 {
     }
 }
 
-// Keep the explicit max/min sequence: it mirrors the current Swift source and
-// intentionally avoids changing exceptional-value behavior during migration.
 #[allow(clippy::manual_clamp)]
 fn clamp_edr(value: f64) -> f64 {
     value.max(1.0).min(7.9)
@@ -183,11 +181,6 @@ fn quantized_knee(base: f32, inv_gamma: f32) -> f32 {
     result / 255.0_f32
 }
 
-/// Current Swift EDR model.
-///
-/// The early-LHDR branch intentionally performs Float32/FMA arithmetic. The
-/// modern branch intentionally performs ordinary Float64 arithmetic; do not
-/// replace its multiply-plus-add expressions with fused operations.
 pub fn edr_scale_calculator(f: &[f64]) -> f64 {
     debug_assert_eq!(f.len(), 36);
 

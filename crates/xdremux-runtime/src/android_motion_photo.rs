@@ -1,6 +1,3 @@
-//! Google Motion Photo output is a separate, fail-closed publication route.
-//! The Apple pair/PVT route is intentionally unchanged.
-
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
@@ -27,19 +24,14 @@ use crate::{Result, RuntimeError};
 pub struct AndroidMotionPhotoFileReceipt {
     pub output: PathBuf,
     pub conversion_report: ConversionReport,
-    /// Complete original resource inventory, linked to every plan disposition.
     pub resources: Vec<AndroidMotionResourceAudit>,
     pub video_compatibility: MotionVideoCompatibility,
     pub video_brand_changed: bool,
     pub vendor_metadata: VendorMetadataReport,
-    /// Resources the plan explicitly left out of the published file.
     pub omitted_resource_count: usize,
-    /// The still was decoded from HEIC and encoded as 8-bit sRGB JPEG.
     pub still_sdr_jpeg: bool,
 }
 
-/// Caller-owned, explicitly associated Apple Live Photo input files.
-/// Association is still checked against both files' embedded identifiers.
 #[derive(Debug, Clone, Copy)]
 pub struct AndroidMotionPhotoPairSource<'a> {
     pub still: &'a [u8],
@@ -64,10 +56,6 @@ pub struct AndroidMotionResourceOperation {
     pub reason: String,
 }
 
-// Apple timed metadata and Android XMP may express the *same exact instant*
-// with different rational timescales. Structural MediaTime equality rejects
-// that lossless representation change even though the library writer already
-// checks the timestamps with MediaTime::equivalent.
 fn same_presentation_time(source: Option<MediaTime>, output: Option<MediaTime>) -> bool {
     match (source, output) {
         (Some(a), Some(b)) => a.equivalent(b),
@@ -76,9 +64,6 @@ fn same_presentation_time(source: Option<MediaTime>, output: Option<MediaTime>) 
     }
 }
 
-/// Resolve an automatic Android writer using the actual parsed still span.
-/// This selects a container; it does not transcode still images or video.
-/// An automatic Android writer preserves the source still container.
 pub fn resolve_motion_output_target(
     target: MotionOutputTarget,
     source: &[u8],
@@ -136,7 +121,6 @@ pub(crate) fn validate_android_output_path(
         .file_stem()
         .and_then(|stem| stem.to_str())
         .ok_or_else(|| RuntimeError::new("Android Motion Photo output", "invalid output stem"))?;
-    // Android Motion Photo 1.0 specifies an MP-ending filename, not merely XMP metadata.
     if stem.is_empty()
         || stem.starts_with(char::is_whitespace)
         || !stem.ends_with("MP")
@@ -221,8 +205,6 @@ fn convert_android_motion_photo(
             "Apple still and movie inputs must be distinct files",
         ));
     }
-    // Paths are checked as well as the captured byte slices. An output symlink
-    // must not turn a source file into its own publication target.
     if let Ok(resolved_output) = fs::canonicalize(output) {
         if inputs
             .iter()
@@ -428,8 +410,6 @@ fn convert_android_motion_photo(
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)
         .map_err(|error| RuntimeError::external("Android Motion Photo output directory", error))?;
-    // NamedTempFile's no-clobber persist atomically fails if another process
-    // creates the destination between preflight and publication.
     let mut staging = tempfile::NamedTempFile::new_in(parent)
         .map_err(|error| RuntimeError::external("Android Motion Photo staging", error))?;
     staging
@@ -707,8 +687,6 @@ pub(crate) fn convert_huawei_harmony_file(
     })
 }
 
-/// Android `com.android.gallery3d` 11.0.19.478 tail. `--target huawei` does not
-/// call this. Harmony output is the OpenHarmony HEIC container.
 #[allow(dead_code)]
 fn publish_huawei_live_photo(
     source_bytes: &[u8],
@@ -1261,8 +1239,6 @@ fn plan_public_motion<'a>(
 }
 
 fn verify_auxiliary_images(source: &MotionPhoto<'_>, target: &MotionPhoto<'_>) -> Result<()> {
-    // For HEIF, item identifiers are stable; for JPEG, the XMP directory
-    // semantic and item order identify the gain-map byte region.
     for item in source.resources().filter(|r| {
         r.role == ResourceRole::AuxiliaryImage
             || r.vendor_role
@@ -1302,8 +1278,6 @@ fn verify_auxiliary_images(source: &MotionPhoto<'_>, target: &MotionPhoto<'_>) -
     Ok(())
 }
 
-/// A `Preserved` disposition is a byte-level claim. Verify it for every
-/// resource that the format plan did not also mark `Rewritten`.
 fn verify_preserved_resources(
     source: &MotionPhoto<'_>,
     target: &MotionPhoto<'_>,
@@ -1399,9 +1373,6 @@ fn is_heif_file(bytes: &[u8]) -> bool {
     bytes.len() > 12 && &bytes[4..8] == b"ftyp"
 }
 
-/// Samsung 15.1.03.4 `ex.a.d` returns the `mpvd` payload start and the caller
-/// then reads through EOF. A normal 32-bit size must make that payload the
-/// rest of the file, so `mpvd` is the last top-level box.
 fn samsung_top_level_mpvd_reaches_eof(data: &[u8]) -> Result<()> {
     let mut offset = 0usize;
     while offset + 8 <= data.len() {
@@ -1448,9 +1419,6 @@ fn leave_out_vendor_record(
             || resource.provenance.evidence.starts_with("Samsung SEF"))
 }
 
-/// Compare gain-map XMP properties by namespace and local name, not by the
-/// entire XMP packet: Google Motion Photo camera/directory fields must change.
-/// Keep repeated `rdf:li` text in order (important for channel arrays).
 fn hdr_gain_map_xmp_signature(photo: &MotionPhoto<'_>) -> Result<Vec<(String, String)>> {
     const HDRGM: &str = "http://ns.adobe.com/hdr-gain-map/1.0/";
     let packet = photo

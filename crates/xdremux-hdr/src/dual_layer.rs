@@ -1,9 +1,7 @@
-//! Relative linear-light reconstruction for the explicit BT.2020 profiles.
 use xdremux_metadata::{SdrColorSpace, UltraHdrGainMapMetadata};
 
 use crate::{HdrError, Result, SceneLinearRgb};
 
-/// Tightly packed normalized codes, retaining the decoder's component precision.
 #[derive(Debug, Clone, Copy)]
 pub struct GainMapSamples<'a> {
     pub width: usize,
@@ -12,8 +10,6 @@ pub struct GainMapSamples<'a> {
     pub data: &'a [f32],
 }
 
-/// Supported D65 linear working spaces. Gain Map compression colour tags do
-/// not select this space; it comes from the base/alternate image binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinearRgbPrimaries {
     Bt709,
@@ -81,7 +77,6 @@ impl LinearRgbPrimaries {
     }
 }
 
-/// D65 matrices derived from the primary chromaticities, without gamut clipping.
 pub fn sdr_linear_to_bt2020(rgb: [f64; 3], space: SdrColorSpace) -> [f64; 3] {
     let matrix = match space {
         SdrColorSpace::Srgb => [
@@ -110,9 +105,6 @@ pub fn decode_srgb(value: f64) -> f64 {
     }
 }
 
-/// Upsample decoded log gains at co-sited coordinates. Gamma inversion occurs
-/// at the stored sample sites, before interpolation; gains are exponentiated
-/// only after interpolation. The caller validates the raster and metadata.
 fn sample_log_gain(
     gain: GainMapSamples<'_>,
     metadata: &UltraHdrGainMapMetadata,
@@ -144,9 +136,6 @@ fn sample_log_gain(
     top * (1.0 - ty) + bottom * ty
 }
 
-/// Reconstruct in the declared application primaries, subtract the alternate
-/// offset there, then convert to BT.2020. Inputs and output use relative linear
-/// RGB; no display luminance or device tone mapping is inferred.
 pub fn reconstruct_bt2020_hdr(
     base: &SceneLinearRgb,
     gain: GainMapSamples<'_>,
@@ -166,8 +155,6 @@ pub fn reconstruct_bt2020_hdr(
     )
 }
 
-/// Reconstruct with application primaries already resolved by the container
-/// reader, including the JPEG rule that a missing alternate ICC uses the base.
 pub fn reconstruct_bt2020_hdr_in_space(
     base: &SceneLinearRgb,
     gain: GainMapSamples<'_>,
@@ -253,7 +240,6 @@ fn unit(value: f64) -> Result<f64> {
     Ok(value)
 }
 
-/// PQ OETF, normalized to 10000 cd/m2. This function does not choose SDR white.
 pub fn encode_pq(normalized_luminance: f64) -> Result<f64> {
     let p = unit(normalized_luminance)?.powf(2610.0 / 16384.0);
     Ok(
@@ -270,7 +256,6 @@ pub fn decode_pq(code: f64) -> Result<f64> {
     )
 }
 
-/// HLG scene OETF. Display OOTF and viewing conditions are separate operations.
 pub fn encode_hlg(linear: f64) -> Result<f64> {
     let linear = unit(linear)?;
     let a = 0.17883277;
@@ -359,10 +344,7 @@ mod tests {
             assert!((f64::from(output.samples[i * 3]) - expected).abs() < 1e-6);
         }
         let mut metadata = metadata();
-        // The exact rational metadata is immutable; build independent values.
         let mut payload = metadata.to_tmap_payload(true).unwrap();
-        // 16/255 and 255/255, with gamma 2, distinguish decoding-before-resize
-        // from resizing the normalized codes before gamma inversion.
         payload[22..26].copy_from_slice(&(-1_i32).to_be_bytes());
         metadata = xdremux_metadata::parse_heif_tmap_metadata(&payload).unwrap();
         let codes = [16.0 / 255.0, 1.0];
@@ -472,8 +454,6 @@ mod tests {
             LinearRgbPrimaries::DisplayP3,
         )
         .unwrap();
-        // Independent NumPy chromaticity-matrix calculation: change sRGB to
-        // P3, apply gains [0.5, 2, 8] and offsets there, then change to BT.2020.
         let expected = [0.330191872416722, 0.5266848543593263, 1.2219111855804998];
         assert!(actual
             .samples

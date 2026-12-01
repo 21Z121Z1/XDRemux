@@ -2,7 +2,6 @@
 #import "include/xdremux_texture.h"
 #import <MetalKit/MetalKit.h>
 
-
 static id<MTLTexture> Texture(id<MTLDevice> device, MTLPixelFormat format, size_t width, size_t height) {
     MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:width height:height mipmapped:NO];
     descriptor.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
@@ -121,8 +120,6 @@ int xdremux_texture_statistics(const char *inputPath, const char *outputPath, co
             id<MTLCommandBuffer> command = [queue commandBuffer];
             CIContext *context = [CIContext contextWithMTLDevice:device options:@{}];
             [context render:ciImage toMTLTexture:inputTexture commandBuffer:command bounds:full colorSpace:working];
-            // The original _calculateStats reads IO.outputImage. The main CMI
-            // processor initializes that working image before calculating stats.
             id<MTLBlitCommandEncoder> initialCopy = [command blitCommandEncoder];
             [initialCopy copyFromTexture:inputTexture toTexture:outputTexture];
             [initialCopy endEncoding];
@@ -192,8 +189,6 @@ int xdremux_texture_statistics(const char *inputPath, const char *outputPath, co
             report[@"parameter_validation"] = Call(parameters, @"validate", @[]);
             id allocator = Call(effect, @"allocator", @[]);
             if (!allocator) {
-                // Type 2 is the native CMI allocator path recorded in the prior
-                // CMIStyleEngineProcessor investigation; no cache implementation is changed.
                 allocator = Call([NSClassFromString(@"FigMetalAllocator") alloc], @"initWithDevice:allocatorType:", @[device, @2]);
                 id descriptor = Make(@"FigMetalAllocatorDescriptor");
                 uint64_t allocatorMiB=128;
@@ -261,8 +256,6 @@ int xdremux_texture_statistics(const char *inputPath, const char *outputPath, co
                 report[@"unadjusted_native_normalized_person_dictionary"] = Call(normalized,@"dictionaryRepresentation",@[]);
                 report[@"statistics_generation_completed"] = @YES;
             }
-            // All statistics and rendering use the prepared effect before its
-            // terminal finish. Fence both the native context and caller queue.
             Call(nativeContext,@"forceCommit",@[]);Call(nativeContext,@"waitForIdle",@[]);
             id<MTLCommandBuffer> fence=[queue commandBuffer];[fence commit];[fence waitUntilCompleted];
             report[@"terminal_queue_fence_status"]=@(fence.status);

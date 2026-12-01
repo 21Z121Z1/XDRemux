@@ -1,17 +1,10 @@
-//! Playback support that has actually been traced. A container the product can
-//! parse is not evidence that a gallery version will play it.
-
 use crate::ConversionTarget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvidenceLevel {
-    /// A named device and gallery build played this output.
     DeviceConfirmed,
-    /// A named gallery build's code reaches this reader or writer.
     CodeReachable,
-    /// A public container or codec rule, with no named player.
     FormatStandard,
-    /// Not established for this target.
     Unknown,
 }
 

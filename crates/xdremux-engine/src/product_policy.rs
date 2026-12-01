@@ -5,12 +5,6 @@ use crate::{
     GainMapEncoderCapabilities, GainMapSourceProfile, OutputIntent, PlannerError, Result,
 };
 
-/// Resolve the product output profile rather than preserving private source JPEG
-/// sampling mechanically.
-///
-/// Standard output keeps monochrome Gain Maps as 4:0:0 and promotes RGB to
-/// 4:4:4. OPPO Gallery output is RGB 4:2:0, including LHDR masks whose luma is
-/// replicated by the runtime before encoding.
 pub fn resolve_product_gain_map_encode_profile(
     source: GainMapSourceProfile,
     output: OutputIntent,

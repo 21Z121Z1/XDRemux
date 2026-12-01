@@ -1,39 +1,18 @@
-//! Additional matrix and three-dimensional lookup table execution.
-//!
-//! The contract is explicit because a mapping that is applied with the wrong
-//! order or axis convention still produces plausible numbers:
-//!
-//! 1. The three-by-three matrix is applied first, in `f64`, without clipping.
-//! 2. Each mapped component is then normalized by the LUT domain:
-//!    `t = (value - domain_min) / (domain_max - domain_min) * (edge - 1)`.
-//! 3. Nodes are ordered with the first component fastest:
-//!    `index = r + edge * (g + edge * b)`.
-//! 4. Trilinear interpolation uses the eight nodes of the containing cell.
-//!    A coordinate on the last node degenerates to the previous cell.
-//! 5. A value outside the domain follows the caller's policy: reject or clamp.
-//!
-//! Parsing a mapping payload is a separate concern. This module never decides
-//! how an external payload maps onto these fields.
 use crate::error::{HdrError, Result};
 
-/// Largest accepted LUT edge. It bounds nodes at 274,625 per mapping.
 pub const MAX_LUT_EDGE: usize = 65;
 
 fn invalid(message: impl Into<String>) -> HdrError {
     HdrError::invalid("additional mapping", message)
 }
 
-/// What to do when a mapped component falls outside the LUT domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DomainPolicy {
-    /// Refuse the sample. This is the default for a file-declared mapping.
     #[default]
     Reject,
-    /// Clamp the component to the domain edge.
     Clamp,
 }
 
-/// A three-dimensional LUT with an explicit domain and node order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RgbLut3d {
     edge: usize,
@@ -100,7 +79,6 @@ impl RgbLut3d {
         [f64::from(node[0]), f64::from(node[1]), f64::from(node[2])]
     }
 
-    /// Map one linear RGB triple through the LUT.
     pub fn sample(&self, rgb: [f64; 3], policy: DomainPolicy) -> Result<[f64; 3]> {
         if rgb.iter().any(|value| !value.is_finite()) {
             return Err(invalid("mapping input must be finite"));
@@ -150,7 +128,6 @@ impl RgbLut3d {
     }
 }
 
-/// A matrix followed by an optional LUT, applied in that order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AdditionalMapping {
     matrix: [[f64; 3]; 3],
@@ -173,11 +150,6 @@ impl AdditionalMapping {
         self.lut.as_ref()
     }
 
-    /// Apply the matrix and then the LUT.
-    ///
-    /// Negative intermediate values stay negative: the matrix result is passed
-    /// to the LUT unchanged, and a LUT that maps a negative result is subject
-    /// to the caller's domain policy.
     pub fn apply(&self, rgb: [f64; 3], policy: DomainPolicy) -> Result<[f64; 3]> {
         if rgb.iter().any(|value| !value.is_finite()) {
             return Err(invalid("mapping input must be finite"));
@@ -197,7 +169,6 @@ impl AdditionalMapping {
 mod tests {
     use super::*;
 
-    /// P3 to BT.2020 D65, as an independent reference matrix.
     const P3_TO_BT2020: [[f64; 3]; 3] = [
         [0.7538330343617218, 0.1985973690526163, 0.04756959658566188],
         [0.04574384896535833, 0.9417772198116935, 0.01247893122294812],
@@ -222,7 +193,6 @@ mod tests {
             .unwrap();
         assert!(close(white, [1.0, 1.0, 1.0]), "{white:?}");
 
-        // Independent reference values for a non-neutral colour.
         let mapped = mapping
             .apply([0.2, 0.5, 0.1], DomainPolicy::Reject)
             .unwrap();
@@ -233,7 +203,6 @@ mod tests {
             ),
             "{mapped:?}"
         );
-        // The first row has a negative coefficient and the result keeps it.
         let blue = mapping
             .apply([0.0, 0.0, 1.0], DomainPolicy::Reject)
             .unwrap();
@@ -248,7 +217,6 @@ mod tests {
 
     #[test]
     fn trilinear_interpolation_matches_an_independent_linear_function() {
-        // Node (r, g, b) holds [r + 2g, g + 3b, b + 4r]. R is the fastest axis.
         let mut nodes = Vec::new();
         for b in [0.0_f32, 1.0] {
             for g in [0.0_f32, 1.0] {
@@ -264,7 +232,6 @@ mod tests {
 
     #[test]
     fn node_axis_order_is_red_fastest() {
-        // Every node keeps its red index and zeroes the other outputs.
         let mut nodes = Vec::new();
         for _b in [0.0_f32, 1.0] {
             for _g in [0.0_f32, 1.0] {
@@ -286,7 +253,6 @@ mod tests {
 
     #[test]
     fn an_edge_three_lut_interpolates_inside_a_cell() {
-        // Node (r, g, b) holds [r*r, 0.5g + b, 1 - r*g] on a 3-node edge.
         let steps = [0.0_f32, 0.5, 1.0];
         let mut nodes = Vec::new();
         for b in steps {

@@ -1,10 +1,3 @@
-//! Bounded decoding of the optional registered matrix and 3D lookup payloads.
-//!
-//! The wire record stores one scalar sample per LUT position, and does not
-//! declare a colour domain or a channel-vector interpretation. Preserve the
-//! source numbers and their exact encoding; rendering policy belongs to the
-//! caller and must not invent those missing semantics.
-
 use crate::{MetadataError, Result};
 
 const MAX_LUT_EDGE: usize = 65;
@@ -13,7 +6,6 @@ fn invalid(message: impl Into<String>) -> MetadataError {
     MetadataError::invalid("registered mapping", message)
 }
 
-/// One optional matrix/LUT record, including its exact source bytes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegisteredFloatLut {
     precision_bits: u8,
@@ -23,8 +15,6 @@ pub struct RegisteredFloatLut {
     encoded: Vec<u8>,
 }
 
-// Construction is private and parsing rejects every nonfinite value, so the
-// floating-point fields are reflexive under PartialEq.
 impl Eq for RegisteredFloatLut {}
 
 impl RegisteredFloatLut {
@@ -40,8 +30,6 @@ impl RegisteredFloatLut {
         self.edge
     }
 
-    /// Scalar source values in their original wire order. A colour mapping
-    /// must not infer RGB output vectors or a LUT domain from this slice.
     pub fn samples(&self) -> &[f32] {
         &self.samples
     }
@@ -51,7 +39,6 @@ impl RegisteredFloatLut {
     }
 }
 
-/// A zero flag is retained distinctly from an absent section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegisteredMapping {
     Disabled,
@@ -138,7 +125,6 @@ impl RegisteredMapping {
     }
 }
 
-/// The two length-delimited optional mapping sections in a registered carrier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegisteredMappingExtension {
     pub base: Option<RegisteredMapping>,
@@ -226,8 +212,8 @@ mod tests {
         numbers[0] = 0x3c00;
         numbers[4] = 0x3c00;
         numbers[8] = 0x3c00;
-        numbers[9] = 0x0001; // Smallest half subnormal: 2^-24.
-        numbers[10] = 0xb800; // -0.5.
+        numbers[9] = 0x0001;
+        numbers[10] = 0xb800;
         let base = section(16, &numbers);
         let bytes = extension(&base, &[0]);
         let parsed = RegisteredMappingExtension::parse(&bytes).unwrap();
@@ -265,7 +251,7 @@ mod tests {
         bad[9] = f32::INFINITY.to_bits();
         assert!(RegisteredMappingExtension::parse(&extension(&section(32, &bad), &[])).is_err());
         bad = numbers;
-        bad.pop(); // 7 samples is not a cube.
+        bad.pop();
         assert!(RegisteredMappingExtension::parse(&extension(&section(32, &bad), &[])).is_err());
         assert!(RegisteredMappingExtension::parse(&extension(&[0, 1], &[])).is_err());
         assert!(RegisteredMappingExtension::parse(&extension(&[8], &[])).is_err());

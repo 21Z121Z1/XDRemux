@@ -15,10 +15,8 @@ from threading import Barrier
 import unittest
 from unittest.mock import patch
 
-
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 GATE = REPOSITORY_ROOT / "scripts" / "ci" / "agent_completion_gate.py"
-
 
 class CompletionGateTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -179,7 +177,6 @@ class CompletionGateTests(unittest.TestCase):
                 (self.repo / after).parent.mkdir(parents=True, exist_ok=True)
                 self.git("mv", before, after)
                 self.commit_all("move source")
-                # Rename detection must not hide a removed product owner.
                 self.git("config", "diff.renames", "true")
                 receipt = self.repo / "receipt.json"
                 result = self.run_gate(self.write_plan([self.passing_check("regression", "regression")]), receipt)
@@ -201,8 +198,6 @@ class CompletionGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
 
     def test_non_utf8_tree_path_bytes_are_preserved_without_checkout(self) -> None:
-        # Git can store byte names that APFS cannot materialize. Exercise the
-        # real Git records without assuming the host filesystem accepts them.
         blob = subprocess.check_output(
             ["git", "hash-object", "-w", "--stdin"], cwd=self.repo, input=b"// source\n"
         ).strip()
@@ -333,7 +328,6 @@ class CompletionGateTests(unittest.TestCase):
         )
         self.assertEqual(verify.returncode, 1)
         self.assertIn("stale", verify.stdout)
-
 
 if __name__ == "__main__":
     unittest.main()

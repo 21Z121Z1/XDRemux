@@ -7,21 +7,14 @@ use xdremux_format::FourCC;
 use crate::error::Result;
 use crate::graph::{invalid, IMIR, IROT, ISPE};
 
-/// Relative aspect tolerance. A one-pixel rounding error on a half-resolution
-/// map stays inside this bound. A display-oriented transpose of a 4:3 primary
-/// does not.
 const CODED_ASPECT_TOLERANCE_DENOMINATOR: u128 = 64;
 
-/// Coded primary geometry, before `irot` is applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrimaryCodedGeometry {
     pub width: u32,
     pub height: u32,
-    /// HEIF `irot` quarter turns counter-clockwise. Absent `irot` is 0.
     pub quarter_turns_ccw: u8,
-    /// HEIF imir axis: 0 flips rows, 1 flips columns. Absent imir is None.
     pub mirror_axis: Option<u8>,
-    /// Transformative properties apply in their ipma association order.
     pub mirror_before_rotation: bool,
 }
 
@@ -33,8 +26,6 @@ pub fn display_dimensions(width: u32, height: u32, quarter_turns_ccw: u8) -> (u3
     }
 }
 
-/// Reject an auxiliary raster whose aspect follows the oriented display instead
-/// of the primary item's coded `ispe`.
 pub fn require_coded_aspect(
     primary_width: u32,
     primary_height: u32,

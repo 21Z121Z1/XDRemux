@@ -1,8 +1,6 @@
 #import "native_common.h"
 #import "include/xdremux_texture.h"
 
-// Decode the immutable source once, apply its orientation, and explicitly make
-// an SDR/sRGB analysis raster. The Rust writer retains the original primary and HDR resources.
 int xdremux_texture_prepare(const char *inputPath, const char *directoryPath, uint32_t maxDimension) {
     @autoreleasepool {
         NSString *input = @(inputPath), *directory = @(directoryPath);
@@ -31,8 +29,6 @@ int xdremux_texture_prepare(const char *inputPath, const char *directoryPath, ui
             if (!CGImageDestinationFinalize(destination)) @throw [NSException exceptionWithName:@"Encode" reason:@"working PNG failed" userInfo:nil];
             report[@"working_width"] = @(CGImageGetWidth(image)); report[@"working_height"] = @(CGImageGetHeight(image));
             report[@"working_sha256"] = SHA([NSData dataWithContentsOfFile:path]);
-            // CGImage provider storage may contain unspecified padding/skip
-            // bytes. Hash an initialized, tightly packed canonical RGBA raster.
             size_t pw=CGImageGetWidth(image),ph=CGImageGetHeight(image);
             NSMutableData *pixels=[NSMutableData dataWithLength:pw*ph*4];
             CGContextRef bitmap=CGBitmapContextCreate(pixels.mutableBytes,pw,ph,8,pw*4,srgb,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);

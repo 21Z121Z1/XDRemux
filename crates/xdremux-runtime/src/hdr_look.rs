@@ -1,4 +1,3 @@
-//! Discovery and exclusive publication for the user-facing Styles HDR look.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -86,7 +85,6 @@ fn discover(
     Ok(())
 }
 
-/// Read-only discovery. No native adapter, output reservation or media write.
 pub fn plan_hdr_look(
     paths: &[PathBuf],
     output: Option<&Path>,

@@ -10,8 +10,6 @@ use xdremux_runtime::PortableRuntime;
 const JXRS_MARKER: &[u8] = b"\0jxrs";
 
 fn tiny_rgb_jpeg() -> Vec<u8> {
-    // 16x12 keeps the public fixture primary's coded 4:3 aspect. An 8x8 mask
-    // would be rejected once the gain map must match that coded orientation.
     const WIDTH: u8 = 16;
     const HEIGHT: u8 = 12;
     let mut pixels = Vec::with_capacity(usize::from(WIDTH) * usize::from(HEIGHT) * 3);

@@ -4,11 +4,6 @@ use std::fmt;
 
 use xdremux_format::FourCC;
 
-/// Apple consumer facts reported by a platform capability adapter.
-///
-/// These are observations, not platform policy. The adapter reports what
-/// ImageIO exposes; the Rust engine decides which facts a product feature
-/// requires.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AppleImageAuxiliaryFacts {
     pub iso_gain_map: bool,
@@ -22,10 +17,6 @@ pub struct AppleImageAuxiliaryFacts {
 }
 
 impl AppleImageAuxiliaryFacts {
-    /// Resource contract required for Apple Photos portrait editing output.
-    ///
-    /// Keep this policy in Rust rather than teaching the platform adapter to
-    /// answer a business-level "valid portrait" question.
     pub const fn satisfies_portrait_editing(self) -> bool {
         self.iso_gain_map
             && self.disparity
@@ -37,10 +28,6 @@ impl AppleImageAuxiliaryFacts {
             && self.focus_metadata
     }
 
-    /// Resource contract for OPPO-native Portrait, bound to the source mattes.
-    ///
-    /// This profile publishes only producer-backed resources. Skin, teeth
-    /// and glasses are absent instead of being invented when Vision is not used.
     pub const fn satisfies_oppo_native_portrait_resources(
         self,
         expected_portrait: bool,
@@ -57,11 +44,6 @@ impl AppleImageAuxiliaryFacts {
     }
 }
 
-/// Semantic image resources used by Apple photo features.
-///
-/// Product code deals in these roles. Framework class names, selectors, and
-/// whether a role currently requires public API or SPI stay behind the Apple
-/// adapter and are not part of Rust product policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AppleSemanticRole {
     Person,
@@ -72,10 +54,6 @@ pub enum AppleSemanticRole {
     Sky,
 }
 
-/// Semantic resources required by the current Apple Photos Portrait contract.
-///
-/// This is product policy. The adapter is given these roles explicitly rather
-/// than choosing a feature profile itself.
 pub const APPLE_PORTRAIT_SEMANTIC_ROLES: [AppleSemanticRole; 5] = [
     AppleSemanticRole::Person,
     AppleSemanticRole::Skin,
@@ -84,23 +62,12 @@ pub const APPLE_PORTRAIT_SEMANTIC_ROLES: [AppleSemanticRole; 5] = [
     AppleSemanticRole::Glasses,
 ];
 
-/// Semantic resources required by the Rust-owned Photographic Styles path.
-///
-/// This mirrors Apple's Styles-only semantic contract: a person/skin pair is
-/// present when Vision finds a credible human subject, alongside the sky
-/// matte. The adapter receives this explicit role set; it never chooses the
-/// product profile itself.
 pub const APPLE_PHOTOGRAPHIC_STYLES_SEMANTIC_ROLES: [AppleSemanticRole; 3] = [
     AppleSemanticRole::Person,
     AppleSemanticRole::Skin,
     AppleSemanticRole::Sky,
 ];
 
-/// One tightly packed linear 8-bit matte.
-///
-/// Apple Vision exposes semantic mattes as one-component 8-bit pixel buffers.
-/// Keep the framework-specific pixel-buffer object at the adapter boundary;
-/// the Rust engine owns the bytes once they cross that boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppleL8Mask {
     pub width: u32,
@@ -124,12 +91,6 @@ impl AppleL8Mask {
         })
     }
 
-    /// Legacy Apple-feature product rule for accepting sparse semantic masks.
-    ///
-    /// A percentage threshold incorrectly rejects distant people and other
-    /// genuinely sparse semantics. Sixteen high-confidence pixels is the
-    /// smallest producer-proven floor and preserves the established producer
-    /// contract.
     pub fn has_credible_foreground(&self) -> bool {
         self.pixels
             .iter()
@@ -170,13 +131,6 @@ pub struct ApplePortraitPersonFusion {
     pub used_prior: bool,
 }
 
-/// Fuse a Vision person matte with the OPPO subject topology prior.
-///
-/// This is the product policy recovered from the established producer contract:
-/// an OPPO prior is accepted only when it has meaningful overlap with Vision.
-/// Accepted prior pixels are clipped to a circularly dilated Vision support
-/// region before taking the per-pixel maximum. The Apple adapter is therefore
-/// responsible only for producing the Vision L8 observation.
 pub fn fuse_apple_portrait_person_mask(
     vision: &AppleL8Mask,
     prior: Option<&AppleL8Mask>,
@@ -233,17 +187,9 @@ pub fn fuse_apple_portrait_person_mask(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplePortraitHairFusion {
     pub mask: AppleL8Mask,
-    /// Whether the OPPO prior added at least one >=128 pixel that Vision had
-    /// below 128. Low-confidence prior changes are preserved even when false,
-    /// matching the legacy producer policy exactly.
     pub prior_added_high_confidence: bool,
 }
 
-/// Fuse a Vision hair matte with the OPPO hair topology prior.
-///
-/// The OPPO prior may supplement Vision only inside the already fused person
-/// matte. This keeps producer hair topology from leaking into background pixels
-/// while preserving Vision as the high-resolution boundary source.
 pub fn fuse_apple_portrait_hair_mask(
     vision: &AppleL8Mask,
     prior: Option<&AppleL8Mask>,
@@ -319,11 +265,6 @@ fn ensure_same_geometry(left: &AppleL8Mask, right: &AppleL8Mask) -> Result<(), A
     Ok(())
 }
 
-/// Grayscale morphology maximum with a circular structuring element.
-///
-/// Core Image documents `CIMorphologyMaximum` as a circular maximum filter.
-/// Each horizontal span is evaluated with a monotonic deque, keeping the
-/// implementation O(radius * pixels) without a new image-processing dependency.
 fn circular_maximum(pixels: &[u8], width: u32, height: u32, radius: f64) -> Vec<u8> {
     let width = usize::try_from(width).expect("validated u32 width fits usize");
     let height = usize::try_from(height).expect("validated u32 height fits usize");
@@ -384,10 +325,6 @@ fn horizontal_maximum(row: &[u8], radius: usize, output: &mut [u8]) {
     }
 }
 
-/// ImageIO observations about one ISO Gain Map auxiliary image.
-///
-/// The platform adapter reports the raw FourCC and geometry. Product policy
-/// such as which pixel formats are accepted for Portrait remains in Rust.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppleGainMapFacts {
     pub pixel_format: FourCC,

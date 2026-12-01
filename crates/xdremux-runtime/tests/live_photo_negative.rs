@@ -58,8 +58,6 @@ fn second_member_failure_retains_partial_movie_and_complete_staged_pair() {
     let directory = tempfile::tempdir().unwrap();
     let input = fixture("samsung/heif-ultrahdr-01.heic");
     let source = fs::read(&input).unwrap();
-    // On standard Unix filesystems, MOV fits NAME_MAX while HEIC exceeds it.
-    // Check that boundary before relying on it to fail only the second link.
     let output = directory.path().join(format!("{}.heic", "a".repeat(251)));
     let movie = output.with_extension("mov");
     fs::write(&movie, b"legal MOV filename probe").unwrap();

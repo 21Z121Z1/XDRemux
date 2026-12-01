@@ -53,9 +53,6 @@ impl fmt::Display for CinematicCameraError {
 
 impl std::error::Error for CinematicCameraError {}
 
-/// Resolve explicit 35mm-equivalent observations, never physical lens focal lengths.
-/// EXIF uses zero to denote an unknown equivalent. Conflicting nonzero observations
-/// cannot establish the fixed camera required by the pending Cinematic envelope.
 pub fn resolve_recorded_cinematic_focal_length(
     equivalents: &[f64],
 ) -> Result<Option<f32>, CinematicCameraError> {
@@ -110,7 +107,6 @@ impl CinematicCameraIntrinsics {
                 "invalid sampled pinhole camera geometry",
             ));
         }
-        // Match the diagonal field of view to a 36 by 24 mm frame.
         let equivalent = 36.0_f64.hypot(24.0) / (width / fx).hypot(height / fy);
         if !(1.0..=300.0).contains(&equivalent) {
             return Err(CinematicCameraError(

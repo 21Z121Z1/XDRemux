@@ -439,8 +439,6 @@ fn relocated_iloc_entries(
     Ok(entries)
 }
 
-/// Two-pass `meta` replacement that relocates all `mdat`-backed `iloc` extents
-/// and reassembles the top-level boxes while preserving trailing bytes.
 pub(crate) fn rewrite_meta_and_relocate_iloc(
     source: &[u8],
     top: &TopLevelScan,

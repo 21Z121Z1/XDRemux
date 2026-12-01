@@ -2,10 +2,6 @@ use crate::apple_photographic_styles::{
     AppleStyleDataError, AppleStyleSceneClass, AppleStyleSceneScores,
 };
 
-/// One raw observation emitted by Apple's `VNClassifyImageRequest`.
-///
-/// The Apple adapter owns only framework execution. Mapping Vision identifiers
-/// into XDRemux product concepts remains deterministic Rust policy here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppleVisionClassificationObservation {
     pub identifier: String,
@@ -40,12 +36,6 @@ fn scene_class(identifier: &str) -> Option<AppleStyleSceneClass> {
     }
 }
 
-/// Convert raw Vision classifications into the four confidence buckets used by
-/// the Rust-owned Photographic Styles scene policy.
-///
-/// Unknown Vision identifiers are intentionally ignored. Known identifiers are
-/// validated before aggregation so malformed platform facts fail closed rather
-/// than silently influencing scene selection.
 pub fn apple_style_scene_scores_from_vision_observations(
     observations: &[AppleVisionClassificationObservation],
 ) -> Result<AppleStyleSceneScores, AppleStyleDataError> {

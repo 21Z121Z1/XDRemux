@@ -2,7 +2,6 @@ from pathlib import Path
 import re
 import unittest
 
-
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = "\n".join(
     path.read_text(encoding="utf-8")
@@ -36,7 +35,6 @@ APPLE_PROTOCOL_CLIENTS = tuple(
         "scripts/apple/check_rust_style_consumer.sh",
     )
 )
-
 
 class RustAppleSemanticPolicyTests(unittest.TestCase):
     def test_rust_owns_portrait_and_styles_policy(self) -> None:
@@ -118,8 +116,6 @@ class RustAppleSemanticPolicyTests(unittest.TestCase):
         self.assertIn("try handler.perform(requestBatch)", VISION_MATTES)
 
     def test_texture_vision_requests_only_submit_singleton_batches(self) -> None:
-        # Batch cardinality is the source contract that avoids the native
-        # compound-request crash; this is not Apple-framework execution evidence.
         batches = re.findall(r"performRequests:\s*@\[([^\]]*)\]", TEXTURE_INFERENCE)
         self.assertTrue(batches, "Texture must retain its native Vision requests")
         for batch in batches:
@@ -180,7 +176,6 @@ class RustAppleSemanticPolicyTests(unittest.TestCase):
         swift_paths = sorted(source_root.rglob("*.swift"))
         self.assertTrue(swift_paths)
         self.assertTrue(all("XDRemuxAppleAdapter" in path.parts for path in swift_paths))
-
 
 if __name__ == "__main__":
     unittest.main()

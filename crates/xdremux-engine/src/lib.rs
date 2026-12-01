@@ -126,7 +126,6 @@ pub enum OutputIntent {
     OppoGallery,
 }
 
-/// Explicit dual-layer alternate encoding, independent of vendor intent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HdrExportProfile {
     #[default]
@@ -147,12 +146,10 @@ impl std::str::FromStr for HdrExportProfile {
     }
 }
 
-/// Output container selected for a conversion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OutputContainer {
     #[default]
     Heif,
-    /// Two-image JPEG with an MPF index and ISO 21496-1 APP2 carriers.
     Jpeg,
 }
 
@@ -180,7 +177,6 @@ impl AppleFeatureRequest {
     }
 }
 
-/// Container choice for Live Photos; ordinary still/video policy is unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LivePhotoOutput {
     #[default]
@@ -200,22 +196,17 @@ impl std::str::FromStr for LivePhotoOutput {
     }
 }
 
-/// Motion Photo export destination. This does not alter still-image HDR policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MotionOutputTarget {
     ApplePair,
     ApplePvt,
-    /// Resolve to the matching Google container after inspecting the still bytes.
     GoogleAuto,
     GoogleJpeg,
     GoogleHeic,
 }
 
-/// Video-container handling for Google Motion Photo exports.
-/// The video container and encoded samples are always preserved unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MotionVideoCompatibility {
-    /// Copy the complete video container unchanged, regardless of its brand.
     #[default]
     Preserve,
 }
@@ -252,19 +243,12 @@ pub struct ConversionRequest {
     pub output: OutputIntent,
     pub hdr_profile: HdrExportProfile,
     pub container: OutputContainer,
-    /// Write the registered APP8 declaration into a two-image JPEG. The second
-    /// offset's coordinate rule is not yet confirmed by an independent
-    /// producer sample, so this stays opt-in.
     pub registered_jpeg_metadata: bool,
     pub apple_features: AppleFeatureRequest,
     pub live_photo_output: LivePhotoOutput,
 }
 
 impl ConversionRequest {
-    /// Product intent for output that remains recognizable by OPPO Gallery.
-    ///
-    /// Source layout, routing bits, camera-tail handling and codec policy are
-    /// implementation details resolved by the engine/runtime from this intent.
     pub const fn oppo_gallery_compatible() -> Self {
         Self {
             output: OutputIntent::OppoGallery,
@@ -373,12 +357,9 @@ impl GainMapEncoderCapabilities {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConversionAnalysis {
     pub gain_map: GainMapSourceProfile,
-    /// HDR metadata the source declares for the image that will be
-    /// reconstructed. Absent fields stay absent.
     pub hdr_metadata: SourceHdrMetadataFacts,
 }
 
-/// Checked HDR metadata facts read from the source container.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SourceHdrMetadataFacts {
     pub static_metadata: xdremux_metadata::HdrStaticMetadata,
@@ -391,18 +372,13 @@ impl SourceHdrMetadataFacts {
     }
 }
 
-/// Which image the planned HDR metadata describes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum HdrMetadataOrigin {
-    /// The source declared no HDR metadata for the reconstructed image.
     #[default]
     Absent,
-    /// The source declared the metadata for the image this conversion
-    /// reconstructs. Values are copied, not regenerated.
     Source,
 }
 
-/// HDR metadata carriers the output must declare for its derived HDR image.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HdrMetadataPlan {
     pub static_metadata: xdremux_metadata::HdrStaticMetadata,
@@ -646,10 +622,6 @@ pub fn plan_conversion(
         return Err(PlannerError::MissingOperationCapabilities(missing));
     }
 
-    // The conversion reconstructs the same alternate image: the compressed base
-    // is preserved and the Gain Map keeps its declared parameters. Source
-    // metadata therefore keeps describing the output. Values are copied, never
-    // regenerated, and absence stays absence.
     let hdr_metadata = HdrMetadataPlan {
         static_metadata: analysis.hdr_metadata.static_metadata.clone(),
         registered_metadata: analysis.hdr_metadata.registered_metadata.clone(),

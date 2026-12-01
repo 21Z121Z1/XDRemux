@@ -1,4 +1,3 @@
-//! CLI presentation only. Never pass a Language into product/runtime/format crates.
 use clap::Command;
 use std::ffi::{OsStr, OsString};
 
@@ -40,9 +39,6 @@ impl Language {
     }
 }
 
-/// Preselect help/error language without consuming or rewriting arguments.
-/// Clap remains authoritative for syntax, conflicts, and unsupported values.
-/// Arguments following `--` and non-Unicode file names stay opaque.
 pub(crate) fn resolve(
     args: &[OsString],
     mut environment: impl FnMut(&str) -> Option<OsString>,
@@ -76,8 +72,6 @@ pub(crate) fn resolve(
     Language::En
 }
 
-/// Translate descriptions before clap renders usage, never by replacing output
-/// substrings (which could change a user's file name, an enum, or JSON).
 pub(crate) fn command(mut command: Command, language: Language) -> Command {
     if language == Language::En {
         return command;
@@ -212,7 +206,6 @@ fn localize(command: &mut Command) {
     *command = localized;
 }
 
-// Both literals live at the call site, preserving Rust format! capture hygiene.
 macro_rules! message {
     ($language:expr, $en:literal, $zh:literal $(, $arg:expr)* $(,)?) => {
         match $language {

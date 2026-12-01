@@ -1,30 +1,16 @@
-//! Absolute luminance calibration for an explicit offline display target.
-//!
-//! Relative linear reconstruction has no absolute meaning by itself. This
-//! module applies a caller-declared reference white and peak, records the
-//! clipping it performed, and encodes PQ codes for that absolute luminance.
-//!
-//! It does not query a display, select a tone curve, apply the HLG OOTF, or
-//! execute dynamic metadata. A PQ code from this module describes a luminance,
-//! not a display result.
 use crate::dual_layer::encode_pq;
 use crate::error::{HdrError, Result};
 
-/// Largest luminance that PQ can represent, in cd/m².
 pub const PQ_PEAK_NITS: f64 = 10_000.0;
 
 fn invalid(message: impl Into<String>) -> HdrError {
     HdrError::invalid("display target", message)
 }
 
-/// Explicit target parameters. No value is inferred from a device.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AbsoluteDisplayTarget {
-    /// Luminance that relative linear `1.0` denotes.
     pub reference_white_nits: f64,
-    /// Highest luminance the target can show.
     pub peak_nits: f64,
-    /// Lowest luminance the target can show.
     pub black_nits: f64,
 }
 
@@ -51,20 +37,13 @@ impl AbsoluteDisplayTarget {
     }
 }
 
-/// What the calibration did to the samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CalibrationReport {
     pub sample_count: usize,
-    /// Components above the target peak, clamped to it.
     pub clipped_above_peak: usize,
-    /// Components below the target black, clamped to it.
     pub clipped_below_black: usize,
 }
 
-/// Calibrate relative linear components to absolute luminance.
-///
-/// A component above the target peak or below its black level is clamped and
-/// counted. Nothing else changes the value.
 pub fn calibrate_relative_linear(
     samples: &[f32],
     target: &AbsoluteDisplayTarget,
@@ -98,7 +77,6 @@ pub fn calibrate_relative_linear(
     ))
 }
 
-/// Encode absolute luminance as PQ codes normalized to 10,000 cd/m².
 pub fn encode_pq_nits(nits: &[f64]) -> Result<Vec<f64>> {
     let mut codes = Vec::with_capacity(nits.len());
     for value in nits {
@@ -110,7 +88,6 @@ pub fn encode_pq_nits(nits: &[f64]) -> Result<Vec<f64>> {
     Ok(codes)
 }
 
-/// Calibrate relative linear components and encode them as PQ codes.
 pub fn relative_linear_to_pq(
     samples: &[f32],
     target: &AbsoluteDisplayTarget,
@@ -146,7 +123,6 @@ mod tests {
 
     #[test]
     fn pq_codes_match_fixed_reference_values() {
-        // Fixed vectors for absolute luminance, independent of this module.
         for (nits, expected) in [
             (100.0, 0.508_078_421_517_394_9),
             (203.0, 0.580_688_881_041_607_8),
@@ -175,7 +151,6 @@ mod tests {
     #[test]
     fn relative_linear_to_pq_combines_both_steps() {
         let (codes, report) = relative_linear_to_pq(&[1.0, 0.0], &target()).unwrap();
-        // 203 nits at the fixed reference value, and PQ black for zero.
         assert!((codes[0] - 0.580_688_881_041_607_8).abs() < 1e-12);
         assert!(codes[1] > 0.0 && codes[1] < 1e-6);
         assert_eq!(report.sample_count, 2);

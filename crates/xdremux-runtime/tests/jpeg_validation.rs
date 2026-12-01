@@ -1,6 +1,3 @@
-//! The validate entry point must read a published two-image JPEG, report its
-//! carriers, and reconstruct the same HDR image as the HEIF export of the same
-//! source.
 mod common;
 use common::{fixture_bytes as fixture, unique_dir as common_unique_dir};
 
@@ -56,8 +53,6 @@ fn jpeg_validation_reports_carriers_and_reconstructs_the_exported_hdr() {
     assert_eq!(decoded.width, usize::from(report.base_width));
     assert_eq!(decoded.height, usize::from(report.base_height));
 
-    // The JPEG export re-encodes both images. Its reconstruction must still
-    // match the HEIF export of the same source within the JPEG loss budget.
     let jpeg_hdr = reconstruct_dual_layer_jpeg_hdr(&jpeg.bytes).expect("JPEG reconstruction");
     let heif_hdr =
         reconstruct_hdr_gain_map(&heif.bytes, HdrTransfer::Pq).expect("HEIF reconstruction");
@@ -69,9 +64,6 @@ fn jpeg_validation_reports_carriers_and_reconstructs_the_exported_hdr() {
     let mut relative_errors = Vec::with_capacity(jpeg_hdr.samples.len());
     for (a, b) in jpeg_hdr.samples.iter().zip(&heif_hdr.samples) {
         let difference = f64::from((a - b).abs());
-        // Relative error uses a quarter of SDR white as its floor: near-black
-        // samples would otherwise dominate with an insignificant absolute
-        // difference.
         let scale = f64::from(a.abs().max(b.abs())).max(0.25);
         total_relative += difference / scale;
         total_absolute += difference;
@@ -107,7 +99,6 @@ fn jpeg_validation_reports_carriers_and_reconstructs_the_exported_hdr() {
 fn a_plain_single_image_jpeg_is_not_reported_as_dual_layer() {
     let work = common_unique_dir("jpeg-validation");
     let path = work.join("plain.jpg");
-    // A one-image JPEG with no MPF index.
     let source = fixture("motion-photo/samsung/jpeg-ultrahdr-01.jpg");
     let first = xdremux_format::scan_jpeg_image_at(&source, 0).unwrap();
     fs::write(&path, &source[first.range]).unwrap();

@@ -3,16 +3,11 @@ import Foundation
 import ImageIO
 import Vision
 
-/// One factual Vision classification observation. The adapter reports the
-/// framework identifier and confidence verbatim; XDRemux semantic grouping is
-/// Rust-owned product policy.
 struct VisionClassificationObservationFacts: Encodable {
     let identifier: String
     let confidence: Double
 }
 
-/// Factual `VNClassifyImageRequest` output for the Rust-owned Photographic
-/// Styles scene policy. No XDRemux categories or thresholds live in Swift.
 struct VisionSceneClassificationFacts: Encodable {
     let observations: [VisionClassificationObservationFacts]
     let requestClass: String

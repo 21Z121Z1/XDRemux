@@ -1,8 +1,3 @@
-//! Multi-Picture Format index (APP2 `MPF`) for a dual-layer JPEG.
-//!
-//! The index is a TIFF structure whose data offsets are relative to the TIFF
-//! header, not to the JPEG file or the APP2 marker. Readers and writers here
-//! keep that origin explicit.
 use std::ops::Range;
 
 use crate::error::{FormatError, Result};
@@ -10,11 +5,7 @@ use crate::error::{FormatError, Result};
 pub const MPF_APP2_IDENTIFIER: &[u8] = b"MPF\0";
 pub const MP_ENTRY_BYTES: usize = 16;
 pub const MPF_VERSION: [u8; 4] = *b"0100";
-/// Attribute word of the primary image in real dual-layer JPEG producers.
 pub const MP_ATTR_PRIMARY_IMAGE: u32 = 0x0003_0000;
-/// Attribute word of the dependent gain-map image in real dual-layer JPEG
-/// producers. A reader must confirm the ISO metadata and the image order
-/// instead of trusting this word alone.
 pub const MP_ATTR_GAIN_MAP_IMAGE: u32 = 0;
 
 const TAG_VERSION: u16 = 0xb000;
@@ -81,10 +72,6 @@ fn bounded<'a>(data: &'a [u8], range: Range<usize>, context: &str) -> Result<&'a
         })
 }
 
-/// Read the MP index from the TIFF payload that follows `MPF\0`.
-///
-/// Both byte orders are supported. Every offset is bounded by the TIFF payload,
-/// and the entry count must agree with the declared image count.
 pub fn parse_mp_index(tiff: &[u8]) -> Result<MpIndex> {
     let endian = match tiff.get(..2) {
         Some(b"II") => Endian::Little,
@@ -171,12 +158,10 @@ pub fn parse_mp_index(tiff: &[u8]) -> Result<MpIndex> {
     })
 }
 
-/// Length of the APP2 payload that carries an index for `entry_count` images.
 pub fn mp_index_payload_len(entry_count: usize) -> Result<usize> {
     let entry_bytes = entry_count
         .checked_mul(MP_ENTRY_BYTES)
         .ok_or_else(|| invalid("MPEntry length overflows"))?;
-    // TIFF header, one IFD with three entries and its next-IFD field, then data.
     MPF_APP2_IDENTIFIER
         .len()
         .checked_add(8 + 2 + 3 * 12 + 4)
@@ -184,7 +169,6 @@ pub fn mp_index_payload_len(entry_count: usize) -> Result<usize> {
         .ok_or_else(|| invalid("MPF payload length overflows"))
 }
 
-/// Build the APP2 payload (`MPF\0` plus TIFF) for the given entries.
 pub fn make_mp_index_payload(entries: &[MpEntry]) -> Result<Vec<u8>> {
     if entries.is_empty() {
         return Err(invalid("MPF requires at least one image entry"));
@@ -201,17 +185,14 @@ pub fn make_mp_index_payload(entries: &[MpEntry]) -> Result<Vec<u8>> {
     tiff.extend_from_slice(&42_u16.to_le_bytes());
     tiff.extend_from_slice(&ifd_offset.to_le_bytes());
     tiff.extend_from_slice(&3_u16.to_le_bytes());
-    // MPFVersion: four undefined bytes stored inline.
     tiff.extend_from_slice(&TAG_VERSION.to_le_bytes());
     tiff.extend_from_slice(&TIFF_TYPE_UNDEFINED.to_le_bytes());
     tiff.extend_from_slice(&4_u32.to_le_bytes());
     tiff.extend_from_slice(&MPF_VERSION);
-    // NumberOfImages: one LONG stored inline.
     tiff.extend_from_slice(&TAG_IMAGE_COUNT.to_le_bytes());
     tiff.extend_from_slice(&TIFF_TYPE_LONG.to_le_bytes());
     tiff.extend_from_slice(&1_u32.to_le_bytes());
     tiff.extend_from_slice(&count.to_le_bytes());
-    // MPEntry: undefined bytes at an offset from the TIFF header.
     tiff.extend_from_slice(&TAG_ENTRIES.to_le_bytes());
     tiff.extend_from_slice(&TIFF_TYPE_UNDEFINED.to_le_bytes());
     tiff.extend_from_slice(
@@ -220,7 +201,7 @@ pub fn make_mp_index_payload(entries: &[MpEntry]) -> Result<Vec<u8>> {
             .to_le_bytes(),
     );
     tiff.extend_from_slice(&entries_offset.to_le_bytes());
-    tiff.extend_from_slice(&0_u32.to_le_bytes()); // no next IFD
+    tiff.extend_from_slice(&0_u32.to_le_bytes());
     for entry in entries {
         tiff.extend_from_slice(&entry.attributes.to_le_bytes());
         tiff.extend_from_slice(&entry.image_size.to_le_bytes());
@@ -233,7 +214,6 @@ pub fn make_mp_index_payload(entries: &[MpEntry]) -> Result<Vec<u8>> {
     if payload.len() != mp_index_payload_len(entries.len())? {
         return Err(invalid("MPF payload length disagrees with its layout"));
     }
-    // Round-trip the bytes so a writer defect cannot publish a bad index.
     parse_mp_index(&payload[MPF_APP2_IDENTIFIER.len()..])?;
     Ok(payload)
 }
@@ -274,7 +254,6 @@ mod tests {
 
     #[test]
     fn version_bytes_match_a_real_producer_index() {
-        // Little-endian TIFF with the same tags as a real dual-layer JPEG.
         let payload = make_mp_index_payload(&entries()).unwrap();
         assert_eq!(&payload[4..6], b"II");
         assert_eq!(
@@ -288,7 +267,6 @@ mod tests {
     fn rejects_inconsistent_counts_and_truncation() {
         let payload = make_mp_index_payload(&entries()).unwrap();
         let mut bad = payload.clone();
-        // NumberOfImages is the inline value of the second IFD entry.
         bad[4 + 10 + 12 + 8..4 + 10 + 12 + 12].copy_from_slice(&3_u32.to_le_bytes());
         assert!(parse_mp_index(&bad[4..]).is_err());
         for end in 4..payload.len() {

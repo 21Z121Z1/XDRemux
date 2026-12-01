@@ -50,10 +50,8 @@ pub struct BatchPlanOptions {
     pub cinematic_output: bool,
     pub photographic_styles: bool,
     pub live_photo_output: LivePhotoOutput,
-    /// Android targets use one MP-suffixed output, not an Apple pair.
     pub motion_target: Option<MotionOutputTarget>,
     pub motion_video_compatibility: MotionVideoCompatibility,
-    /// Included in the Android checkpoint key so vendor metadata policies do not reuse each other.
     pub target: Option<ConversionTarget>,
 }
 
@@ -62,11 +60,8 @@ pub struct BatchExecutionOptions {
     pub checkpoint_path: Option<PathBuf>,
     pub reuse_existing: bool,
     pub jobs: usize,
-    /// Resolved Apple capability helper for Rust-owned Apple feature intents.
-    /// The public CLI supplies this only for a packaged macOS deployment.
     pub apple_adapter_executable: Option<PathBuf>,
     pub motion_target: Option<MotionOutputTarget>,
-    /// Destination profile, resolved per asset rather than across a mixed batch.
     pub target: Option<ConversionTarget>,
     pub motion_video_compatibility: MotionVideoCompatibility,
 }
@@ -135,8 +130,6 @@ pub struct BatchSuccess {
     pub outputs: Vec<PathBuf>,
     pub kind: BatchAssetKind,
     pub disposition: BatchSuccessDisposition,
-    /// Known source resources omitted by this conversion. Reused pairs have
-    /// no new conversion report, so their count remains unknown.
     pub omitted_resource_count: Option<usize>,
 }
 
@@ -206,9 +199,6 @@ fn publish_new_batch_output(
         .tempfile_in(parent)
         .map_err(|error| RuntimeError::external("batch staging", error))?
         .into_temp_path();
-    // Converters atomically replace this private path. Close the original
-    // handle first, then publish the resulting inode without replacing a
-    // destination that may have appeared since planning or the preflight.
     convert(staged.as_ref())?;
     staged
         .persist_noclobber(output)
@@ -304,11 +294,6 @@ fn video_compatibility_name(policy: MotionVideoCompatibility) -> &'static str {
     }
 }
 
-/// Plan all batch outputs before the first conversion write.
-///
-/// When provenance reuse is enabled, a prior output path is reclaimed only if the
-/// source size+SHA-256 still matches the durable checkpoint. Actual HEIC/MOV
-/// identifier validation remains an execution-time requirement before reuse.
 pub fn plan_batch_items(inputs: &[PathBuf], options: &BatchPlanOptions) -> Result<Vec<BatchItem>> {
     if options.cinematic_output
         && (options.reuse_existing

@@ -111,7 +111,6 @@ pub(super) struct AppleVideoToolboxMain10Encode<'a> {
     pub width: u32,
     pub height: u32,
     pub bytes_per_row: u32,
-    /// Bits per RGB component in the input file. Styles sends 16-bit Apple Log codes.
     pub component_bits: u32,
     pub quality: f64,
     pub frame_count: Option<usize>,

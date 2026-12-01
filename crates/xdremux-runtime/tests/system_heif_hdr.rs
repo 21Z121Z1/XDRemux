@@ -4,10 +4,6 @@ use std::path::PathBuf;
 
 use xdremux_runtime::PortableRuntime;
 
-/// Core Image gain-map round trip for a tiny even raster.
-///
-/// Product CI does not set the adapter variable, so this test returns without
-/// calling the encoder there. The system HEIF workflow sets the variable.
 #[test]
 fn system_encoder_round_trips_a_small_linear_hdr_pair() {
     let Some(executable) = std::env::var_os("XDREMUX_APPLE_ADAPTER_TEST_EXECUTABLE") else {

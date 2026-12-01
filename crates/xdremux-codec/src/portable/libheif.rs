@@ -24,8 +24,6 @@ const GRID: FourCC = FourCC::new(*b"grid");
 const DIMG: FourCC = FourCC::new(*b"dimg");
 
 pub(super) fn checked_libheif() -> Result<&'static LibHeif> {
-    // libheif owns one plugin registry per process. Keep it alive across
-    // parallel encodes, decodes and metadata reads, including context teardown.
     static LIBHEIF: OnceLock<LibHeif> = OnceLock::new();
     static INIT: Mutex<()> = Mutex::new(());
     if let Some(lib) = LIBHEIF.get() {
@@ -47,9 +45,6 @@ impl LibHeifProvider {
         Self
     }
 
-    /// Decode a selected item in coded coordinates, retaining 8..16-bit sample
-    /// precision. Color conversion here only undoes the codec's YCbCr packing;
-    /// ICC/gamut/transfer semantics remain with the caller.
     pub fn decode_coded_item_normalized(
         &self,
         source: &[u8],
@@ -135,11 +130,6 @@ impl LibHeifProvider {
         })
     }
 
-    /// Extract the primary HEVC item and its dimensions from a complete HEIF.
-    ///
-    /// This is intentionally a codec-level operation. The caller receives
-    /// only validated compressed-resource facts and remains responsible for
-    /// deciding which ISO-BMFF item graph, if any, should reference them.
     pub fn extract_primary_hevc_resource(&self, source: &[u8]) -> Result<EncodedHevcResource> {
         if source.is_empty() {
             return Err(CodecError::invalid("HEIF resource input is empty"));
@@ -158,12 +148,6 @@ impl LibHeifProvider {
         })
     }
 
-    /// Decode one image item by its ISO-BMFF item ID.
-    ///
-    /// Styles and semantic analysis need the source Gain Map as a separate
-    /// raster while the primary item remains the display base. Keeping item
-    /// selection here avoids making the runtime guess through the primary
-    /// image API or reimplementing libheif's grid decoder.
     pub fn decode_item_raster(
         &self,
         source: &[u8],
@@ -262,14 +246,6 @@ impl LibHeifProvider {
         })
     }
 
-    /// Decode the primary item as 8-bit sRGB for a disclosed SDR JPEG.
-    ///
-    /// Pixels come from the coded YCbCr planes. This program applies one
-    /// admitted sRGB or Display P3 transform. libheif's interleaved RGB is
-    /// only a witness: on a build without LCMS it matches the YCbCr codes,
-    /// and on a build with LCMS it should match that one transform. Neither
-    /// result is transformed again. `irot` is applied. The source Orientation
-    /// tag is not returned.
     pub fn decode_sdr_display_rgb8(&self, source: &[u8]) -> Result<Raster8> {
         if source.is_empty() {
             return Err(CodecError::invalid("HEIF decode input is empty"));
@@ -368,7 +344,6 @@ impl LibHeifProvider {
         )
     }
 
-    /// Raw Exif item from the primary image, including the HEIF four-byte TIFF offset.
     pub fn primary_exif_payload(&self, source: &[u8]) -> Result<Option<Vec<u8>>> {
         if source.is_empty() {
             return Ok(None);
@@ -639,15 +614,8 @@ fn encode_tile_container(
         encoder
             .set_parameter_value("chroma", EncoderParameterValue::String(chroma.to_owned()))
             .map_err(CodecError::libheif)?;
-        // Parameter readback is not a stable libheif cross-version contract.
-        // The emitted hvcC is parsed and validated after encoding instead.
     }
 
-    // libheif's default RGB conversion is BT.601 YCbCr, full range. The
-    // final HEIF gain item declares (2, 2, 6), while the encoder's VUI may
-    // retain its default sRGB primaries/transfer. Those fields are not the
-    // gain application or alternate-image colorimetry. The final-file pixel
-    // regression checks both supported RGB chroma layouts against this contract.
     let mut context = HeifContext::new().map_err(CodecError::libheif)?;
     context
         .encode_image(&image, &mut encoder, None)
@@ -1254,8 +1222,6 @@ mod tests {
 
     #[test]
     fn gain_ramp_quantization_and_hevc_error_stay_within_the_measured_budget() {
-        // This measures the gain branch, including 8-bit quantization and the
-        // actual quality-90 codec. It is not a native HDR-rendering assertion.
         let (w, h) = (93_u32, 71_u32);
         let mut ideal = Vec::new();
         for y in 0..h {
@@ -1433,8 +1399,6 @@ mod tests {
             }
             max_independent = max_independent.max(independent_delta);
         }
-        // Pillow 13 LittleCMS, relative colorimetric, on this file's ICC.
-        // These are not the product's own return values.
         let pillow = [
             (0u32, 0u32, [144, 138, 117]),
             (100, 100, [148, 143, 130]),
@@ -1535,9 +1499,6 @@ mod tests {
     }
 
     fn patch_sps_transfer(bytes: &[u8], transfer: u8) -> Vec<u8> {
-        // libheif 1.17 / x265 writes this 16x16 Main Still Picture SPS with
-        // transfer 13 at a fixed byte pair. Replacing those two bytes keeps
-        // the NAL length and does not add an emulation-prevention sequence.
         let original = [0xe0, 0x21, 0xa0, 0xc0];
         let offset = bytes
             .windows(original.len())

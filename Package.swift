@@ -9,8 +9,6 @@ let package = Package(
         .macOS("27.0")
     ],
     products: [
-        // The Rust workspace owns the product stack. Swift publishes only the
-        // framework adapter needed by the Rust runtime.
         .executable(name: "xdremux-apple-adapter", targets: ["XDRemuxAppleAdapter"])
     ],
     dependencies: [],
@@ -24,9 +22,6 @@ let package = Package(
                 .linkedFramework("Metal"), .linkedFramework("CoreMedia")
             ]
         ),
-        // Process boundary for Apple-only framework calls. The adapter is
-        // dependency-free from product business modules so its build graph
-        // matches the final architecture.
         .executableTarget(
             name: "XDRemuxAppleAdapter",
             dependencies: ["XDStylesNative", "XDCinematicNative", "XDTextureNative"],

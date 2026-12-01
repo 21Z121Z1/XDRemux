@@ -1,12 +1,5 @@
 #![cfg(target_os = "macos")]
 
-//! Opt-in native verification of the Mac Styles key-3 consumer.
-//!
-//! Supply `XDREMUX_STYLES_TEST_INPUT` and
-//! `XDREMUX_APPLE_ADAPTER_TEST_EXECUTABLE` to run against an original Styles
-//! HEIF. `XDREMUX_STYLES_TEST_GENERATED_INPUT` optionally checks a final
-//! `--apple-styles` artifact as well. Private media remains outside Git.
-
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -121,8 +114,6 @@ fn native_curve(
     (wire, values)
 }
 
-// The reference is the independently measured Mac wire contract. It deliberately
-// retains a sub-white endpoint, uses 65535, and performs no half quantization.
 fn expected_nodes(wire: &[u8]) -> Vec<f32> {
     assert_eq!(wire.len(), 516);
     assert_eq!(u16::from_le_bytes([wire[0], wire[1]]), 257);

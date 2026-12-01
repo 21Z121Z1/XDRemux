@@ -1,9 +1,5 @@
 use crate::{HdrError, ResolvedScale, Result};
 
-/// Tightly packed scene-linear RGB in the caller's gain-map application primaries.
-///
-/// Samples are relative luminance in the base image's linear encoding. This
-/// buffer does not carry a nit calibration or a transfer function.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneLinearRgb {
     pub width: usize,
@@ -11,7 +7,6 @@ pub struct SceneLinearRgb {
     pub samples: Vec<f32>,
 }
 
-/// 8-bit gain-map codes. One channel is monochrome; three channels are RGB.
 #[derive(Debug, Clone, Copy)]
 pub struct GainMapCodes<'a> {
     pub width: usize,
@@ -21,8 +16,6 @@ pub struct GainMapCodes<'a> {
     pub data: &'a [u8],
 }
 
-/// One ISO 21496-1 / Apple tmap channel after the product has stored the
-/// minimum and maximum as log2 boosts.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct IsoGainChannel {
     pub minimum_log2: f64,
@@ -32,21 +25,12 @@ pub struct IsoGainChannel {
     pub alternate_offset: f64,
 }
 
-/// Gain-map application for a scene-linear alternate image.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct IsoGainApplication {
     pub channels: [IsoGainChannel; 3],
-    /// ISO 21496-1 weight on the log2 gain. The full alternate uses 1 or -1.
     pub weight: f64,
 }
 
-/// ISO 21496-1 application weight for a target log2 headroom.
-///
-/// Headrooms are already log2 values, matching [`ResolvedScale`]. The full
-/// alternate image is the target whose headroom equals `alternate_headroom`,
-/// which produces weight 1 or -1 according to the headroom direction. A target
-/// between the base and alternate headrooms scales the log2 gain and does not
-/// resample it.
 pub fn iso21496_application_weight(
     base_headroom: f64,
     alternate_headroom: f64,
@@ -72,7 +56,6 @@ pub fn iso21496_application_weight(
     Ok(span.signum() * ((target_headroom - base_headroom) / span).clamp(0.0, 1.0))
 }
 
-/// Parameters that reconstruct the full alternate image described by `scale`.
 pub fn iso_gain_application_for_alternate(scale: &ResolvedScale) -> Result<IsoGainApplication> {
     let weight = iso21496_application_weight(
         scale.base_headroom,
@@ -116,22 +99,6 @@ pub fn iso_gain_application_for_alternate(scale: &ResolvedScale) -> Result<IsoGa
     Ok(IsoGainApplication { channels, weight })
 }
 
-/// Apply one gain-map code to one scene-linear SDR sample.
-///
-/// The code is the stored gain-map sample in \[0, 1\], already resampled.
-/// Interpolation belongs in this code domain. Converting to a linear gain
-/// before interpolation does not match the ISO / `_flexMap` application.
-///
-/// ```text
-/// shaped = code ^ (1 / gamma)
-/// log2_gain = minimum_log2 + shaped * (maximum_log2 - minimum_log2)
-/// hdr = exp2(weight * log2_gain) * (sdr + base_offset) - alternate_offset
-/// ```
-///
-/// `1 / gamma` is the ISO 21496-1 and libultrahdr decode exponent and the
-/// `invGamma` argument of CoreImage `_flexMap` on macOS 26A434. Encoding a
-/// gain map raises the normalized log boost to `gamma`; applying it inverts
-/// that exponent.
 pub fn apply_iso_gain_sample(
     sdr_linear: f64,
     gain_code: f64,
@@ -169,11 +136,6 @@ pub fn apply_iso_gain_sample(
     Ok(hdr)
 }
 
-/// Reconstruct scene-linear HDR at the SDR image's resolution.
-///
-/// Each base pixel samples the gain map bilinearly in code space, then
-/// [`apply_iso_gain_sample`] runs. The gain map is not resized as a linear
-/// gain, and the SDR image is not resized before the gain is applied.
 pub fn reconstruct_scene_linear_hdr(
     sdr: &SceneLinearRgb,
     gain_map: GainMapCodes<'_>,
@@ -224,11 +186,6 @@ pub fn reconstruct_scene_linear_hdr(
     })
 }
 
-/// Even-rounded fit used by the Styles Linear Thumbnail.
-///
-/// The longer edge is at most `maximum_edge`, both edges are even, and the
-/// aspect ratio follows the source. A source that is already small stays at
-/// its even-rounded size instead of being enlarged to the maximum.
 pub fn fitted_even_dimensions(
     width: usize,
     height: usize,
@@ -249,12 +206,6 @@ pub fn fitted_even_dimensions(
     Ok((target_width, target_height))
 }
 
-/// Area (box) resample in linear light.
-///
-/// Each destination pixel is the coverage-weighted mean of the source pixels
-/// inside its footprint. This is the resize that follows full-resolution HDR
-/// reconstruction. It is not a nearest-neighbor pick and it is not applied to
-/// the encoded SDR or the gain-map codes.
 pub fn area_resize_linear_rgb(image: &SceneLinearRgb, maximum_edge: u32) -> Result<SceneLinearRgb> {
     validate_linear(image)?;
     let (target_width, target_height) =
@@ -475,7 +426,6 @@ mod tests {
         let hdr = apply_iso_gain_sample(0.25, 0.5, &identity, 1.0).unwrap();
         assert!((hdr - 0.25 * 2.0_f64.powf(0.5)).abs() < 1e-12);
 
-        // gamma 2 decodes with exponent 1/2. code 0.25 becomes 0.5, not 0.0625.
         let curved = channel(2.0, 0.0, 0.0);
         let curved_hdr = apply_iso_gain_sample(0.25, 0.25, &curved, 1.0).unwrap();
         assert!((curved_hdr - 0.25 * 2.0_f64.sqrt()).abs() < 1e-12);
@@ -583,8 +533,6 @@ mod tests {
         assert!((red(2) - 0.2 * 2.0_f64.powf(0.75)).abs() < 1e-6);
         assert!((red(3) - 1.6).abs() < 1e-6);
 
-        // The same codes converted to linear gain and then interpolated do not
-        // match the code-space upsample at the interior pixels.
         let linear_gain_at = |fraction: f64| (1.0 - fraction) * 1.0 + fraction * 2.0;
         assert!((red(1) - 0.2 * linear_gain_at(0.25)).abs() > 1e-3);
     }
@@ -610,8 +558,6 @@ mod tests {
             &application(offsets, 1.0),
         )
         .unwrap();
-        // Equal offsets cancel only where the gain is 1. Code 0 stays at black;
-        // code 1 lifts the 1/64 offset by one stop and then subtracts it again.
         let near_black = |x: usize, y: usize| f64::from(hdr.samples[(y * 2 + x) * 3]);
         assert!(near_black(0, 0).abs() < 1e-6);
         assert!(near_black(1, 1).abs() < 1e-6);
@@ -690,8 +636,6 @@ mod tests {
         .unwrap();
         let thumbnail = area_resize_linear_rgb(&full, 2).unwrap();
         assert_eq!(thumbnail.samples[0], 1.0_f32);
-        // Nearest 2x2 from the SDR would have kept only the white samples and
-        // produced 2 at this pixel.
         assert_ne!(thumbnail.samples[0], 2.0_f32);
     }
 

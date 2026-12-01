@@ -5,16 +5,24 @@ use clap::Args;
 
 #[derive(Debug, Args)]
 pub(super) struct ReconstructStylesArgs {
-    /// Original HEIC/HEIF containing Styles metadata, delta map and Linear Thumbnail. Repeat for a batch.
+    #[arg(
+        help = "Original HEIC/HEIF containing Styles metadata, delta map and Linear Thumbnail. Repeat for a batch."
+    )]
     #[arg(long = "input", required = true, value_name = "FILE")]
     inputs: Vec<PathBuf>,
-    /// Each source gets a new bundle inside this directory. Existing bundles are never replaced.
+    #[arg(
+        help = "Each source gets a new bundle inside this directory. Existing bundles are never replaced."
+    )]
     #[arg(long, value_name = "DIR")]
     output_dir: PathBuf,
-    /// Limit processing and Gain Map long edge; zero uses native pixels. SDR always retains source resolution.
+    #[arg(
+        help = "Limit processing and Gain Map long edge; zero uses native pixels. SDR always retains source resolution."
+    )]
     #[arg(long, default_value_t = 0, value_name = "PIXELS")]
     max_edge: u32,
-    /// Render a separate HDR display target using decomposed tonal and color methods at 2x, 4x or 8x.
+    #[arg(
+        help = "Render a separate HDR display target using decomposed tonal and color methods at 2x, 4x or 8x."
+    )]
     #[arg(long, value_parser = parse_display_headroom, value_name = "MULTIPLIER")]
     display_headroom: Option<u32>,
 }

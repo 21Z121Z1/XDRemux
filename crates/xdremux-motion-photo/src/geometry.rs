@@ -1,4 +1,3 @@
-//! XDRemux presentation policy. This module is not part of LibLivePhoto.
 use crate::OppoMetadata;
 const LEGACY_COLOROS16_EIS_COMPENSATION_SCALE: f64 = 0.90;
 fn invert3(matrix: [f64; 9]) -> Option<[f64; 9]> {
@@ -106,7 +105,6 @@ pub fn oppo_live_photo_transform(metadata: &OppoMetadata) -> Option<[f64; 9]> {
     }
 }
 
-/// Preserve the existing XDRemux presentation policy at the product boundary.
 pub fn presentation_geometry(
     metadata: Option<&OppoMetadata>,
 ) -> liblivephoto::apple::GeometryMetadata {
@@ -127,7 +125,6 @@ pub fn presentation_geometry(
     }
 }
 
-/// Legacy XDRemux API. Exact time is used by the runtime facade path.
 pub fn write_live_photo_movie(
     source: &[u8],
     identifier: &str,

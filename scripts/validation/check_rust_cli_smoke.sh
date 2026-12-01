@@ -26,7 +26,6 @@ out = Path(sys.argv[1])
 def box(kind: bytes, payload: bytes) -> bytes:
     return struct.pack(">I4s", len(payload) + 8, kind) + payload
 
-# This header vector exercises container probing; it does not test decoding.
 mvhd = bytes(12) + struct.pack(">II", 1000, 2000) + bytes(80)
 tkhd = bytes(12) + struct.pack(">I", 1) + bytes(68)
 mdhd = bytes(12) + struct.pack(">II", 1000, 2000) + bytes(4)
@@ -114,9 +113,6 @@ for command in convert batch; do
     fi
 done
 
-# Exercise the public OPPO Gallery intent through the actual CLI, not only the
-# runtime API. This fixture also proves source generation is inferred rather
-# than supplied by a family override.
 test -s "$OPPO_SOURCE"
 cargo run --locked --quiet -p xdremux-cli -- convert \
     --input "$OPPO_SOURCE" \

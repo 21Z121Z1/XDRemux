@@ -9,8 +9,6 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
             .any(|window| window == needle)
 }
 
-/// Detects only capabilities backed by container evidence that the existing
-/// The shared classification contract used by product and research fixtures.
 pub fn detect_capabilities(data: &[u8]) -> BTreeSet<PhotoCapability> {
     let mut capabilities = BTreeSet::new();
     let has_private_gain_map = contains_bytes(data, br#""local.uhdr.gainmap.data""#)

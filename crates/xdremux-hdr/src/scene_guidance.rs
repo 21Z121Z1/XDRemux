@@ -1,5 +1,3 @@
-//! Base-guided suppression of unsupported gain structure on flat surfaces.
-//! The gain is regularized; full-resolution primary RGB is never blurred.
 use crate::{HdrError, Result};
 
 #[derive(Debug, Clone, Copy)]
@@ -88,7 +86,6 @@ pub(super) fn validate(policy: SceneGuidancePolicy) -> Result<()> {
     Ok(())
 }
 
-// Fractional area integration in linear luminance, before taking logarithms.
 fn area(input: &[f32], w: usize, h: usize, aw: usize, ah: usize) -> Vec<f32> {
     let mut output = vec![0.; aw * ah];
     for y in 0..ah {
@@ -118,9 +115,6 @@ struct DetailModel {
     correlation: f32,
 }
 
-// Account for a small unknown thumbnail blur before estimating contrast.
-// Fitting alternate pixels and checking the rest rejects unrelated structure;
-// no shifted model is searched, so registration errors do not become a fit.
 fn detail_models(
     primary: &[Vec<f32>],
     scene: &[f32],
@@ -238,8 +232,6 @@ fn root(parent: &[usize], mut id: usize) -> usize {
     id
 }
 
-// Thin text/rules can split one flat surface into several connected cores.
-// Share their plateau only when proximity, base tone and gain bounds agree.
 fn merge_regions(
     owner: &mut [Option<usize>],
     regions: &mut [Region],
@@ -429,8 +421,6 @@ pub(super) fn adjustment(
         let mut gains = queue.iter().map(|i| data[*i].unwrap()).collect::<Vec<_>>();
         gains.sort_unstable_by(f32::total_cmp);
         let center = gains[gains.len() / 2];
-        // Small aliasing outliers must not invalidate an otherwise reliable
-        // surface. Broad scene differences still fail the support requirement.
         let supported = queue
             .iter()
             .copied()
@@ -498,14 +488,11 @@ pub(super) fn adjustment(
             }
             if let Some(id) = nearest {
                 values[i] = Some(regions[id].gain);
-                // Fill a compatible inner boundary band, then feather the rest.
                 let a = (2. * (1. - (distance as f32).sqrt() / feather as f32)).clamp(0., 1.);
                 strength[i] = a * a * (3. - 2. * a);
             }
         }
     }
-    // A median surface guide removes thin strokes but keeps broad step edges.
-    // It detects undersampled structure; it never replaces the primary pixels.
     let mut surface = log.clone();
     let mut surface_hdr = primary.clone();
     let mut small = vec![false; data.len()];

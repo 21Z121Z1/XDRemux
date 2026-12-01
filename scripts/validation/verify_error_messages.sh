@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-#
-# Error text and help text are product surfaces, so exercise them through the
-# real Rust binary on a real file rather than trusting unit-level string checks.
-#
-# usage: verify_error_messages.sh <proxdr-sample.heic>
 
 set -euo pipefail
 

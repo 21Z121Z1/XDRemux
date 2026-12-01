@@ -132,12 +132,6 @@ fn next_soi(data: &[u8], start: usize) -> Option<usize> {
         .and_then(|relative| start.checked_add(relative))
 }
 
-/// Find the independently self-describing JPEG/R gain map in the static resource.
-///
-/// Android vendor padding can contain thumbnails and arbitrary JPEG-looking data.
-/// The candidate therefore has to be a complete JPEG *and* carry valid Adobe
-/// hdrgm or ISO 21496-1 metadata. A positive Motion Photo directory length is an
-/// additional identity check, never a source of truth for locating the bytes.
 fn validated_gain_jpeg<'a>(
     static_bytes: &'a [u8],
     primary_end: usize,
@@ -267,10 +261,6 @@ fn assemble_jpeg_gain_map(
         ))
         .map_err(|error| RuntimeError::external("Ultra HDR HEVC Gain Map encode", error))?;
 
-    // ISO 21496-1 C.4.7: without an alternate ICC the application primaries
-    // are the base primaries, including when the source flag is zero. The
-    // HEIF writer may choose a new alternate encoding, but must not move the
-    // per-channel gain operation into that new space.
     let use_base_colour_space = gain.metadata.use_base_color_space || alternate_icc.is_none();
     let tmap_payload = gain
         .metadata
@@ -324,8 +314,6 @@ fn assemble_jpeg_gain_map(
 }
 
 fn primary_jpeg_icc(primary: &[u8], iso_colorimetry: bool) -> Result<Option<Vec<u8>>> {
-    // ISO 21496-1 C.4.4 gives Exif ColorSpace=1 precedence over an ICC.
-    // None selects the encoder's standard sRGB ICC without changing RGB codes.
     if iso_colorimetry
         && xdremux_format::jpeg::exif_color_space(primary)
             .map_err(|error| RuntimeError::external("ISO JPEG base colorimetry", error))?
@@ -407,8 +395,6 @@ fn prepare_still(
     }
 }
 
-// This report describes the product's HEIC/MOV output. JPEG/HDR encoding is
-// an explicit XDRemux policy and is not a LibLivePhoto lossless conversion.
 fn product_conversion_report(
     photo: &MotionPhoto<'_>,
     identifier: &str,
@@ -562,8 +548,6 @@ pub(crate) fn convert_motion_photo_file(
     let presentation = match photo.presentation_time() {
         Some(time) => time,
         None => {
-            // The existing product fallback chooses a presentation position.
-            // Its inferred time is not a source-format fact.
             let timescale = asset
                 .containers
                 .iter()
@@ -666,7 +650,6 @@ mod tests {
     #[test]
     fn iso_jpeg_exif_srgb_takes_precedence_over_conflicting_icc() {
         let mut jpeg = vec![0xff, 0xd8];
-        // IFD0 points to an ExifIFD with the SHORT ColorSpace tag set to 1.
         let tiff = b"MM\0*\0\0\0\x08\0\x01\x87\x69\0\x04\0\0\0\x01\0\0\0\x1a\0\0\0\0\0\x01\xa0\x01\0\x03\0\0\0\x01\0\x01\0\0\0\0\0\0";
         let mut exif = b"Exif\0\0".to_vec();
         exif.extend_from_slice(tiff);
@@ -679,13 +662,11 @@ mod tests {
             jpeg.extend(payload);
         }
         jpeg.extend([0xff, 0xd9]);
-        // None selects the primary encoder's explicit standard sRGB profile.
         assert_eq!(primary_jpeg_icc(&jpeg, true).unwrap(), None);
         assert_eq!(
             primary_jpeg_icc(&jpeg, false).unwrap().as_deref(),
             Some(icc.as_slice())
         );
-        // Exif uncalibrated leaves the source ICC in charge for ISO as well.
         let color_value = 12 + 36;
         jpeg[color_value..color_value + 2].copy_from_slice(&[0xff, 0xff]);
         assert_eq!(
@@ -731,7 +712,6 @@ mod tests {
             info[..3].fill(1.);
             info[4..7].fill(4.);
             info[7..10].fill(1.);
-            // A real SDR alternate exercises the decreasing-headroom case.
             info[16] = if is_iso && alternate_icc.is_some() {
                 4.
             } else {
@@ -791,9 +771,6 @@ mod tests {
             let payload =
                 xdremux_format::exif::read_item_payload(&output, location, meta.idat.as_ref())
                     .unwrap();
-            // ISO 21496-1 C.4.7: without an alternate ICC, both application
-            // spaces have the base primaries. A new BT.2020 output must not move
-            // the gain operation into BT.2020.
             assert_eq!(payload[5] & 0x40 != 0, !is_iso || alternate_icc.is_none());
             let entry = meta
                 .ipma

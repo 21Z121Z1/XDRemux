@@ -1,6 +1,3 @@
-//! Admission of ISO alternate ICC profiles without rewriting their color data.
-//! A bounded CMM probe detects missing transforms and CICP contradictions; it
-//! does not certify every rendering intent or every native consumer.
 use std::collections::BTreeSet;
 
 use crate::{MetadataError, Result};
@@ -25,9 +22,6 @@ fn u32_at(bytes: &[u8], offset: usize) -> Result<usize> {
     .map_err(|_| invalid("profile field exceeds addressable size"))
 }
 
-/// Check structure, required transform data, executable forward/reverse CMM
-/// transforms and agreement with specified CICP fields. Missing ICC is a
-/// separate caller case. An unsupported or invalid present ICC fails closed.
 pub fn validate_iso_alternate_icc(profile: &[u8], alternate_is_hdr: bool) -> Result<()> {
     if profile.len() < 132
         || profile.len() >= MAX_PROFILE_BYTES
@@ -89,8 +83,6 @@ pub fn validate_iso_alternate_icc(profile: &[u8], alternate_is_hdr: bool) -> Res
             return Err(invalid("partially overlapping tag data"));
         }
     }
-    // ICC.1 permits exact tag-data sharing. It does not permit a CICP-only
-    // header to replace the required descriptive, white-point and transform tags.
     for tag in [*b"desc", *b"cprt", *b"wtpt"] {
         if !signatures.contains(&tag) {
             return Err(invalid("missing required profile tag"));
@@ -148,7 +140,6 @@ pub fn validate_iso_alternate_icc(profile: &[u8], alternate_is_hdr: bool) -> Res
             "invalid required profile description, copyright or media white point",
         ));
     }
-    // Never let CICP override the profile data whose consistency is being tested.
     parsed.cicp = None;
     check_transforms(&parsed, codes, lut)
 }
@@ -165,8 +156,6 @@ fn check_transforms(profile: &ColorProfile, codes: Option<[u8; 4]>, has_lut: boo
         prefer_fixed_point: false,
         ..Default::default()
     };
-    // A cube exercises cross-channel LUTs; dense neutral and per-channel ramps
-    // cover transfer curves. All observations are bounded, deterministic f64.
     let mut samples = Vec::new();
     for r in 0..=8 {
         for g in 0..=8 {
@@ -179,8 +168,6 @@ fn check_transforms(profile: &ColorProfile, codes: Option<[u8; 4]>, has_lut: boo
         let v = f64::from(i) / 256.;
         samples.extend([v, v, v, v, 0., 0., 0., v, 0., 0., 0., v]);
     }
-    // Limited RGB code ranges depend on component bit depth. JPEG alternate
-    // ICC does not supply that fact, so do not guess an 8/10/12/16-bit mapping.
     if codes.is_some_and(|c| c[3] == 0) {
         return Err(invalid("limited-range alternate ICC consistency requires a known component bit depth; unsupported"));
     }
@@ -252,8 +239,6 @@ fn check_transforms(profile: &ColorProfile, codes: Option<[u8; 4]>, has_lut: boo
     reference_transform
         .transform(&samples, &mut expected)
         .map_err(|e| invalid(&format!("CICP reference transform failed: {e}")))?;
-    // Product admission tolerance in normalized linear RGB, not an ICC/ISO
-    // conformance threshold or a final image Delta E / compression error budget.
     if let Some((index, (a, b))) = actual
         .iter()
         .zip(&expected)
@@ -265,8 +250,6 @@ fn check_transforms(profile: &ColorProfile, codes: Option<[u8; 4]>, has_lut: boo
     Ok(())
 }
 
-/// SDR encodings admitted by the BT.2020 dual-layer exporter. The Gain Map
-/// application primaries remain independent of its YCbCr compression matrix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SdrColorSpace {
     Srgb,
@@ -282,8 +265,6 @@ impl SdrColorSpace {
     }
 }
 
-/// Resolve application primaries from a validated alternate ICC. Transfer
-/// curves describe the alternate encoding, not the linear gain operation.
 pub fn iso_alternate_colour_primaries(profile: &[u8], alternate_is_hdr: bool) -> Result<u16> {
     validate_iso_alternate_icc(profile, alternate_is_hdr)?;
     let parsed = ColorProfile::new_from_slice(profile)
@@ -296,13 +277,9 @@ pub fn iso_alternate_colour_primaries(profile: &[u8], alternate_is_hdr: bool) ->
             _ => {}
         }
     }
-    // An unspecified primary code does not establish BT.2020. Admit only a
-    // profile whose actual transform matches a supported SDR encoding.
     identify_sdr_color_space(Some(profile), None).map(SdrColorSpace::primaries)
 }
 
-/// Resolve an executable SDR encoding and check any coexisting ICC/nclx
-/// declarations. Unknown encodings are rejected, never replaced with sRGB.
 pub fn identify_sdr_color_space(
     icc: Option<&[u8]>,
     nclx: Option<[u16; 3]>,
@@ -335,8 +312,6 @@ pub fn identify_sdr_color_space(
     Err(invalid(&format!("SDR color encoding is unsupported or ICC and nclx contradict each other; expected sRGB or Display P3 with the sRGB transfer function; nclx={nclx:?}; {}",mismatches.join("; "))))
 }
 
-/// Convert 8-bit RGB samples described only by an admitted nclx space into sRGB.
-/// sRGB codes stay unchanged. Display P3 uses the CMM's Display P3 profile.
 pub fn sdr_nclx_rgb8_to_srgb8(space: SdrColorSpace, rgb: &[u8]) -> Result<Vec<u8>> {
     if !rgb.len().is_multiple_of(3) {
         return Err(invalid("RGB sample length is not a multiple of 3"));
@@ -368,8 +343,6 @@ pub fn sdr_nclx_rgb8_to_srgb8(space: SdrColorSpace, rgb: &[u8]) -> Result<Vec<u8
     Ok(output)
 }
 
-/// Convert 8-bit RGB samples that are encoded by `icc` into sRGB.
-/// The profile's own tables are used. sRGB is not assumed from the primaries tag alone.
 pub fn sdr_icc_rgb8_to_srgb8(icc: &[u8], rgb: &[u8]) -> Result<Vec<u8>> {
     if !rgb.len().is_multiple_of(3) {
         return Err(invalid("RGB sample length is not a multiple of 3"));
@@ -427,8 +400,6 @@ mod tests {
         );
     }
 
-    // Deliberately synthetic: these are admission-test headers, not a color
-    // transform or native-decoder acceptance fixture.
     fn profile(cicp: Option<[u8; 4]>) -> Vec<u8> {
         let mut p = vec![0; if cicp.is_some() { 156 } else { 132 }];
         let size = u32::try_from(p.len()).unwrap();
@@ -450,8 +421,6 @@ mod tests {
         p
     }
 
-    // Assemble fresh synthetic profiles with 4-byte tag alignment. The CMM's
-    // encoder does not pad every variable-length text tag; no fixture is edited.
     fn encode_aligned(profile: &ColorProfile) -> Vec<u8> {
         let raw = profile.encode().unwrap();
         let count = u32_at(&raw, 128).unwrap();
@@ -479,11 +448,8 @@ mod tests {
         validate_iso_alternate_icc(srgb, false).unwrap();
         assert!(validate_iso_alternate_icc(srgb, true).is_err());
         let mut p3 = ColorProfile::new_display_p3_pq();
-        // D65 Display P3 is code 12, distinct from DCI P3's code 11.
         p3.cicp.as_mut().unwrap().color_primaries = CicpColorPrimaries::Smpte432;
         let mut hlg = ColorProfile::new_bt2020_hlg();
-        // Use the declared reference HLG EOTF (nominal system gamma 1.2),
-        // rather than the generator's different black-level/OOTF convention.
         hlg.red_trc = Some(TransferCharacteristics::Hlg.try_into().unwrap());
         hlg.green_trc = hlg.red_trc.clone();
         hlg.blue_trc = hlg.red_trc.clone();
@@ -508,8 +474,6 @@ mod tests {
                 iso_alternate_colour_primaries(&bytes, true).unwrap(),
                 expected
             );
-            // Correct curves with conflicting primaries and correct primaries
-            // with conflicting transfer must each fail, independently.
             let mut conflicting = p.clone();
             let codes = conflicting.cicp.as_mut().unwrap();
             codes.color_primaries = if codes.color_primaries == CicpColorPrimaries::Bt709 {

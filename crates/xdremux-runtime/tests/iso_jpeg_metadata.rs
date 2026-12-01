@@ -1,5 +1,3 @@
-//! Synthetic headers exercise the public conversion transaction. Real fixture
-//! bytes are only read; the small JPEGs and mutated copies live in memory/tempdir.
 use std::{fs, path::PathBuf};
 
 use xdremux_format::{
@@ -37,7 +35,6 @@ fn small_jpeg() -> Vec<u8> {
 }
 
 fn iso_payload() -> Vec<u8> {
-    // Three equal channel records must remain three records in the HEIF.
     let mut payload = vec![0, 0, 0, 0, 0x80];
     for value in [0_i32, 1, 2, 1]
         .into_iter()
@@ -89,9 +86,7 @@ fn motion_source(gain: &[u8], mapped: bool) -> Vec<u8> {
         0xe1,
         &[b"http://ns.adobe.com/xap/1.0/\0", xmp.as_bytes()].concat(),
     );
-    // A baseline ISO APP2 carries only the version, never gain parameters.
     app(&mut result, 0xe2, &[ISO, &[0; 4]].concat());
-    // Exif ColorSpace=1 must win over the deliberately different base ICC.
     let exif = [
         b"Exif\0\0".as_slice(),
         &[
@@ -144,8 +139,6 @@ fn selected_iso_or_xmp_controls_the_published_metadata_and_color_properties() {
         (Some(iso.as_slice()), b"<x:xmpmeta malformed".as_slice()),
         (None, XMP),
     ] {
-        // XMP-only ignores even a damaged gain ICC. ISO with no alternate ICC
-        // applies gains in base primaries despite the source flag being zero.
         let gain = gain_jpeg(payload, xmp, payload.is_none().then_some(b"broken ICC"));
         let source = motion_source(&gain, true);
         let work = tempfile::tempdir().unwrap();
@@ -170,7 +163,6 @@ fn selected_iso_or_xmp_controls_the_published_metadata_and_color_properties() {
         let is_iso = payload.is_some();
         assert_eq!(tmap[5], if is_iso { 0xc0 } else { 0x40 });
         assert_eq!(tmap.len(), if is_iso { 142 } else { 62 });
-        // Read output rationals independently of the product metadata writer.
         let rational = |offset| {
             f64::from(i32::from_be_bytes(
                 tmap[offset..offset + 4].try_into().unwrap(),
@@ -219,8 +211,6 @@ fn invalid_iso_with_valid_xmp_fails_before_publication_even_without_a_gain_map_m
     inverted[21..25].copy_from_slice(&2_i32.to_be_bytes());
     let mut equal_headrooms = valid.clone();
     equal_headrooms[13..17].fill(0);
-    // These unequal fractions collapse to the same f64. Validate the source
-    // ordering before any floating-point conversion.
     let mut rounded_inversion = valid.clone();
     for (offset, value) in [
         (21, 2_147_483_646_u32),
@@ -268,8 +258,6 @@ fn invalid_iso_with_valid_xmp_fails_before_publication_even_without_a_gain_map_m
 #[test]
 fn iso_rationals_survive_public_conversion_without_rounding_or_clamping() {
     let mut iso = iso_payload();
-    // Tiny but distinct headroom, an unsigned gamma beyond the old fixed
-    // denominator's range, and an exactly representable binary offset.
     for (offset, value) in [(13, 1_u32), (17, 1_000_000)] {
         iso[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
     }
@@ -297,7 +285,6 @@ fn iso_rationals_survive_public_conversion_without_rounding_or_clamping() {
         .find(|e| e.item_id == graph.tmap_item_id)
         .unwrap();
     let tmap = read_item_payload(&output, location, meta.idat.as_ref()).unwrap();
-    // C.4.7 changes only the application-space flag when alternate ICC is absent.
     let mut expected = vec![0];
     expected.extend_from_slice(&iso);
     expected[5] |= 0x40;
@@ -325,7 +312,6 @@ fn samsung_dual_metadata_fixtures_select_iso_on_the_located_gain_jpeg() {
             .unwrap();
         assert!(metadata.uses_iso_colorimetry);
         assert!(metadata.use_base_color_space);
-        // This exact rational differs from XMP's rounded decimal 2.300000.
         assert_eq!(metadata.gain_map_max, [2.299999952316284; 3]);
     }
 }
@@ -388,7 +374,6 @@ fn srgb_with_cicp(codes: [u8; 4]) -> Vec<u8> {
 
 #[test]
 fn consistent_icc_reaches_tmap_without_changing_gain_compression() {
-    // Complete sRGB transform with matching CICP, rather than a CICP-only header.
     let profile = srgb_with_cicp([1, 13, 0, 1]);
     let source = motion_source(&gain_jpeg(Some(&iso_payload()), XMP, Some(&profile)), true);
     let work = tempfile::tempdir().unwrap();

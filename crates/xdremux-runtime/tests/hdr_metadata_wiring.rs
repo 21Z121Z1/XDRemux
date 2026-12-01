@@ -1,8 +1,3 @@
-//! Source-declared HDR metadata must survive a real conversion and be read back
-//! from the published bytes. The source used here is a public HEIF fixture
-//! whose canonical graph is authored once with fixed metadata carriers, then
-//! given the vendor extension layout the ProXDR analyzer expects. The metadata
-//! values are fixed inputs; no test value is derived from the reader under test.
 mod common;
 use common::{decode_hex, fixture_bytes as fixture, APPLE_TMAP_HEX, HDRGM_XMP};
 
@@ -85,7 +80,6 @@ fn tiny_rgb_jpeg() -> Vec<u8> {
     jpeg
 }
 
-/// Author a canonical dual-layer graph carrying fixed HDR metadata carriers.
 fn canonical_body_with_metadata(base: &[u8]) -> Vec<u8> {
     let encoded = LibHeifProvider::new()
         .encode_gain_map_tiles(&GainMapTileEncodeRequest::reference_compatible(
@@ -148,7 +142,6 @@ fn canonical_body_with_metadata(base: &[u8]) -> Vec<u8> {
     .unwrap()
 }
 
-/// Wrap a HEIF body in the vendor extension layout the ProXDR analyzer reads.
 fn with_vendor_extension(mut body: Vec<u8>) -> Vec<u8> {
     let info = [
         1.0_f32, 1.0, 1.0, 1.0, 4.926, 4.926, 4.926, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
@@ -207,7 +200,6 @@ fn source_declared_hdr_metadata_reaches_the_published_file() {
     assert_eq!(receipt.plan.hdr_metadata.origin, HdrMetadataOrigin::Source);
     assert!(receipt.plan.hdr_metadata.carries_dynamic_metadata());
 
-    // The published bytes must declare exactly the source carriers, once each.
     let observed = xdremux_heif::extract_hdr_metadata(&receipt.bytes)
         .expect("published HDR metadata must be readable");
     assert_eq!(
@@ -220,7 +212,6 @@ fn source_declared_hdr_metadata_reaches_the_published_file() {
     assert_eq!(observed.registered_metadata, Some(expected_registered()));
     assert_eq!(it35_item_count(&receipt.bytes), 1);
 
-    // The profile check and the decoded reconstruction still pass with carriers.
     let profile = xdremux_heif::validate_hdr_gain_map_profile(&receipt.bytes, HdrTransfer::Pq)
         .expect("published profile must validate");
     assert_eq!(profile.static_metadata, observed.static_metadata);
@@ -236,8 +227,6 @@ fn the_compatible_layout_also_keeps_source_carriers() {
         .expect("compatible conversion of a metadata-bearing source must succeed");
 
     assert_eq!(receipt.plan.hdr_metadata.origin, HdrMetadataOrigin::Source);
-    // The consumer layout has no explicit BT.2020 profile; its carriers still
-    // describe the reconstructed image and must not be dropped.
     xdremux_heif::validate_gain_map_structure(&receipt.bytes)
         .expect("compatible layout must stay structurally valid");
     let observed = xdremux_heif::extract_hdr_metadata(&receipt.bytes).unwrap();
@@ -312,8 +301,6 @@ fn conflicting_static_carriers_fail_before_publication() {
         .windows(4)
         .position(|window| window == b"mdcv")
         .expect("the authored source declares a mastering display");
-    // Maximum luminance is the first of the two trailing words of the 24-byte
-    // payload. Change it so the registered record disagrees with the property.
     source[position + 4 + 16 + 3] ^= 0x40;
     let error = xdremux_runtime::analyze_proxdr(&source).unwrap_err();
     assert!(error.to_string().contains("mastering display"), "{error}");

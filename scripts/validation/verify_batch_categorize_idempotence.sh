@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-#
-# `categorize` must be idempotent: re-running it over the same input must report
-# duplicates and leave the already-filed bytes unchanged.
-#
-# usage: verify_batch_categorize_idempotence.sh <sample.heic> [<sample.heic> ...]
 
 set -euo pipefail
 

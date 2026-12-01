@@ -2,8 +2,6 @@ use crate::codec::ChromaSampling;
 use crate::error::{FormatError, Result};
 use crate::{jpeg_exif_tiff, Cursor, Endian};
 
-/// Read Exif ColorSpace through the active IFD0 -> ExifIFD pointer. This is a
-/// source fact; the caller decides the applicable ICC/Exif precedence.
 pub fn exif_color_space(jpeg: &[u8]) -> Result<Option<u16>> {
     let Some(tiff) = jpeg_exif_tiff(jpeg)? else {
         return Ok(None);
@@ -28,7 +26,7 @@ pub fn exif_color_space(jpeg: &[u8]) -> Result<Option<u16>> {
         let mut ifd = Cursor::bounded(&tiff, offset..tiff.len(), endian, context)?;
         let count = usize::from(ifd.read_u16()?);
         let entries = ifd.take(count * 12)?;
-        ifd.read_u32()?; // Required next-IFD field; no other IFD is relevant.
+        ifd.read_u32()?;
         let mut found = None;
         for bytes in entries.as_chunks::<12>().0 {
             let mut entry = Cursor::new(bytes, endian, context);
@@ -52,7 +50,7 @@ pub fn exif_color_space(jpeg: &[u8]) -> Result<Option<u16>> {
         };
         value = found;
     }
-    Ok(Some(value as u16)) // The final field was read as SHORT.
+    Ok(Some(value as u16))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,9 +68,6 @@ pub struct JpegFrameProfile {
     pub width: u16,
     pub height: u16,
     pub components: Vec<JpegComponent>,
-    /// Known JPEG sampling class for one- or three-component frames.
-    /// Unusual component layouts remain inspectable but report `None` rather
-    /// than being silently forced into a 4:2:x class.
     pub chroma_sampling: Option<ChromaSampling>,
 }
 
@@ -209,12 +204,6 @@ fn parse_sof(
     })
 }
 
-/// Probes the first JPEG Start Of Frame segment without decoding image pixels.
-///
-/// This is intended for source-profile planning: width, height, precision,
-/// component count, and JPEG sampling are available before choosing a decoder or
-/// encoder backend. The parser is marker-length bounded and fails closed on
-/// truncated or malformed input.
 pub fn probe_frame_profile(data: &[u8]) -> Result<JpegFrameProfile> {
     if data.get(..2) != Some(&[0xff, 0xd8]) {
         return Err(invalid("missing SOI marker"));
@@ -277,32 +266,21 @@ pub fn probe_frame_profile(data: &[u8]) -> Result<JpegFrameProfile> {
     Err(invalid("no SOF segment found"))
 }
 
-/// One JPEG segment in file order. Entropy-coded scan data is not a segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JpegSegment {
     pub marker: u8,
-    /// Range of the marker prefix and, when the marker carries one, its length
-    /// field and payload.
     pub range: std::ops::Range<usize>,
-    /// Payload range. Standalone markers have an empty payload at the end of
-    /// `range`.
     pub payload: std::ops::Range<usize>,
 }
 
-/// One entropy-coded scan between its Start Of Scan header and the next marker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JpegScan {
-    /// Range from the Start Of Scan marker prefix to the end of the entropy
-    /// data. The terminating marker is not included.
     pub range: std::ops::Range<usize>,
-    /// Restart markers observed inside the entropy-coded data.
     pub restart_marker_count: usize,
 }
 
-/// One complete JPEG image inside a byte buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JpegImage {
-    /// Range from the Start Of Image marker through the End Of Image marker.
     pub range: std::ops::Range<usize>,
     pub frame: JpegFrameProfile,
     pub segments: Vec<JpegSegment>,
@@ -312,10 +290,6 @@ pub struct JpegImage {
 const ICC_APP2_IDENTIFIER: &[u8] = b"ICC_PROFILE\0";
 
 impl JpegImage {
-    /// Reassemble the ICC profile carried in APP2 chunks.
-    ///
-    /// Chunk order, chunk count, duplicate sequence numbers and truncation are
-    /// checked. A caller that needs the profile must not guess a missing chunk.
     pub fn icc_profile(&self, data: &[u8]) -> Result<Option<Vec<u8>>> {
         let mut chunks: Vec<(u8, u8, &[u8])> = Vec::new();
         for segment in &self.segments {
@@ -392,11 +366,6 @@ fn read_marker(data: &[u8], offset: usize) -> Result<(u8, usize)> {
     Ok((marker, cursor + 1))
 }
 
-/// Advance past entropy-coded data to the next real marker.
-///
-/// Stuffed `FF 00` bytes and restart markers belong to the scan. A literal
-/// `FF D9` byte pair can only appear inside entropy data as `FF 00 D9`, so a
-/// raw search for the end marker would truncate the scan.
 fn scan_entropy(data: &[u8], offset: usize) -> Result<(usize, usize)> {
     let mut cursor = offset;
     let mut restarts = 0;
@@ -520,21 +489,10 @@ fn scan_image_at(data: &[u8], start: usize) -> Result<JpegImage> {
     }
 }
 
-/// Index the JPEG image that starts at `start`.
-///
-/// Use this when a container appends non-JPEG data after the images, such as a
-/// Motion Photo video. The returned range ends exactly after the End Of Image
-/// marker, so a caller can continue at `image.range.end`.
 pub fn scan_jpeg_image_at(data: &[u8], start: usize) -> Result<JpegImage> {
     scan_image_at(data, start)
 }
 
-/// Index every complete JPEG image in a byte buffer.
-///
-/// Images must be contiguous and each must end with an End Of Image marker.
-/// Trailing bytes that are not another image, a scan that runs past the buffer,
-/// and a missing End Of Image are errors: a writer that rewrites offsets must
-/// never guess an image boundary.
 pub fn scan_jpeg_images(data: &[u8]) -> Result<Vec<JpegImage>> {
     let mut images = Vec::new();
     let mut offset = 0usize;
@@ -710,8 +668,6 @@ mod tests {
 
     #[test]
     fn entropy_stuffing_and_restart_markers_do_not_end_the_image() {
-        // FF 00 is a stuffed byte, FF D0..D7 are restart markers, and the only
-        // real End Of Image marker is the last one.
         let entropy = [
             0x01, 0xff, 0x00, 0x02, 0xff, 0xd0, 0x03, 0xff, 0x00, 0xd9, 0x04,
         ];

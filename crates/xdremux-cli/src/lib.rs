@@ -39,7 +39,7 @@ use xdremux_source::{
     disable_help_subcommand = true
 )]
 struct Cli {
-    /// Human-readable language (en or zh-CN); JSON is never translated.
+    #[arg(help = "Human-readable language (en or zh-CN); JSON is never translated.")]
     #[arg(long, global = true, value_name = "LANG", value_parser = Language::parse)]
     lang: Option<Language>,
     #[command(subcommand)]
@@ -48,74 +48,88 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum RootCommand {
-    /// Redesign the HDR look of original Photographic Styles photos or a directory (macOS).
+    #[command(
+        about = "Redesign the HDR look of original Photographic Styles photos or a directory (macOS)."
+    )]
     HdrLook(hdr_look::HdrLookArgs),
-    /// Reconstruct relative scene HDR using a photo's embedded Photographic Styles resources (macOS).
+    #[command(
+        about = "Reconstruct relative scene HDR using a photo's embedded Photographic Styles resources (macOS)."
+    )]
     ReconstructStyles(reconstruct_styles::ReconstructStylesArgs),
-    /// Inspect one input without converting it.
+    #[command(about = "Inspect one input without converting it.")]
     Inspect(InspectArgs),
-    /// Convert one supported source with the unified Rust engine/runtime.
+    #[command(about = "Convert one supported source with the unified Rust engine/runtime.")]
     Convert(ConvertArgs),
-    /// Convert a deterministic batch of supported assets.
+    #[command(about = "Convert a deterministic batch of supported assets.")]
     Batch(BatchArgs),
-    /// Classify photo assets and publish them into deterministic folders.
+    #[command(about = "Classify photo assets and publish them into deterministic folders.")]
     Categorize(categorize::CategorizeArgs),
-    /// Validate one canonical output without converting it.
+    #[command(about = "Validate one canonical output without converting it.")]
     Validate(validate::ValidateArgs),
 }
 
 #[derive(Debug)]
 struct CinematicEnvelopeArgs {
-    /// Ordinary input video; it is never replaced.
     input: PathBuf,
-    /// New MOV output path; existing files are never replaced.
     output: PathBuf,
     options: xdremux_runtime::CinematicEnvelopeOptions,
 }
 
 #[derive(Debug, Args)]
 struct InspectArgs {
-    /// Input ProXDR HEIC or supported Motion Photo.
+    #[arg(help = "Input ProXDR HEIC or supported Motion Photo.")]
     #[arg(value_name = "INPUT")]
     input: PathBuf,
-    /// Emit the stable machine-readable inspection schema.
+    #[arg(help = "Emit the stable machine-readable inspection schema.")]
     #[arg(long)]
     json: bool,
 }
 
 #[derive(Debug, Args, Default)]
 struct ProductConversionArgs {
-    /// Explicit HDR alternate encoding for ProXDR stills; compatible retains the default layout.
+    #[arg(
+        help = "Explicit HDR alternate encoding for ProXDR stills; compatible retains the default layout."
+    )]
     #[arg(long, default_value = "compatible", value_name = "compatible|bt2020-pq|bt2020-hlg", conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_portrait_oppo", "apple_styles", "apple_cinematic"])]
     hdr_profile: HdrExportProfile,
-    /// Live Photo container: pair (default) or pvt directory; other assets keep their format.
+    #[arg(
+        help = "Live Photo container: pair (default) or pvt directory; other assets keep their format."
+    )]
     #[arg(long, default_value = "pair", value_name = "pair|pvt")]
     live_photo_output: LivePhotoOutput,
-    /// Write the registered APP8 declaration into a two-image JPEG.
-    ///
-    /// The reduced-view offset is not yet confirmed by an independent producer
-    /// sample, so this stays opt-in.
+    #[arg(
+        help = "Write the registered APP8 declaration into a two-image JPEG.",
+        long_help = "Write the registered APP8 declaration into a two-image JPEG.\n\nThe reduced-view offset is not yet confirmed by an independent producer sample, so this stays opt-in."
+    )]
     #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_portrait_oppo", "apple_styles", "apple_cinematic"])]
     jpeg_registered_metadata: bool,
-    /// Preserve compatibility with OPPO Gallery when converting ProXDR still images.
+    #[arg(help = "Preserve compatibility with OPPO Gallery when converting ProXDR still images.")]
     #[arg(long, conflicts_with_all = ["apple_portrait", "apple_portrait_oppo", "apple_styles", "apple_cinematic"])]
     oppo_compatible: bool,
-    /// Preserve the complete Apple Portrait editing resource set using Vision semantics.
+    #[arg(
+        help = "Preserve the complete Apple Portrait editing resource set using Vision semantics."
+    )]
     #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait_oppo", "apple_styles", "apple_cinematic"])]
     apple_portrait: bool,
-    /// Use OPPO depth and available masks without Vision; reduced portrait effects (macOS).
+    #[arg(
+        help = "Use OPPO depth and available masks without Vision; reduced portrait effects (macOS)."
+    )]
     #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_styles", "apple_cinematic"])]
     apple_portrait_oppo: bool,
-    /// Generate Photographic Styles and Texture Styles for supported stills and Live Photos (macOS 27).
+    #[arg(
+        help = "Generate Photographic Styles and Texture Styles for supported stills and Live Photos (macOS 27)."
+    )]
     #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_portrait_oppo", "apple_cinematic"])]
     apple_styles: bool,
-    /// Infer pending Cinematic editing metadata for ordinary video (macOS 27).
+    #[arg(help = "Infer pending Cinematic editing metadata for ordinary video (macOS 27).")]
     #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_portrait_oppo", "apple_styles"])]
     apple_cinematic: bool,
-    /// Override recorded/automatically estimated Cinematic 35mm-equivalent focal length.
+    #[arg(
+        help = "Override recorded/automatically estimated Cinematic 35mm-equivalent focal length."
+    )]
     #[arg(long, value_name = "MM", requires = "apple_cinematic")]
     focal_length_35mm: Option<f32>,
-    /// Assumed capture aperture for Cinematic rendering metadata.
+    #[arg(help = "Assumed capture aperture for Cinematic rendering metadata.")]
     #[arg(long, value_name = "F", requires = "apple_cinematic")]
     aperture: Option<f32>,
 }
@@ -179,13 +193,15 @@ impl ProductConversionArgs {
 #[derive(Debug, Args)]
 #[command(group(ArgGroup::new("motion_destination").multiple(true)))]
 struct ConvertArgs {
-    /// Input ProXDR, Motion Photo, or ordinary video with --apple-cinematic.
+    #[arg(help = "Input ProXDR, Motion Photo, or ordinary video with --apple-cinematic.")]
     #[arg(long, value_name = "INPUT")]
     input: PathBuf,
-    /// Output HEIC, MOV, or Google Motion Photo JPEG; Cinematic uses .xdremux.mov.
+    #[arg(help = "Output HEIC, MOV, or Google Motion Photo JPEG; Cinematic uses .xdremux.mov.")]
     #[arg(long, value_name = "OUTPUT")]
     output: Option<PathBuf>,
-    /// Destination. `standard` and `google` are aliases of `android-standard`. Vendor targets publish a real file.
+    #[arg(
+        help = "Destination. `standard` and `google` are aliases of `android-standard`. Vendor targets publish a real file."
+    )]
     #[arg(
         long,
         value_name = "TARGET",
@@ -193,7 +209,7 @@ struct ConvertArgs {
         conflicts_with_all = ["live_photo_output", "oppo_compatible"]
     )]
     target: Option<ConversionTarget>,
-    /// Motion Photo destination; Google targets produce one file without transcoding.
+    #[arg(help = "Motion Photo destination; Google targets produce one file without transcoding.")]
     #[arg(
         long,
         value_name = "apple-pair|apple-pvt|google-jpeg|google-heic",
@@ -201,19 +217,23 @@ struct ConvertArgs {
         conflicts_with = "live_photo_output"
     )]
     motion_target: Option<MotionOutputTarget>,
-    /// Companion Apple Live Photo MOV (requires a Google HEIC-capable destination).
+    #[arg(help = "Companion Apple Live Photo MOV (requires a Google HEIC-capable destination).")]
     #[arg(long, value_name = "MOV", requires = "motion_destination")]
     motion_video: Option<PathBuf>,
-    /// Preserve all video container bytes (the only supported mode).
+    #[arg(help = "Preserve all video container bytes (the only supported mode).")]
     #[arg(long, value_name = "preserve", requires = "motion_destination")]
     motion_video_compat: Option<MotionVideoCompatibility>,
-    /// Write a complete Google Motion Photo resource audit as JSON to stdout.
+    #[arg(help = "Write a complete Google Motion Photo resource audit as JSON to stdout.")]
     #[arg(long, requires = "motion_destination")]
     motion_report_json: bool,
-    /// Continue after the unverified-target warning. Does not enable a missing encoder.
+    #[arg(
+        help = "Continue after the unverified-target warning. Does not enable a missing encoder."
+    )]
     #[arg(long, requires = "target")]
     accept_unverified_target: bool,
-    /// Use a source-bound fixed-view camera estimate; explicit --focal-length-35mm takes priority.
+    #[arg(
+        help = "Use a source-bound fixed-view camera estimate; explicit --focal-length-35mm takes priority."
+    )]
     #[arg(long, value_name = "JSON", requires = "apple_cinematic")]
     cinematic_camera_estimate: Option<PathBuf>,
     #[command(flatten)]
@@ -253,21 +273,24 @@ fn parse_batch_jobs(raw: &str) -> Result<usize, String> {
 #[derive(Debug, Args)]
 #[command(group(ArgGroup::new("motion_destination").multiple(true)))]
 struct BatchArgs {
-    /// Explicit input file. Repeat to add multiple files.
+    #[arg(help = "Explicit input file. Repeat to add multiple files.")]
     #[arg(long = "input", value_name = "FILE")]
     inputs: Vec<PathBuf>,
-    /// Discover image inputs, or video inputs with --apple-cinematic. Repeatable.
+    #[arg(help = "Discover image inputs, or video inputs with --apple-cinematic. Repeatable.")]
     #[arg(long = "input-dir", value_name = "DIR")]
     input_dirs: Vec<PathBuf>,
-    /// Recurse below each input directory. Symlinks are never followed.
+    #[arg(help = "Recurse below each input directory. Symlinks are never followed.")]
     #[arg(long)]
     recursive: bool,
-    /// Place generated HEIC or Cinematic MOV outputs in this directory.
-    ///
-    /// When omitted, each output is written beside its source with an .xdremux suffix.
+    #[arg(
+        help = "Place generated HEIC or Cinematic MOV outputs in this directory.",
+        long_help = "Place generated HEIC or Cinematic MOV outputs in this directory.\n\nWhen omitted, each output is written beside its source with an .xdremux suffix."
+    )]
     #[arg(long, value_name = "DIR")]
     output_dir: Option<PathBuf>,
-    /// Destination for every item. `standard` and `google` are aliases of `android-standard`.
+    #[arg(
+        help = "Destination for every item. `standard` and `google` are aliases of `android-standard`."
+    )]
     #[arg(
         long,
         value_name = "TARGET",
@@ -275,7 +298,7 @@ struct BatchArgs {
         conflicts_with_all = ["live_photo_output", "oppo_compatible"]
     )]
     target: Option<ConversionTarget>,
-    /// Motion Photo destination: Apple pair/PVT or one Google JPEG/HEIC file.
+    #[arg(help = "Motion Photo destination: Apple pair/PVT or one Google JPEG/HEIC file.")]
     #[arg(
         long,
         value_name = "apple-pair|apple-pvt|google-jpeg|google-heic",
@@ -283,29 +306,34 @@ struct BatchArgs {
         conflicts_with = "live_photo_output"
     )]
     motion_target: Option<MotionOutputTarget>,
-    /// Preserve all video container bytes (the only supported mode).
+    #[arg(help = "Preserve all video container bytes (the only supported mode).")]
     #[arg(long, value_name = "preserve", requires = "motion_destination")]
     motion_video_compat: Option<MotionVideoCompatibility>,
-    /// Continue after the unverified-target warning. Does not enable a missing encoder.
+    #[arg(
+        help = "Continue after the unverified-target warning. Does not enable a missing encoder."
+    )]
     #[arg(long, requires = "target")]
     accept_unverified_target: bool,
-    /// Reuse a completed Live Photo pair only when durable source provenance matches.
+    #[arg(help = "Reuse a completed Live Photo pair only when durable source provenance matches.")]
     #[arg(long)]
     skip_existing: bool,
-    /// Resume completed Live Photo work from the durable checkpoint and retry remaining items.
+    #[arg(
+        help = "Resume completed Live Photo work from the durable checkpoint and retry remaining items."
+    )]
     #[arg(long)]
     resume: bool,
-    /// Durable Motion Photo checkpoint base path.
-    ///
-    /// The v4 journal is stored at this path with `.motion-photo.v4` appended.
+    #[arg(
+        help = "Durable Motion Photo checkpoint base path.",
+        long_help = "Durable Motion Photo checkpoint base path.\n\nThe v4 journal is stored at this path with `.motion-photo.v4` appended."
+    )]
     #[arg(long, value_name = "FILE")]
     checkpoint: Option<PathBuf>,
-    /// File converted assets by asset type and primary capture mode.
+    #[arg(help = "File converted assets by asset type and primary capture mode.")]
     #[arg(long)]
     categorize: bool,
     #[command(flatten)]
     product: ProductConversionArgs,
-    /// Maximum number of concurrent conversions; must be greater than zero.
+    #[arg(help = "Maximum number of concurrent conversions; must be greater than zero.")]
     #[arg(
         long,
         default_value_t = default_batch_jobs(),
@@ -313,7 +341,7 @@ struct BatchArgs {
         value_parser = parse_batch_jobs
     )]
     jobs: usize,
-    /// Emit one machine-readable JSON receipt instead of human progress.
+    #[arg(help = "Emit one machine-readable JSON receipt instead of human progress.")]
     #[arg(long)]
     json: bool,
 }
@@ -329,8 +357,6 @@ fn write_clap_error(
     let rendered = if language == Language::ZhCn
         && !matches!(kind, ErrorKind::DisplayHelp | ErrorKind::DisplayVersion)
     {
-        // Keep clap's exact argument/value diagnostics intact. Its underlying
-        // formatter is English; this CLI-owned context and help are localized.
         format!(
             "{}\n{error}",
             language.text(
@@ -352,10 +378,6 @@ fn write_clap_error(
     code
 }
 
-/// Describe the HDR metadata the conversion carried from the source.
-///
-/// Values are reported as preserved source facts. Dynamic metadata is retained
-/// with syntax checks only; its display mapping is a separate capability.
 fn hdr_metadata_report(
     language: Language,
     metadata: &xdremux_engine::HdrMetadataPlan,
@@ -595,7 +617,6 @@ fn run_inspect(
     0
 }
 
-/// Convert a standalone ISO dual-layer HEIF through the standard graph path.
 fn convert_iso_heif(
     language: Language,
     source: &[u8],
@@ -666,10 +687,6 @@ fn convert_iso_heif(
     }
 }
 
-/// Select the output container from the requested file extension.
-///
-/// Every other extension keeps the historical HEIF output, so an existing
-/// command that writes an unusual suffix keeps its behavior.
 fn container_for_output(output: &Path) -> xdremux_engine::OutputContainer {
     match output.extension().and_then(|value| value.to_str()) {
         Some(extension)
@@ -1314,8 +1331,6 @@ fn run_convert(
     let asset = match probe_bytes(&source) {
         Ok(value) => value,
         Err(error) => {
-            // A standalone ISO dual-layer HEIF has no vendor extension block,
-            // so vendor detection fails before the standard graph is tried.
             if xdremux_runtime::analyze_iso_heif(&source).is_ok() {
                 return convert_iso_heif(
                     language,

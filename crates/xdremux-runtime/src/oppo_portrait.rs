@@ -45,10 +45,8 @@ const OPPO_PORTRAIT_PRIOR_LUMA_SIGMA: f32 = 0.15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ApplePortraitSemanticProfile {
-    /// Preserve the established full Vision-backed resource contract.
     #[default]
     Complete,
-    /// Use only source-provided semantic planes; never invoke Vision.
     OppoNative,
 }
 
@@ -79,8 +77,6 @@ pub struct ApplePortraitSourcePreflight {
 }
 
 impl ApplePortraitSourcePreflight {
-    /// Consume a completed Rust-owned Portrait preflight into the resource set
-    /// selected by `semantic_profile`.
     pub fn into_auxiliary_payloads(self) -> Result<Vec<AppleAuxiliaryPayload>> {
         if self.semantic_profile == ApplePortraitSemanticProfile::Complete
             && (self.portrait_effects_matte.is_none() || self.hair_matte.is_none())
@@ -556,9 +552,6 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
         ));
     }
 
-    // Producer semantic planes are topology priors only. Rust owns whether they
-    // participate in final Apple mattes; Core Image executes only the shared
-    // edge-preserving resize primitive.
     let subject_prior = if let Some(portrait_plane) = depth.portrait.as_ref().filter(|plane| {
         semantic_profile == ApplePortraitSemanticProfile::Complete || plane.iter().any(|&v| v != 0)
     }) {
@@ -609,8 +602,6 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
         glasses_matte,
     ) = match semantic_profile {
         ApplePortraitSemanticProfile::Complete => {
-            // Vision reports native semantic observations only for the complete
-            // profile. Rust retains all product policy and OPPO-prior fusion.
             let mut vision_masks = adapter.vision_semantic_mattes(
                 source_image_file.path(),
                 &APPLE_PORTRAIT_SEMANTIC_ROLES,
@@ -673,8 +664,6 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
             )
         }
         ApplePortraitSemanticProfile::OppoNative => {
-            // Empty producer planes are absent resources, not segmentation masks.
-            // No Vision request is made on this path, including public person segmentation.
             let subject = subject_prior.filter(AppleL8Mask::has_credible_foreground);
             let hair = hair_prior.filter(AppleL8Mask::has_credible_foreground);
             let subject_used = subject.is_some();

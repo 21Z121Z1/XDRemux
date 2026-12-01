@@ -12,11 +12,6 @@ fn validate_normalized(name: &str, value: f64) -> Result<()> {
     Ok(())
 }
 
-/// Build the primary-image XMP region that identifies the producer focus.
-///
-/// The region coordinates are deliberately supplied by Rust product code. The
-/// Apple adapter receives the resulting XMP as an opaque metadata primitive and
-/// does not choose, transform, or synthesize the focus policy.
 pub fn make_apple_portrait_focus_xmp(
     width: u32,
     height: u32,

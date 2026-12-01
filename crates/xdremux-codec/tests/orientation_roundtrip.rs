@@ -1,10 +1,3 @@
-//! Rotated HEIF gain-map round trip on the public Samsung fixture.
-//!
-//! The primary item is stored 4000x3000 with `irot` 3. A gain map built from
-//! that coded luma must keep the coded aspect, inherit `irot` 3, and line up
-//! with the base after libheif applies transforms. The tone-map item is the
-//! display size with `irot` 0.
-
 mod common;
 use common::{decode_hex, APPLE_TMAP_HEX, HDRGM_XMP};
 

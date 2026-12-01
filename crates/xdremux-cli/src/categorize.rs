@@ -13,19 +13,23 @@ const CATEGORIZE_RECEIPT_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Args)]
 pub(crate) struct CategorizeArgs {
-    /// Input image or directory. Repeat to add multiple roots. Directories are recursive.
+    #[arg(
+        help = "Input image or directory. Repeat to add multiple roots. Directories are recursive."
+    )]
     #[arg(long = "input", value_name = "PATH")]
     inputs: Vec<PathBuf>,
-    /// Root directory for asset-type and capture-mode folders.
+    #[arg(help = "Root directory for asset-type and capture-mode folders.")]
     #[arg(long, value_name = "DIR")]
     output_dir: PathBuf,
-    /// Plan and report categorization without publishing files.
+    #[arg(help = "Plan and report categorization without publishing files.")]
     #[arg(long)]
     dry_run: bool,
-    /// Copy only if inputs, fingerprints and destinations still match this preview ID.
+    #[arg(
+        help = "Copy only if inputs, fingerprints and destinations still match this preview ID."
+    )]
     #[arg(long, conflicts_with = "dry_run", value_name = "ID")]
     require_plan: Option<String>,
-    /// Emit one stable machine-readable JSON receipt.
+    #[arg(help = "Emit one stable machine-readable JSON receipt.")]
     #[arg(long)]
     json: bool,
 }

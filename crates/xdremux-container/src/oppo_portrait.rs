@@ -52,10 +52,6 @@ pub struct OppoPortraitConfig {
     pub faces: Vec<OppoPortraitFace>,
 }
 
-/// Portable OPPO portrait payloads required before any Apple-specific work.
-///
-/// The Apple layer may derive additional facts from `source_image`, but it does
-/// not need to know manifest entry names or re-parse the producer config.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OppoPortraitSource {
     pub source_image: Vec<u8>,
@@ -238,11 +234,6 @@ fn positive_u32(value: i32, field: &str) -> Result<u32> {
     u32::try_from(value).map_err(|_| invalid(field))
 }
 
-/// Parse OPPO's versioned `rear.depth.config` producer record.
-///
-/// This parser owns only the portable binary contract. It deliberately does not
-/// decide Apple Portrait policy, invoke Apple frameworks, or infer values that
-/// are absent from the producer payload.
 pub fn parse_oppo_portrait_config(data: &[u8]) -> Result<OppoPortraitConfig> {
     let version = read_f32_le(data, 0, "version")?;
     if !(1.0..=4.0).contains(&version) {
@@ -406,11 +397,6 @@ pub fn parse_oppo_portrait_config(data: &[u8]) -> Result<OppoPortraitConfig> {
     })
 }
 
-/// Extract the portable OPPO portrait source contract from one camera HEIC.
-///
-/// The three required blocks are a source-format invariant. Optional private
-/// Gain Map metadata remains optional because ImageIO can recover it from the
-/// embedded `src.image` on Apple platforms.
 pub fn extract_oppo_portrait_source(data: &[u8]) -> Result<OppoPortraitSource> {
     let mut blocks = portrait_blocks(data)?;
     let source_image = blocks
@@ -432,9 +418,6 @@ pub fn extract_oppo_portrait_source(data: &[u8]) -> Result<OppoPortraitSource> {
     })
 }
 
-/// Parse the decompressed OPPO `rear.depth` producer record and its same-sized
-/// semantic planes. Decompression is intentionally outside this function so the
-/// binary contract is independent of compression transport.
 pub fn parse_oppo_portrait_depth(data: &[u8]) -> Result<OppoPortraitDepth> {
     if data.len() < DEPTH_HEADER_BYTES {
         return Err(depth_invalid("shorter than its 768-byte header"));

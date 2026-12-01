@@ -41,12 +41,6 @@ fn source_size32(data: &[u8], header: &BoxHeader) -> Result<u32> {
     Ok(u32::from_be_bytes(bytes))
 }
 
-/// Rebuild a box without changing the source header representation.
-///
-/// File-backed `iloc` offsets are relative to absolute file positions. Preserving
-/// an 8-byte, 16-byte largesize, or size-zero header keeps the payload start
-/// stable while a metadata payload changes length, so the only relocation needed
-/// is the explicit UserComment byte delta handled below.
 fn rebuild_box_preserving_header(
     data: &[u8],
     header: &BoxHeader,
@@ -111,18 +105,10 @@ fn current_oppo_tag_flags(data: &[u8]) -> Result<Option<u32>> {
     Ok(find_oppo_tag_flag(&comment).map(|tag| tag.value))
 }
 
-/// Read the current OPPO routing flags from the source HEIF Exif item.
 pub fn oppo_tag_flags_in_heif(data: &[u8]) -> Result<Option<u32>> {
     current_oppo_tag_flags(data)
 }
 
-/// Patch OPPO Exif routing flags while preserving a structurally consistent HEIF.
-///
-/// A UserComment may grow when a compatibility bit is introduced. The lower-level
-/// TIFF patcher therefore reports the byte delta. This function applies that delta
-/// to every affected file-backed `iloc` extent before publishing the new `mdat`.
-/// It deliberately owns only vendor metadata mutation; Gain Map graph construction
-/// remains in `xdremux-heif`.
 pub fn patch_oppo_user_comment_in_heif(
     data: &[u8],
     compatibility: OppoCompatibility,

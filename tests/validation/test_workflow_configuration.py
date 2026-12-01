@@ -8,7 +8,6 @@ import fnmatch
 import re
 import unittest
 
-
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_ROOT = REPOSITORY_ROOT / ".github" / "workflows"
 CONCURRENCY = (
@@ -16,7 +15,6 @@ CONCURRENCY = (
     "  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}\n"
     "  cancel-in-progress: true"
 )
-
 
 class WorkflowConfigurationTests(unittest.TestCase):
     @classmethod
@@ -169,8 +167,6 @@ class WorkflowConfigurationTests(unittest.TestCase):
             "performance.yml",
             "rust-cli-core.yml",
             "rust-proxdr-real-fixtures.yml",
-            # One reusable research-evidence workflow, not a product gate or
-            # another per-hypothesis writer. Historical one-shot workflows stay out.
             "research.yml",
         }
         actual = {path.name for path in WORKFLOW_ROOT.glob("*.yml")}
@@ -191,8 +187,6 @@ class WorkflowConfigurationTests(unittest.TestCase):
         self.assertIn("research.video_styles.smoke", workflow)
 
     def test_manual_evidence_runs_are_read_only_and_accept_no_inputs(self) -> None:
-        # Exact-main acceptance sometimes needs a workflow whose path filter
-        # did not fire. Manual replay may not accept alternate code or secrets.
         for name in ("research.yml", "rust-cli-core.yml", "rust-proxdr-real-fixtures.yml"):
             with self.subTest(workflow=name):
                 workflow = self.workflow(name)
@@ -237,8 +231,6 @@ class WorkflowConfigurationTests(unittest.TestCase):
     def test_macos_packages_share_portability_owner_and_require_relocated_runtime(self) -> None:
         workflow = self.workflow("rust-cli-core.yml")
         package_job = workflow.split("  macos-package:\n", 1)[1]
-        # Full product packages target Apple silicon/macOS 27; the portable
-        # Rust core keeps the three-OS job above.
         self.assertIn("runs-on: xcode-27", package_job)
         self.assertNotIn("matrix", package_job)
         self.assertNotIn("x86_64", package_job)
@@ -359,7 +351,6 @@ class WorkflowConfigurationTests(unittest.TestCase):
             block = workflow.split("- name: " + name, 1)[1].split("- name:", 1)[0]
             self.assertNotIn("workflow_dispatch", block)
 
-
     def test_runner_paths_are_defined_after_runner_allocation(self):
         workflow = self.workflow("ci.yml")
         job = workflow.split("  exact-head:\n", 1)[1]
@@ -368,7 +359,6 @@ class WorkflowConfigurationTests(unittest.TestCase):
         gate_step = workflow.split("- name: Run exact-HEAD completion gate", 1)[1].split("- name:", 1)[0]
         self.assertIn("XDREMUX_DERIVED_DATA:", gate_step)
         self.assertIn("runner.temp", gate_step)
-
 
 if __name__ == "__main__":
     unittest.main()

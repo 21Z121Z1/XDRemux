@@ -1,8 +1,5 @@
 #pragma once
 
-// Maximum-weight rectangular assignment, with one zero-weight unmatched column
-// per face. Greedy selection can consume the only valid instance of a second
-// face. Here every face competes globally for distinct native instance masks.
 static NSDictionary *SelectFaceInstances(NSArray<NSDictionary *> *edges, NSArray<NSString *> *roles, NSUInteger faceCount) {
     if(!faceCount || !roles.count)return @{};
     NSUInteger n=faceCount,m=roles.count+faceCount;

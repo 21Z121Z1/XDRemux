@@ -6,25 +6,29 @@ use clap::Args;
 
 #[derive(Debug, Args)]
 pub(super) struct HdrLookArgs {
-    /// Original Photographic Styles HEIC/HEIF photos or directories.
+    #[arg(help = "Original Photographic Styles HEIC/HEIF photos or directories.")]
     #[arg(required = true, value_name = "INPUT")]
     inputs: Vec<PathBuf>,
-    /// New output directory; default is a new HDR-Look folder beside the first input.
+    #[arg(help = "New output directory; default is a new HDR-Look folder beside the first input.")]
     #[arg(long, value_name = "DIR")]
     output_dir: Option<PathBuf>,
-    /// Search subdirectories without following symlinks or processing generated outputs.
+    #[arg(
+        help = "Search subdirectories without following symlinks or processing generated outputs."
+    )]
     #[arg(long)]
     recursive: bool,
-    /// HDR display headroom, as a peak/reference-white ratio.
+    #[arg(help = "HDR display headroom, as a peak/reference-white ratio.")]
     #[arg(long,default_value_t=8,value_parser=clap::value_parser!(u32).range(2..=8))]
     headroom: u32,
-    /// Zero uses original pixels; otherwise limit processing and Gain Map long edge.
+    #[arg(help = "Zero uses original pixels; otherwise limit processing and Gain Map long edge.")]
     #[arg(long, default_value_t = 0, value_name = "PIXELS")]
     max_edge: u32,
-    /// List planned inputs and outputs without writing files or calling the native adapter.
+    #[arg(
+        help = "List planned inputs and outputs without writing files or calling the native adapter."
+    )]
     #[arg(long)]
     dry_run: bool,
-    /// Emit results as JSON on stdout; no report files are saved.
+    #[arg(help = "Emit results as JSON on stdout; no report files are saved.")]
     #[arg(long)]
     json: bool,
 }

@@ -55,8 +55,6 @@ pub enum MotionStillEncoding {
     Heic,
 }
 
-/// Inspect the already validated primary-still span rather than trusting a
-/// filename extension. AVIF and other BMFF brands are not HEIC writers.
 pub fn motion_still_encoding(data: &[u8], asset: &SourceAsset) -> Option<MotionStillEncoding> {
     let SourceAsset::MotionPhoto { still, .. } = asset else {
         return None;

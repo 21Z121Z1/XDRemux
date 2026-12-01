@@ -134,8 +134,6 @@ pub fn reconstruct_gain_map(
                 clamp_index((boosted.min(8.0) * 1000.0) as usize, 8000)
             };
 
-            // Swift's Int(Double) truncates toward zero. Do not replace this
-            // with round-to-nearest: that produces stable 1-LSB differences.
             let log_gain = (lut3[idx3] as i32).clamp(0, 255);
             output[output_row + x] = log_gain as u8;
         }
@@ -153,7 +151,6 @@ pub fn reconstruct_gain_map(
     ))
 }
 
-// Preserve the current Swift `min(max(value, lower), upper)` operation order.
 #[allow(clippy::manual_clamp)]
 fn swift_min_max_clamp(value: f64, lower: f64, upper: f64) -> f64 {
     value.max(lower).min(upper)

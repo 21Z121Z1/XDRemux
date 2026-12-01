@@ -1,5 +1,3 @@
-//! Bounded registered HDR metadata carriers. Dynamic payloads are checked for
-//! syntax and retained exactly; applying their display mapping is separate.
 use crate::{
     ContentLightLevel, MasteringDisplay, MetadataError, RegisteredMappingExtension, Result,
 };
@@ -18,7 +16,6 @@ pub struct DynamicHdrMetadata {
     saturation_gains: Vec<u8>,
 }
 
-/// Source PQ-code statistics. These are encoded codes, not linear luminance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DynamicHdrStatistics {
     pub minimum_maxrgb_pq: u16,
@@ -27,8 +24,6 @@ pub struct DynamicHdrStatistics {
     pub maximum_maxrgb_pq: u16,
 }
 
-/// Encoded base-curve parameters. Decoding these fields does not, by itself,
-/// define a display adaptation algorithm or a target-display policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DynamicHdrBaseParameters {
     pub m_p: u16,
@@ -43,7 +38,6 @@ pub struct DynamicHdrBaseParameters {
     pub delta: u8,
 }
 
-/// One encoded spline segment, retained without inferring curve semantics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DynamicHdrSpline {
     pub threshold_mode: u8,
@@ -54,7 +48,6 @@ pub struct DynamicHdrSpline {
     pub strength: u8,
 }
 
-/// One target-display set of encoded tone-mapping parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DynamicHdrToneMapping {
     pub target_maximum_luminance_pq: u16,
@@ -84,8 +77,6 @@ impl Bits<'_> {
 }
 
 impl DynamicHdrMetadata {
-    /// Construct packed metadata from source- or caller-supplied encoded
-    /// fields. No measurements, curve parameters, or display target are inferred.
     pub fn from_parts(
         statistics: DynamicHdrStatistics,
         tone_mappings: Vec<DynamicHdrToneMapping>,
@@ -291,32 +282,16 @@ impl PackedBits {
     }
 }
 
-/// Registered JPEG base-image declaration.
-///
-/// The base image declares the image count and, for each additional image, two
-/// offsets to the enhanced image. The first offset is measured from the
-/// declaration's APP8 marker in the file. The second is measured in a view
-/// without APP segments other than the JFIF one.
-///
-/// The second offset's coordinate rule is implemented as documented here and
-/// is not yet confirmed by an independent producer sample. A caller that needs
-/// external interoperability must treat it as unverified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegisteredJpegBaseDeclaration {
     pub image_count: u8,
-    /// `(raw offset, offset without non-JFIF APP segments)` for each additional
-    /// image, in image order.
     pub offsets: Vec<(u32, u32)>,
 }
 
-/// `ITUT35` identity followed by the T.35 codes and the image count.
 const APP8_BASE_HEADER: [u8; 12] = [b'I', b'T', b'U', b'T', b'3', b'5', 0x26, 0, 4, 0, 7, 1];
 const APP8_BASE_TYPE: u32 = 0x0100_0000;
 
-/// Payload length of a base declaration for `image_count` images.
 pub const fn registered_jpeg_base_payload_len(image_count: u8) -> usize {
-    // Identity, country code, two provider codes, image count, image type and
-    // one offset pair for every additional image.
     12 + 4 + 8 * image_count.saturating_sub(1) as usize
 }
 
@@ -343,7 +318,6 @@ impl RegisteredJpegBaseDeclaration {
         Ok(())
     }
 
-    /// APP8 payload, excluding the JPEG marker and length word.
     pub fn to_app8_payload(&self) -> Result<Vec<u8>> {
         self.validate()?;
         let mut payload = APP8_BASE_HEADER.to_vec();
@@ -357,7 +331,6 @@ impl RegisteredJpegBaseDeclaration {
         Ok(payload)
     }
 
-    /// Read a base declaration and reject an enhanced or extended payload.
     pub fn parse_app8_payload(bytes: &[u8]) -> Result<Self> {
         if bytes.len() < 16 || bytes.get(..6) != Some(b"ITUT35") {
             return Err(invalid("missing registered APP8 identity"));
@@ -424,7 +397,6 @@ impl<'a> Cursor<'a> {
 }
 
 impl RegisteredHdrMetadata {
-    /// Identify the registered two-image HDR carrier before interpreting its payload.
     pub fn has_it35_identity(bytes: &[u8]) -> bool {
         bytes.starts_with(PREFIX)
     }
@@ -535,7 +507,6 @@ impl RegisteredHdrMetadata {
         Ok(result)
     }
 
-    /// APP8 segment payload, excluding its JPEG marker and length word.
     pub fn to_app8_payload(&self) -> Result<Vec<u8>> {
         let mut result = b"ITUT35".to_vec();
         result.extend(self.to_it35_payload()?);
@@ -574,7 +545,6 @@ mod tests {
 
     #[test]
     fn dynamic_metadata_matches_uwa_reference_scenario() {
-        // T/UWA 005.3-1—2023 Table A.2, scenario 6, packed using GB/T 48347—2026 Table 19.
         let payload = [
             0x01, 0x00, 0x0b, 0xe7, 0x83, 0x7f, 0xfe, 0xab, 0x4b, 0x00, 0xcb, 0x16, 0x19, 0x40,
             0x02, 0x8e, 0x01, 0x96, 0x07, 0xde, 0x45, 0xa2, 0xee, 0x4e, 0xd5, 0xa4, 0x69, 0x1d,
@@ -629,8 +599,6 @@ mod tests {
 
     #[test]
     fn dynamic_metadata_round_trips_an_openharmony_fixture() {
-        // hdr_media_type_test.jpg at OpenHarmony image framework d4fd420d088a.
-        // The enhanced APP8 record starts its dynamic payload at byte 216523.
         let payload = [
             0x01, 0x73, 0x98, 0xc0, 0x2b, 0xfa, 0x21, 0xf0, 0x1a, 0xb6, 0x7b, 0x1d, 0xc8, 0x00,
             0x52, 0x8e, 0x19, 0x9f, 0x06, 0x64, 0xcc, 0xb3, 0x2f, 0xec, 0x57, 0xb7, 0xad, 0xeb,
@@ -671,10 +639,10 @@ mod tests {
         for (value, width) in [(1, 8), (10, 12), (20, 12), (4, 12), (30, 12)] {
             append_bits(&mut packed, &mut pos, value, width);
         }
-        append_bits(&mut packed, &mut pos, 1, 1); // Tone mapping enabled.
-        append_bits(&mut packed, &mut pos, 1, 1); // Two target parameters.
+        append_bits(&mut packed, &mut pos, 1, 1);
+        append_bits(&mut packed, &mut pos, 1, 1);
         append_bits(&mut packed, &mut pos, 1024, 12);
-        append_bits(&mut packed, &mut pos, 1, 1); // Base curve enabled.
+        append_bits(&mut packed, &mut pos, 1, 1);
         for (value, width) in [
             (8192, 14),
             (15, 6),
@@ -689,15 +657,15 @@ mod tests {
         ] {
             append_bits(&mut packed, &mut pos, value, width);
         }
-        append_bits(&mut packed, &mut pos, 1, 1); // Splines enabled.
-        append_bits(&mut packed, &mut pos, 0, 1); // One spline.
+        append_bits(&mut packed, &mut pos, 1, 1);
+        append_bits(&mut packed, &mut pos, 0, 1);
         for (value, width) in [(2, 2), (7, 8), (100, 12), (45, 10), (50, 10), (125, 8)] {
             append_bits(&mut packed, &mut pos, value, width);
         }
         append_bits(&mut packed, &mut pos, 2048, 12);
-        append_bits(&mut packed, &mut pos, 0, 1); // No base curve.
-        append_bits(&mut packed, &mut pos, 0, 1); // No splines.
-        append_bits(&mut packed, &mut pos, 1, 1); // Saturation enabled.
+        append_bits(&mut packed, &mut pos, 0, 1);
+        append_bits(&mut packed, &mut pos, 0, 1);
+        append_bits(&mut packed, &mut pos, 1, 1);
         append_bits(&mut packed, &mut pos, 2, 3);
         append_bits(&mut packed, &mut pos, 20, 8);
         append_bits(&mut packed, &mut pos, 30, 8);
@@ -852,7 +820,6 @@ mod tests {
             registered_jpeg_base_payload_len(2),
             "two images declare one offset pair"
         );
-        // GB/T 48347—2026 Table 21, starting immediately after the JPEG marker and length.
         let expected = [
             b'I', b'T', b'U', b'T', b'3', b'5', 0x26, 0, 4, 0, 7, 2, 0x01, 0, 0, 0, 0x00, 0x12,
             0xd6, 0x87, 0x00, 0x12, 0xd0, 0x68,
@@ -863,7 +830,6 @@ mod tests {
             declaration
         );
 
-        // The enhanced payload of the same carrier is not a base declaration.
         let registered = RegisteredHdrMetadata {
             static_metadata: None,
             dynamic_metadata: Some(DynamicHdrMetadata::parse(&[1, 0, 0, 0, 0, 0, 0, 0]).unwrap()),
@@ -872,7 +838,6 @@ mod tests {
         let enhanced = registered.to_app8_payload().unwrap();
         assert!(RegisteredJpegBaseDeclaration::parse_app8_payload(&enhanced).is_err());
 
-        // A zero, reversed, or miscounted offset is refused.
         for offsets in [vec![(0, 0)], vec![(10, 20)], vec![(10, 5), (20, 15)]] {
             assert!(RegisteredJpegBaseDeclaration {
                 image_count: 2,
@@ -932,7 +897,6 @@ mod tests {
 
     #[test]
     fn registered_mapping_extension_survives_both_wire_containers() {
-        // Hand-assembled 16-bit matrix (identity) followed by a 2x2x2 scalar LUT.
         let mut mapping = vec![16_u8];
         for index in 0..17 {
             let value = if matches!(index, 0 | 4 | 8) {

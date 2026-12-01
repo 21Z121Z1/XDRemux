@@ -24,8 +24,6 @@ pub struct LivePhotoPackagePublicationError {
 }
 
 impl LivePhotoPackagePublicationError {
-    /// Complete staged package retained after publication failed. This path
-    /// does not authorize deletion of an entry another writer may have changed.
     pub fn staging_path(&self) -> &Path {
         &self.staging
     }
@@ -113,7 +111,6 @@ pub(crate) fn planned_members(package: &Path) -> Result<PackageMembers> {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
-    // Darwin maps NOREPLACE to RENAME_EXCL and fails if renameatx_np is absent.
     renameat_with(CWD, source, CWD, destination, RenameFlags::NOREPLACE).map_err(io::Error::from)
 }
 
@@ -126,8 +123,6 @@ pub(crate) fn rename_exclusive(_source: &Path, _destination: &Path) -> io::Resul
 }
 
 fn publish_staging(staging: tempfile::TempDir, destination: &Path) -> Result<()> {
-    // Disarm before rename: no guard may later remove the old pathname after
-    // the owned directory moves, even if another writer creates an entry there.
     let staging = staging.keep();
     rename_exclusive(&staging, destination).map_err(|source| {
         RuntimeError::external(
@@ -141,8 +136,6 @@ fn publish_staging(staging: tempfile::TempDir, destination: &Path) -> Result<()>
     })
 }
 
-/// Package an already parsed Apple pair. No codec or remux provider crosses
-/// this boundary: the resource bytes, pairing identity and time stay unchanged.
 pub(crate) fn publish_pair(pair: &MotionPhoto<'_>, output: &Path) -> Result<PackageMembers> {
     if pair.format() != AssetFormat::AppleLivePhoto {
         return Err(RuntimeError::new(
@@ -185,8 +178,6 @@ fn invalid_package() -> RuntimeError {
 }
 
 fn validate_metadata(bytes: &[u8]) -> Result<()> {
-    // Deliberately bounded to the observed XML recipe, not a general Apple
-    // property-list implementation. No external entities are fetched.
     let expected: [&[u8]; 10] = [
         b"plist",
         b"dict",
@@ -584,8 +575,6 @@ mod tests {
             marker
         );
         assert!(staged[1 - winner].is_dir());
-        // Reuse of the moved staging name is unowned. No surviving guard may
-        // remove it after the directory was published.
         fs::create_dir(&staged[winner]).unwrap();
         fs::write(staged[winner].join("unowned"), b"keep").unwrap();
         drop(outcomes);

@@ -15,12 +15,9 @@ pub struct GainMapStructure {
     pub primary_item_id: u32,
     pub tmap_item_id: u32,
     pub gain_map_item_id: u32,
-    /// Actual coded HEVC resource IDs in image order. A direct hvc1 Gain Map
-    /// contains its own item ID; a grid contains its dimg tile IDs.
     pub tile_item_ids: Vec<u32>,
     pub width: u32,
     pub height: u32,
-    /// Coded resource layout; direct hvc1 reports 1x1 without authoring a grid.
     pub rows: u32,
     pub columns: u32,
     pub channel_count: u8,
@@ -32,8 +29,6 @@ pub struct GainMapStructure {
     pub general_profile_idc: u8,
 }
 
-/// Compressed resources of a validated Gain Map, in grid image order.
-/// The configuration and payloads must travel together during a remux.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GainMapHevcResources {
     pub width: u32,
@@ -49,9 +44,6 @@ pub struct GainMapHevcResources {
     pub alternate_orientation: Vec<(FourCC, u8)>,
 }
 
-/// Extract without decoding or reducing component precision. The existing
-/// assembler uses one hvcC and full-range BT.601 Gain Map coding, so reject
-/// heterogeneous configurations or contradictory compression colour tags.
 pub fn extract_gain_map_hevc_resources(source: &[u8]) -> Result<GainMapHevcResources> {
     let structure = validate_gain_map_structure(source)?;
     let top = scan_top_level_boxes(source)?;
@@ -74,7 +66,6 @@ pub fn extract_gain_map_hevc_resources(source: &[u8]) -> Result<GainMapHevcResou
             if bytes.len() != 1 || bytes[0] > limit || !seen.insert(property.kind) {
                 return Err(invalid("invalid or duplicate Gain Map orientation"));
             }
-            // Absent rotation and an explicit zero rotation are equivalent.
             if property.kind.as_bytes() != b"irot" || bytes[0] != 0 {
                 result.push((property.kind, bytes[0]));
             }
@@ -163,8 +154,6 @@ pub fn extract_gain_map_hevc_resources(source: &[u8]) -> Result<GainMapHevcResou
     })
 }
 
-/// Observed metadata and output colorimetry from a complete HEIF gain-map graph.
-/// Pixel decoding and platform recognition are separate verification gates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GainMapSemantics {
     pub structure: GainMapStructure,
@@ -312,8 +301,6 @@ fn primary_color_space(
                 "BT.2020 HDR profiles do not support cropped or non-square source pixel geometry",
             ));
         }
-        // Shared property indices refer to the same immutable bytes. Execute
-        // the ICC consistency probe once per distinct set of declarations.
         let mut colors = properties
             .iter()
             .filter(|(p, _)| p.kind == COLR)
@@ -335,18 +322,12 @@ fn primary_color_space(
     color.ok_or_else(|| invalid("primary image tree has no supported SDR color encoding"))
 }
 
-/// Resolve source facts before codec work for an explicitly selected profile.
 pub fn primary_sdr_color_space(source: &[u8]) -> Result<xdremux_metadata::SdrColorSpace> {
     let top = scan_top_level_boxes(source)?;
     let header = one_top_level(&top.boxes, META, "meta")?;
     primary_color_space(source, &parse_meta_box(source, header)?)
 }
 
-/// Tone-map payload of the derived HDR image.
-///
-/// The payload carries the gain-map operation parameters. A caller that
-/// re-muxes an existing dual-layer file must write these bytes instead of
-/// regenerating them from floats.
 pub fn derived_tmap_payload(source: &[u8]) -> Result<Vec<u8>> {
     let semantics = validate_gain_map_semantics(source)?;
     let top = scan_top_level_boxes(source)?;
@@ -360,17 +341,12 @@ pub fn derived_tmap_payload(source: &[u8]) -> Result<Vec<u8>> {
     item_payload(source, meta.idat.as_ref(), location)
 }
 
-/// Item ID that `pitm` declares as the primary image.
 pub fn primary_image_item_id(source: &[u8]) -> Result<u32> {
     let top = scan_top_level_boxes(source)?;
     let header = one_top_level(&top.boxes, META, "meta")?;
     Ok(parse_meta_box(source, header)?.primary_item_id)
 }
 
-/// Raw ICC profile that describes the primary image, when the source carries one.
-///
-/// The profile is returned only from properties associated with the primary
-/// image tree. Duplicate profiles are ambiguous and rejected.
 pub fn primary_icc_profile(source: &[u8]) -> Result<Option<Vec<u8>>> {
     let top = scan_top_level_boxes(source)?;
     let header = one_top_level(&top.boxes, META, "meta")?;
@@ -402,9 +378,6 @@ pub fn primary_icc_profile(source: &[u8]) -> Result<Option<Vec<u8>>> {
     Ok(profile)
 }
 
-/// Validate the explicitly selected SDR-base / BT.2020 alternate profile.
-/// Optional static metadata remains optional; absence is returned as absence.
-/// Decoded pixels, dynamic tone mapping and consumer behavior are separate.
 pub fn validate_hdr_gain_map_profile(
     source: &[u8],
     transfer: xdremux_metadata::HdrTransfer,
@@ -1003,9 +976,6 @@ pub(crate) fn validate_meta_integrity<'a>(
     })
 }
 
-// Shared through structural validation with the Styles graph appender. Only tmap's
-// ordered dimg image relationship identifies the Gain Map; other auxl images
-// (alpha, semantic mattes, or Styles resources) never become candidates.
 fn gain_map_graph_roots(meta: &ParsedMeta) -> Result<(u32, u32)> {
     let tmap_items: Vec<_> = meta
         .iinf
@@ -1068,9 +1038,6 @@ fn gain_map_graph_roots(meta: &ParsedMeta) -> Result<(u32, u32)> {
     Ok((tmap_item_id, gain_map_item_id))
 }
 
-/// Validate ISO-BMFF/HEVC Gain Map structure for direct hvc1 or tiled grid images.
-/// This does not claim Apple consumer recognition; ImageIO/Photos validation
-/// remains an Apple-platform gate.
 pub fn validate_gain_map_structure(source: &[u8]) -> Result<GainMapStructure> {
     let top = scan_top_level_boxes(source)?;
     let _ftyp = one_top_level(&top.boxes, FTYP, "ftyp")?;
@@ -1210,8 +1177,6 @@ pub fn validate_gain_map_structure(source: &[u8]) -> Result<GainMapStructure> {
             .get(tile_item_id)
             .copied()
             .ok_or_else(|| invalid(format!("tile item {tile_item_id} has no iloc entry")))?;
-        // validate_meta_integrity has checked every extent against its actual
-        // backing bytes. Require nonempty coded data without copying payloads.
         if location.extents.iter().all(|extent| extent.length == 0) {
             return Err(invalid(format!(
                 "coded hvc1 item {tile_item_id} has an empty payload"
@@ -1311,9 +1276,6 @@ fn read_hdr_output_color(source: &[u8], property: &PropertyInfo) -> Result<HdrOu
     }
 }
 
-/// Validate gain-map numeric semantics and output color properties in addition
-/// to the structural graph. Does not infer application primaries from the
-/// Gain Map's compression color space or equate metadata and pixel channels.
 pub fn validate_gain_map_semantics(source: &[u8]) -> Result<GainMapSemantics> {
     let structure = validate_gain_map_structure(source)?;
     let top = scan_top_level_boxes(source)?;
@@ -1709,7 +1671,6 @@ mod tests {
         ] {
             let mut payload = valid_tmap_payload();
             payload[mutate] = if case == "zero denominator" { 0 } else { 1 };
-            // The denominator's last byte is at offset 13.
             if case == "zero denominator" {
                 payload[13] = 0;
             }

@@ -1,8 +1,5 @@
 use crate::{MetadataError, Result};
 
-/// ImageIO-compatible ISO metadata with signed gain bounds, computed in the
-/// alternate image's linear RGB primaries. Equal parameters apply independently
-/// to every channel of an RGB gain image.
 pub fn make_scene_gain_map_metadata(
     min_ev: f64,
     max_ev: f64,
@@ -11,7 +8,6 @@ pub fn make_scene_gain_map_metadata(
     make_scene_gain_map_metadata_with_capacity(min_ev, max_ev, offset, max_ev.max(1.))
 }
 
-/// Display capacity and local pixel gain are independent quantities.
 pub fn make_scene_gain_map_metadata_with_capacity(
     min_ev: f64,
     max_ev: f64,

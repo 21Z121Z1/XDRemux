@@ -12,22 +12,28 @@ const VALIDATE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Args)]
 pub(crate) struct ValidateArgs {
-    /// ISO HDR HEIC/HEIF, an Apple Live Photo pair member, or a PVT directory.
+    #[arg(help = "ISO HDR HEIC/HEIF, an Apple Live Photo pair member, or a PVT directory.")]
     #[arg(value_name = "INPUT")]
     input: PathBuf,
-    /// Emit one stable machine-readable validation document.
+    #[arg(help = "Emit one stable machine-readable validation document.")]
     #[arg(long)]
     json: bool,
-    /// Also require generated Photographic Styles and Texture data (macOS 27).
+    #[arg(help = "Also require generated Photographic Styles and Texture data (macOS 27).")]
     #[arg(long)]
     apple_styles: bool,
-    /// Check numeric tone-map metadata and derived HDR colorimetry as well as the graph.
+    #[arg(
+        help = "Check numeric tone-map metadata and derived HDR colorimetry as well as the graph."
+    )]
     #[arg(long)]
     semantic: bool,
-    /// Validate a selected BT.2020 HDR profile, orientation, color and optional metadata.
+    #[arg(
+        help = "Validate a selected BT.2020 HDR profile, orientation, color and optional metadata."
+    )]
     #[arg(long, value_name = "bt2020-pq|bt2020-hlg", value_parser = ["bt2020-pq", "bt2020-hlg"], conflicts_with = "apple_styles")]
     hdr_profile: Option<String>,
-    /// Decode final-file samples and reconstruct relative linear BT.2020 pixels; requires an HDR profile.
+    #[arg(
+        help = "Decode final-file samples and reconstruct relative linear BT.2020 pixels; requires an HDR profile."
+    )]
     #[arg(long, requires = "hdr_profile")]
     decode_hdr: bool,
 }

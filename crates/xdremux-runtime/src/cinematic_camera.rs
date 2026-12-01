@@ -1,5 +1,3 @@
-//! Process and file boundary for Rust-owned Cinematic camera selection.
-
 use crate::{CinematicFocalLength, Result, RuntimeError};
 use std::fs::File;
 use std::io::Read;
@@ -123,8 +121,6 @@ fn recorded_focal(bytes: &[u8]) -> Result<Option<f32>> {
     let mut equivalents = Vec::new();
     for (key, value) in &facts[0] {
         let groups = key.split(':').collect::<Vec<_>>();
-        // Group family 3 distinguishes the main asset from embedded thumbnails.
-        // Composite values and physical FocalLength are not recorded equivalents.
         if groups.last() != Some(&"FocalLengthIn35mmFormat")
             || !groups.contains(&"Main")
             || !matches!(
@@ -155,9 +151,6 @@ fn recorded_focal(bytes: &[u8]) -> Result<Option<f32>> {
     let focal = resolve_recorded_cinematic_focal_length(&equivalents)
         .map_err(|error| RuntimeError::external("Cinematic focal metadata", error))?;
     if focal.is_some() {
-        // VideoKeys identifies a metadata namespace, not its owning track. The
-        // native adapter processes the first video track, so an unbound recorded
-        // equivalent is safe only when the main asset has exactly one video track.
         let mut video_tracks = std::collections::BTreeSet::new();
         for (key, value) in &facts[0] {
             let groups = key.split(':').collect::<Vec<_>>();
@@ -234,7 +227,6 @@ struct ToolProcess(Child);
 
 impl Drop for ToolProcess {
     fn drop(&mut self) {
-        // Also stop FFmpeg or any other descendants holding the pipes open.
         if let Some(pid) = rustix::process::Pid::from_raw(self.0.id() as i32) {
             let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
         }
@@ -325,8 +317,6 @@ mod tests {
     #[test]
     fn recorded_equivalent_requires_one_verified_video_track() {
         for metadata in [
-            // Only the second video track has the tag. ExifTool's VideoKeys
-            // group does not retain that ownership, so it must not be selected.
             r#"[{"Track1:Main:HandlerType":"vide","Track2:Main:HandlerType":"vide","VideoKeys:Main:FocalLengthIn35mmFormat":"70.00mm"}]"#,
             r#"[{"VideoKeys:Main:FocalLengthIn35mmFormat":70}]"#,
             r#"[{"Track1:Doc1:HandlerType":"vide","VideoKeys:Main:FocalLengthIn35mmFormat":70}]"#,

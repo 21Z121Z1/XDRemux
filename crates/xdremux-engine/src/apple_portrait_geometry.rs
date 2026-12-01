@@ -247,13 +247,6 @@ pub struct ApplePortraitImageGeometry {
     pub orientation: Option<u8>,
 }
 
-/// A normalized Portrait focus point and its associated region.
-///
-/// The point coordinates follow the legacy producer contract: `x` and `y`
-/// identify the focus point, while `width` and `height` describe the region
-/// around that point. This is intentionally separate from the container
-/// module's storage-space ROI type so the EXIF transform stays in the Rust
-/// product geometry layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ApplePortraitNormalizedFocusRegion {
     pub x: f64,
@@ -344,10 +337,6 @@ pub const fn apple_portrait_lens_profile(
     }
 }
 
-/// Recover the optical equivalent-focal-length anchor encoded in OPPO LensModel.
-///
-/// This mirrors the established Swift pattern `camera\\s+<number>mm\\b` without
-/// introducing a regex dependency into the product core.
 pub fn optical_equivalent_focal_length_from_lens_model(lens_model: &str) -> Option<f64> {
     let mut words = lens_model.split_ascii_whitespace();
     while let Some(word) = words.next() {
@@ -499,13 +488,6 @@ pub fn resolve_apple_portrait_base_orientation(
     }
 }
 
-/// Transform a display-space focus region into the source-image storage space.
-///
-/// This is the complete orientation mapping used by the legacy Vision fallback
-/// (`rawFocusRect`). Configured OPPO focus points are already in storage
-/// coordinates and must not pass through this function. Keeping the two domains
-/// typed by the call site prevents a mirrored or rotated source from being
-/// transformed twice.
 pub fn transform_apple_portrait_focus_region(
     region: ApplePortraitNormalizedFocusRegion,
     orientation: u8,

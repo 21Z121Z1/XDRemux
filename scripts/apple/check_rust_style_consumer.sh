@@ -20,10 +20,6 @@ test -x "$cli"
 test_root="$(mktemp -d "${TMPDIR:-/tmp}/xdremux-rust-style-consumer.XXXXXX")"
 trap 'rm -rf "$test_root"' EXIT
 
-# Decode the actual VideoToolbox resource from RGB UHDR and mono LHDR Styles
-# conversions. This fails if the producer writes SDR codes as the reference.
-# Native Main10/Log roundtrip tests run with isolated temporary output.
-# Test media are not Photos acceptance files and must not enter the artifact.
 XDREMUX_APPLE_ADAPTER_TEST_EXECUTABLE="$adapter" \
 XDREMUX_TEST_STYLES_REPORT="$test_root/thumbnail-report" \
   cargo test --locked -p xdremux-runtime --lib \
@@ -37,16 +33,9 @@ XDREMUX_APPLE_ADAPTER_TEST_EXECUTABLE="$adapter" \
   cargo test --locked -p xdremux-runtime --lib \
   style_reconstruction::tests::native_scene_ -- --nocapture
 
-# This is a real Rust product-path check. The fixture is a checked-in ProXDR
-# source; no Swift product writer or legacy Styles runner is used to produce
-# the output under test.
 fixture="$repo_root/fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic"
 test -s "$fixture"
 
-# Capture effective HEVC format-description tags from the native encoder.
-# The probe feeds 16-bit codes, the same width as the Styles thumbnail path,
-# and still expects the existing 709 / 709 / 601 identification. It does not
-# retag the carrier. Comparison to an Apple-authored thumbnail is still needed.
 python3 - "$adapter" "$test_root" <<'PY'
 import json
 from pathlib import Path
@@ -56,8 +45,6 @@ import sys
 adapter, root = sys.argv[1:]
 root = Path(root)
 raw = root / "color-probe-rgb16.bin"
-# Mid-gray little-endian RGB u16. The value is only a legal 16-bit code;
-# the probe checks encoder color tags, not the Apple Log curve.
 raw.write_bytes(bytes([0x00, 0x80, 0x00, 0x80, 0x00, 0x80]) * (64 * 64))
 request = {
     "schema_version": 2,
@@ -96,9 +83,6 @@ XDREMUX_APPLE_ADAPTER="$adapter" \
   --apple-styles --jobs 2 --json > "$test_root/batch.json"
 test -s "$batch_output"
 
-# The canonical Rust validator checks the ISO Gain Map graph and publication
-# shape. It is intentionally kept separate from the Apple consumer facts
-# below.
 "$cli" validate "$output" >/dev/null
 "$cli" validate "$batch_output" >/dev/null
 
@@ -177,10 +161,6 @@ for path in sys.argv[1:]:
     )
 PY
 
-# Standard Key 1 is the identity polynomial. Fitting the primary onto thumbnail
-# codes paints a 12×9 color grid, so a non-identity key-1 is the defect here.
-# The global tone curve and exposure metadata still have to come from the photo.
-# An identity GTC would only prove container admission.
 python3 - "$output" "$inspect" "$batch_output" "$batch_inspect" <<'PY'
 import hashlib
 import json
@@ -237,8 +217,6 @@ for path, inspect_path in ((output, inspect_path), (batch_output, batch_inspect_
     )
 PY
 
-# Keep the actual v15 product carrier as a diagnostic, including its native
-# Texture resources. Version-only experiments have their own research owner.
 if [[ -n "${XDREMUX_STYLES_ACCEPTANCE_DIR:-}" ]]; then
   acceptance="$XDREMUX_STYLES_ACCEPTANCE_DIR"
   mkdir -p "$acceptance"

@@ -12,8 +12,6 @@ use crate::{Result, RuntimeError};
 pub const DEFAULT_MOTION_PHOTO_CHECKPOINT_NAME: &str = ".xdremux-motion-photo-checkpoint.jsonl";
 const SOURCE_HASH_BUFFER_BYTES: usize = 64 * 1024;
 
-/// The journal is a writable control file. It must be disjoint from every
-/// source, planned output and companion, even when two names alias one inode.
 pub(crate) fn validate_checkpoint_path<'a>(
     path: &Path,
     protected_paths: impl IntoIterator<Item = &'a Path>,
@@ -202,8 +200,6 @@ impl MotionPhotoCheckpoint {
                         .as_deref()
                         .is_some_and(|id| !id.is_empty())
             };
-            // Failed records do not carry output identities, but must still
-            // supersede older successful entries for the same source/route.
             if !valid && item.status != "failure" {
                 continue;
             }
@@ -335,10 +331,6 @@ pub(crate) fn source_signature(path: &Path, bytes: &[u8]) -> Result<SourceSignat
     })
 }
 
-/// Compute durable source provenance without allocating a buffer proportional
-/// to the media file. Planning only needs size, mtime and SHA-256, so hashing
-/// directly from the file keeps memory bounded even for Motion Photos with a
-/// large video tail.
 pub(crate) fn source_signature_path(path: &Path) -> Result<SourceSignature> {
     let mut file = File::open(path)
         .map_err(|error| RuntimeError::external("batch source provenance open", error))?;

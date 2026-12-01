@@ -9,10 +9,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 
-
 def run(args, **kwargs):
     return subprocess.run(args, cwd=ROOT, check=True, text=True, **kwargs)
-
 
 def main():
     if sys.platform != "darwin":
@@ -27,8 +25,6 @@ def main():
         temp = Path(folder)
         proxy = temp / "adapter-proxy"
         trace = temp / "operations.jsonl"
-        # Each Rust adapter session receives its own proxy/child pair. The trace
-        # uses one append write per operation so concurrent batch jobs can share it.
         proxy.write_text("#!" + sys.executable + "\n" + '''
 import json, os, subprocess, sys
 child = subprocess.Popen([os.environ["XDREMUX_TEST_REAL_ADAPTER"], *sys.argv[1:]],
@@ -102,7 +98,6 @@ finally:
         assert not any("vision" in op.lower() for op in operations)
         print("PASS OPPO-native Portrait: runtime, single, serial/parallel batch, atomic failure, no Vision calls")
         print(json.dumps(single_facts, sort_keys=True))
-
 
 if __name__ == "__main__":
     main()

@@ -120,8 +120,6 @@ fn assemble_and_validate(
 fn portable_libheif_profiles_produce_valid_final_gain_map_files_without_swift_intermediate() {
     let source = fs::read(source_fixture()).expect("read public HEIF fixture");
     let provider = LibHeifProvider::new();
-    // 684x513 is an exact 4:3 of the fixture primary's coded 4000x3000 ispe
-    // and still spans a 2x2 grid of 512 tiles.
     let width = 684;
     let height = 513;
 
@@ -247,7 +245,6 @@ fn explicit_profile_roundtrips_static_and_registered_metadata_in_final_bytes() {
     malformed[start + 11] ^= 0xff;
     validate_gain_map_structure(&malformed).unwrap();
     assert!(xdremux_heif::validate_hdr_gain_map_profile(&malformed, HdrTransfer::Pq).is_err());
-    // A present carrier must agree with the HDR item's static properties.
     let clli = meta
         .properties
         .iter()
@@ -310,8 +307,6 @@ fn gain_map_matrix_range_and_rgb_codes_agree_after_assembly() {
                     })
                 })
                 .unwrap();
-            // HEIF Amd 1 §6.6.2.4.1 reserves primaries/transfer as 2. The
-            // compression transform is BT.601 with full-range 8-bit samples.
             assert_eq!(
                 &output[property.box_range.start + 8..property.box_range.end],
                 b"nclx\x00\x02\x00\x02\x00\x06\x80"

@@ -6,13 +6,6 @@ use xdremux_engine::OutputIntent;
 
 use crate::{Result, RuntimeError};
 
-/// Build the vendor tail implied by the product output intent.
-///
-/// Standard ISO output keeps useful vendor resources but removes private HDR
-/// payloads that the canonical ISO graph replaces. OPPO Gallery output retains
-/// the complete original camera tail so Gallery can continue consuming its
-/// vendor resources. Fine-grained legacy tail modes are intentionally not part
-/// of the canonical product model.
 pub(crate) fn build_tail(
     source: &[u8],
     extracted: &ExtractedLhdr,

@@ -1,6 +1,3 @@
-//! Turn an HEIC primary into an 8-bit sRGB JPEG for galleries that do not
-//! play HEIC Motion Photos. The gain map is not applied.
-
 use jpeg_encoder::ColorType;
 
 use xdremux_codec::LibHeifProvider;
@@ -55,8 +52,6 @@ pub(crate) fn encode_sdr_jpeg(heif: &[u8]) -> Result<Vec<u8>> {
     Ok(jpeg)
 }
 
-/// Keep Make, Model, and the date tags. Orientation is 1 because `irot` was
-/// already applied to the pixels. Other EXIF fields are not copied.
 fn exif_app1(payload: &[u8]) -> Result<Vec<u8>> {
     let tiff = heif_exif_tiff(payload)?;
     let kept = read_identity_tags(tiff)?;

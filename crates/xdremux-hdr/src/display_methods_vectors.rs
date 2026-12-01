@@ -1,7 +1,4 @@
-// Frozen independent Python float reference, cross-checked with the Metal port.
-// Seed 20261023; extended source SDR, black, HDR and semantic weights.
 type Vector = ([f32;3],[f32;3],f32,f32,f32,f32,f32,[f32;3]);
-// Preserve the frozen reference's float32 round-trip literals.
 #[allow(clippy::excessive_precision)]
 const VECTORS: [Vector;144] = [
 ([0.0,0.0,0.0],[0.0,0.0,0.0],0.4735991954803467,0.28456878662109375,0.19133830070495605,0.9,2.0,[0.0,0.0,0.0]),

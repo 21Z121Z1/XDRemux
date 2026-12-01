@@ -3,11 +3,6 @@ use std::error::Error;
 
 use crate::{GainMapCodec, GainMapCodecLayout, GainMapEncoderCapabilities};
 
-/// One operation the conversion planner may require from the composed runtime.
-///
-/// This is a fact set, not an execution interface. Add a new execution port only
-/// when a real request/result contract exists; do not model hypothetical
-/// backends in advance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OperationCapability {
     RasterDecoder(GainMapCodec),
@@ -37,10 +32,6 @@ impl RasterDecoderCapabilities {
     }
 }
 
-/// Planner-facing inventory of operations available at the composition root.
-///
-/// It contains facts only: no adapter pointers and no execution state. Concrete
-/// providers expose their capabilities, and the runtime composes this inventory.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CapabilityInventory {
     operations: BTreeSet<OperationCapability>,
@@ -92,11 +83,6 @@ impl CapabilityInventory {
     }
 }
 
-/// Outgoing port for encoding normalized Gain Map raster data into HEVC tiles.
-///
-/// Request/output payloads stay associated with the provider so the engine does
-/// not prematurely standardize a file IPC or in-process pixel ABI. The planner
-/// depends only on advertised codec layouts.
 pub trait GainMapTileEncoder {
     type Request;
     type Output;
@@ -110,7 +96,6 @@ pub trait GainMapTileEncoder {
     ) -> std::result::Result<Self::Output, Self::Error>;
 }
 
-/// Outgoing port for decoding an encoded image representation into a raster.
 pub trait RasterDecoder {
     type Request;
     type Output;

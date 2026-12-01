@@ -381,7 +381,6 @@ private func imageIOGainMapFacts(inputPath: String) -> GainMapFacts {
     return GainMapFacts(pixelFormat: rawPixelFormat, width: width, height: height)
 }
 
-// Report numeric dictionary cells without interpreting their product meaning.
 private func makerAppleIntegerDictionaries(_ properties: [CFString: Any]) -> [String: [String: Int64]] {
     guard let maker = properties[kCGImagePropertyMakerAppleDictionary] as? NSDictionary else {
         return [:]
@@ -779,7 +778,6 @@ private func encodedResponse(for input: Data) throws -> Data {
     let response: AdapterResponse
     switch request.operation {
     case "capabilities":
-        // Advertise framework reachability only. Product planning remains Rust-owned.
         response = AdapterResponse(
             schemaVersion: schemaVersion,
             capabilities: ["photographic-styles", "portrait"],

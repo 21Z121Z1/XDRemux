@@ -101,9 +101,6 @@ impl fmt::Display for OppoPortraitFocusError {
 
 impl Error for OppoPortraitFocusError {}
 
-/// Recovered `CalFocusDepthEngine::calcFocusDepth` branch dispatch.
-///
-/// This is OPPO producer behavior and intentionally contains no Apple policy.
 pub const fn oppo_portrait_focus_branch(
     near_object_detected: bool,
     scene_class: i32,
@@ -134,7 +131,6 @@ pub const fn oppo_portrait_focus_branch(
     }
 }
 
-/// Recovered producer-shaped 20-bin depth histogram.
 pub fn oppo_portrait_focus_histogram(
     values: &[u8],
     header: &OppoPortraitDepthHeader,

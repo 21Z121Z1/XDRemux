@@ -1,4 +1,3 @@
-//! Policy for the separate, source-preserving Styles reconstruction outcome.
 pub const STYLE_RECONSTRUCTION_METADATA_VERSIONS: &[u32] = &[8, 9, 15, 16];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -49,7 +48,6 @@ pub fn plan_style_reconstruction(max_edge: u32) -> Result<StyleReconstructionPla
     })
 }
 
-/// A separate display outcome, with method coefficients rather than editor axes.
 #[derive(Debug, Clone, Copy)]
 pub struct StyleDisplayPlan {
     pub headroom: u32,
@@ -62,9 +60,6 @@ pub fn plan_style_display(headroom: u32) -> Result<StyleDisplayPlan, &'static st
     if ![2, 4, 8].contains(&headroom) {
         return Err("display headroom must be 2, 4 or 8");
     }
-    // Creative chroma and skin protection stay separate from range-dependent
-    // spatial compensation. Independent tonal leaves remain available to
-    // research callers, but are not added to this family's range budget.
     Ok(StyleDisplayPlan {
         headroom,
         methods: [0., 0., 0.75, 0.95, 0., 0., 0.98, 0.85],

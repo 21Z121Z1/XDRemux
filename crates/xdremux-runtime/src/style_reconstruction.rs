@@ -214,8 +214,6 @@ fn hdr_gain_map(
     display_headroom: Option<u32>,
 ) -> Result<Value> {
     let (w, h) = size;
-    // The native scene fits use P3. Recompute gains from both images in the
-    // alternate BT.2020 primaries; per-channel P3 gains cannot be reused there.
     let map = {
         let base = sdr
             .iter()
@@ -415,8 +413,6 @@ fn verify_display_family(
         }
         let actual = read_pixels(&work.join("published_target.f32"), w * h)?;
         let metrics = hdr_transport_metrics(&expected.pixels, &actual)?;
-        // Native log-gain application, codec transport, range projection and
-        // clipped extended SDR all remain in these errors, including black.
         if metrics["mean_abs_ev"].as_f64().is_none_or(|e| e > 0.05) {
             return Err(error(format!(
                 "same-file display family error exceeds 0.05 EV at {requested}x: {metrics}"
@@ -440,8 +436,6 @@ fn verify_display_family(
     )
 }
 
-/// Create a new, manifest-last output bundle. Existing files/directories are
-/// never replaced. A failed invocation removes only the directory it reserved.
 pub fn reconstruct_styles_hdr(
     adapter: &Path,
     input: &Path,
@@ -451,8 +445,6 @@ pub fn reconstruct_styles_hdr(
     reconstruct_styles_hdr_with_display(adapter, input, output, max_edge, None)
 }
 
-/// Optional display rendering uses independently callable methods on R, not
-/// a native output ratio or Apple's editor parameter system.
 pub fn reconstruct_styles_hdr_with_display(
     adapter: &Path,
     input: &Path,
@@ -501,7 +493,6 @@ pub fn reconstruct_styles_hdr_with_display(
         let client = AppleAdapterClient::new(adapter);
         let native=client.styles_primitive(&json!({"schema_version":2,"operation":"styles-decode-reverse", "input_path":input,"output_path":dir,"max_edge":plan.max_edge,
             "supported_metadata_versions":STYLE_RECONSTRUCTION_METADATA_VERSIONS}))?;
-        // No fallback to a guessed transfer or a generic inverse tone curve.
         let version = native["metadata_version"]
             .as_u64()
             .ok_or_else(|| error("unknown Styles metadata version"))?;
@@ -760,12 +751,9 @@ mod tests {
             "input_path":input,"output_path":root.path(),"width":64,"height":64}))
             .unwrap();
         let sdr = read_pixels(&root.path().join("published_sdr.f32"), 64 * 64).unwrap();
-        // sRGB 128/255 decodes to 0.2158605. Neutral D65 remains neutral in P3.
         assert!(sdr[32 * 64 + 32][..3]
             .iter()
             .all(|c| (*c - 0.215_860_5).abs() < 0.004));
-        // Independent absolute target values in linear P3. Applying their
-        // channel gains in sRGB before converting would move red by >0.2.
         let expected = [1.5, 0.1, 0.7, 1.0];
         let target = vec![expected; 64 * 64];
         let output = root.path().join("hdr.heic");

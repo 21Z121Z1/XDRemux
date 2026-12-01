@@ -131,14 +131,9 @@ fn semantic_items(
             if reference.kind != AUXL {
                 continue;
             }
-            // Only an explicitly identified, source-paired alpha image is
-            // excluded here. Missing semantic descriptors remain an error.
             if alpha.is_some_and(|alpha| alpha.root == reference.from_item_id) {
                 continue;
             }
-            // The tmap dimg graph identifies the Gain Map even when ImageIO
-            // encodes it as a direct hvc1. Native Apple HDR sources can link
-            // that image only to the primary; semantic mattes still name both.
             if reference.from_item_id == gain_image {
                 let targets = &reference.to_item_ids;
                 if targets.as_slice() != [scaffold_primary]
@@ -285,8 +280,6 @@ pub(crate) fn auxiliary_type_bytes<'a>(
 }
 
 pub(crate) fn is_alpha_type(uri: &[u8]) -> bool {
-    // HEIF/MIAF identifiers consumed as alpha by libheif's auxl reader:
-    // https://github.com/strukturag/libheif/blob/364905fc9841bdda229e0ae2c5fda13b5fc98d1a/libheif/context.cc#L861
     matches!(
         uri,
         b"urn:mpeg:hevc:2015:auxid:1" | b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha"
@@ -499,11 +492,6 @@ fn paired_alpha_images(
                     "source and scaffold alpha relationships or tile graphs differ",
                 ));
             }
-            // libheif carries the entire auxC subtype without interpreting
-            // alpha SEI: box.cc parse/write at the pinned consumer revision.
-            // https://github.com/strukturag/libheif/blob/364905fc9841bdda229e0ae2c5fda13b5fc98d1a/libheif/box.cc#L3376
-            // Preserve opaque source metadata, rather than admitting it by
-            // diagnostic shape. Empty standard alpha aliases remain compatible.
             let (source_auxc, source_empty) =
                 alpha_auxiliary_metadata(source_data, source, original.root)?;
             let (scaffold_auxc, scaffold_empty) =
@@ -546,9 +534,6 @@ fn paired_alpha_images(
     Ok((source_alpha, scaffold_alpha))
 }
 
-// Error reports survive the runtime's temporary scaffold cleanup. Keep this
-// observation bounded and restricted to structural IDs and fixed role labels:
-// item payloads, metadata, paths, and unknown property strings are never logged.
 fn diagnostic_auxiliary_role(uri: &[u8]) -> &'static str {
     match uri {
         b"urn:mpeg:hevc:2015:auxid:1" => "alpha-hevc",
@@ -578,9 +563,6 @@ fn diagnostic_subtype_shape(uri: &[u8], subtype: &[u8]) -> &'static str {
     if uri != b"urn:mpeg:hevc:2015:auxid:1" || subtype.len() < 4 {
         return "opaque";
     }
-    // Recognize only the outer size/NAL-header envelope used by libheif's
-    // decode_hevc_aux_sei_messages, not alpha SEI payload semantics:
-    // https://github.com/strukturag/libheif/blob/364905fc9841bdda229e0ae2c5fda13b5fc98d1a/libheif/codecs/hevc_boxes.cc#L532
     let size = u32::from_be_bytes([subtype[0], subtype[1], subtype[2], subtype[3]]) as usize;
     if size != subtype.len() - 4 {
         return "opaque";
@@ -841,11 +823,6 @@ fn source_primary_color_property_index(meta: &ParsedMeta) -> Result<Option<u16>>
         return Ok(Some(index));
     }
 
-    // A Rust-authored base may associate the primary color profile with the
-    // primary grid's hvc1 children rather than with the grid item itself. A
-    // semantic ImageIO write expects the primary association to remain
-    // explicit, so recover it only from the primary grid's own dimg edge and
-    // require all participating components to agree on one property.
     let mut candidates = BTreeSet::new();
     if let Some(iref) = meta.iref.as_ref() {
         for reference in &iref.entries {
@@ -1293,14 +1270,6 @@ fn preserve_apple_hdr_exif(
     Ok(payload)
 }
 
-/// Merge semantic image resources produced by the ImageIO write primitive
-/// into the Rust-owned HDR graph while retaining the source base/Gain Map
-/// payloads byte-for-byte.
-///
-/// ImageIO encodes the semantic resources and generated editing state. Rust
-/// keeps the source primary/tmap graph, mdat prefix, and exact numeric Apple
-/// HDR rationals authoritative. Rewriting those rationals through ImageIO's
-/// number representation can change HDR readback while SDR remains identical.
 pub fn merge_apple_semantic_auxiliary_heif(
     source_data: &[u8],
     scaffold_data: &[u8],
@@ -1336,8 +1305,6 @@ pub fn merge_apple_semantic_auxiliary_heif(
         scaffold_exif,
         "semantic scaffold Exif",
     )?;
-    // The scaffold contributes generated editing state. Its ImageIO rewrite
-    // must not round the source's numeric Gain Map descriptors.
     let scaffold_exif_payload =
         preserve_apple_hdr_exif(source_data, scaffold_data, scaffold_exif_payload)?;
 
@@ -1404,13 +1371,6 @@ pub fn merge_apple_semantic_auxiliary_heif(
         .iref
         .as_ref()
         .map_or_else(Vec::new, |iref| iref.entries.clone());
-    // The Rust native writer historically emitted an Exif descriptor for the
-    // primary grid only, while ImageIO-authored HDR files describe both the
-    // primary and its tone-map item.  Keep the source reference authoritative,
-    // but complete that established HDR descriptor contract before adding
-    // semantic resources.  ImageIO otherwise treats the resulting graph as a
-    // generic HEIF once auxiliary items are present, even though the source
-    // Gain Map payload and graph are unchanged.
     for reference in &mut output_refs {
         if reference.kind == CDSC
             && reference.from_item_id == source_exif
@@ -2155,11 +2115,6 @@ fn transplant_iloc_locations(
     Ok(entries)
 }
 
-/// Build the ImageIO-compatible semantic scaffold through the platform
-/// primitive, then transplant source primary, Gain Map, and paired alpha payloads
-/// and their matching codec configurations into that graph.  The scaffold's
-/// item/property/reference model remains authoritative for Apple semantic
-/// resources; Rust remains authoritative for the compressed HDR payloads.
 pub fn transplant_apple_semantic_auxiliary_heif(
     source_data: &[u8],
     scaffold_data: &[u8],
@@ -2473,8 +2428,6 @@ mod tests {
     const PRIMARY_TILES: [u32; 2] = [100, 101];
     const GAIN_TILES: [u32; 2] = [110, 111];
 
-    // These are synthetic container graphs and opaque compressed payloads;
-    // they exercise the public assembly contract, not native HEVC decoding.
     struct Fixture {
         items: Vec<(u32, FourCC, Vec<u8>)>,
         references: Vec<IrefEntry>,
@@ -2783,8 +2736,6 @@ mod tests {
 
     #[test]
     fn semantic_merge_preserves_exact_hdr_rationals_and_generated_style_state() {
-        // ImageIO exposes these rationals as numbers and may re-encode them at
-        // lower precision while adding the generated SmartStyle dictionary.
         fn note(values: [(i32, i32); 2], little: bool) -> Vec<u8> {
             let u16_bytes = |v: u16| {
                 if little {
@@ -2856,20 +2807,19 @@ mod tests {
 
     #[test]
     fn hdr_rationals_reject_ambiguous_or_invalid_numeric_storage() {
-        // Two big-endian SRATIONAL fields at note-relative offsets 44 and 52.
         let mut note = b"Apple iOS\0\0\x01MM\0\x02".to_vec();
         note.extend_from_slice(b"\0\x21\0\x0a\0\0\0\x01\0\0\0\x2c");
         note.extend_from_slice(b"\0\x30\0\x0a\0\0\0\x01\0\0\0\x34");
         note.extend_from_slice(b"\0\0\0\0\0\0\0\x01\0\0\0\x08\0\0\0\x03\0\0\0\x0a");
         assert_eq!(apple_hdr_rationals(&note).unwrap().unwrap().values.len(), 2);
         for (offset, replacement) in [
-            (28, b"\0\x21".as_slice()),   // duplicate tag
-            (18, b"\0\x05".as_slice()),   // unsigned rather than signed rational
-            (23, b"\x02".as_slice()),     // more than one value
-            (27, b"\x10".as_slice()),     // value points into the IFD
-            (39, b"\x2f".as_slice()),     // overlapping rational values
-            (39, b"\xff".as_slice()),     // value outside the note
-            (48, b"\0\0\0\0".as_slice()), // zero denominator
+            (28, b"\0\x21".as_slice()),
+            (18, b"\0\x05".as_slice()),
+            (23, b"\x02".as_slice()),
+            (27, b"\x10".as_slice()),
+            (39, b"\x2f".as_slice()),
+            (39, b"\xff".as_slice()),
+            (48, b"\0\0\0\0".as_slice()),
         ] {
             let mut invalid = note.clone();
             invalid[offset..offset + replacement.len()].copy_from_slice(replacement);
@@ -3492,8 +3442,6 @@ mod tests {
                     3
                 )
                 .is_err());
-                // Merge retains the original source alpha and never rewrites
-                // the scaffold codec shared with its semantic images.
                 assert!(
                     merge_apple_semantic_auxiliary_heif(&source.bytes(), &scaffold.bytes(), 3)
                         .is_ok()
@@ -3640,8 +3588,6 @@ mod tests {
 
     #[test]
     fn alpha_subtype_passthrough_preserves_complete_source_metadata_and_coded_resources() {
-        // Synthetic opaque metadata, including an outer HEVC envelope. These
-        // bytes exercise lossless carriage; no alpha SEI decoding is claimed.
         let envelope = [0, 0, 0, 12, 0, 0, 0, 8, 0x4e, 1, 165, 4, 0, 0, 0, 0x80];
         for source_uri in [HEVC_ALPHA, MIAF_ALPHA] {
             for scaffold_uri in [HEVC_ALPHA, MIAF_ALPHA] {
@@ -3859,8 +3805,6 @@ mod tests {
             let ipma = child(&children, IPMA, "scaffold").unwrap();
             assert_eq!(replacement.len(), ipma.size);
             scaffold[ipma.box_range()].copy_from_slice(&replacement);
-            // Changing alpha auxC must not also change primary metadata;
-            // replacing a coded codec must not change an alpha GRID root.
             assert!(
                 transplant_apple_semantic_auxiliary_heif(&source.bytes(), &scaffold, 3).is_err(),
                 "accepted shared property for grid={grid}"
@@ -3899,8 +3843,6 @@ mod tests {
                 .iter()
                 .find(|property| property.index == u32::from(property_index))
                 .unwrap();
-            // Corrupt real returned bytes while keeping box sizes, items,
-            // codec bytes, payloads, and all graph relationships unchanged.
             let mut altered = output.clone();
             altered[property.box_range.end - 1] ^= 1;
             let altered_graph = parse_graph(&altered, "altered output").unwrap();
@@ -3929,8 +3871,6 @@ mod tests {
 
     #[test]
     fn alpha_subtype_diagnostic_reports_bounded_structure_for_invalid_resource_graph() {
-        // Only the outer length/NAL-header envelope is recognizable here.
-        // This deliberately does not establish valid alpha SEI semantics.
         let framed = [0, 0, 0, 8, 0, 0, 0, 4, 0x4e, 1, 165, 0];
         for (subtype, expected) in [
             (b"".as_slice(), "len=0,shape=empty"),

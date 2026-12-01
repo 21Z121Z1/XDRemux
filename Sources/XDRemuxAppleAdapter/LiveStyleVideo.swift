@@ -28,8 +28,6 @@ struct LiveStyleVideoFacts: Encodable {
     }
 }
 
-/// Decode the original video in display order. Core Image supplies a linear
-/// Rec.2020 observation in coded orientation; it does not choose a style.
 func observeLiveStyleVideo(inputPath: String, outputPath: String) throws -> LiveStyleVideoFacts {
     func failure(_ message: String) -> NSError {
         NSError(domain: "XDRemuxAppleAdapter.LiveStyleVideo", code: 1,
