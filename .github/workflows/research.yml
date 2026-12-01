@@ -239,7 +239,7 @@ jobs:
       - name: Build the Rust CLI and the Apple adapter
         shell: bash
         run: |
-          cargo build --locked -p xdremux-cli --bin xdremux --example score_system_hdr_tone
+          cargo build --locked -p xdremux-cli
           swift build --product xdremux-apple-adapter
           test -x target/debug/xdremux
           test -x "$(swift build --show-bin-path)/xdremux-apple-adapter"
@@ -305,9 +305,10 @@ jobs:
       - name: Build the CLI and the Apple adapter
         shell: bash
         run: |
-          cargo build --locked -p xdremux-cli
+          cargo build --locked -p xdremux-cli --bin xdremux --example score_system_hdr_tone
           swift build --product xdremux-apple-adapter
           test -x target/debug/xdremux
+          test -x target/debug/examples/score_system_hdr_tone
           test -x "$(swift build --show-bin-path)/xdremux-apple-adapter"
 
       - name: Verify Rust tone scoring against the original NumPy calculation

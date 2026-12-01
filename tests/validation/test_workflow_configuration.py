@@ -339,6 +339,13 @@ class WorkflowConfigurationTests(unittest.TestCase):
             block = re.split(r"(?m)^  [a-z][a-z0-9-]*:", workflow.split("  " + job + ":\n", 1)[1], 1)[0]
             self.assertIn("needs.changes.outputs.", block, job)
 
+    def test_system_heif_hdr_builds_its_tone_scorer_before_using_it(self):
+        workflow = self.workflow("research.yml")
+        job = workflow.split("\n  system-heif-hdr-api:\n", 1)[1].split("\n  pvt-native-import:\n", 1)[0]
+        build = re.search(r"(?m)^\s*cargo build[^\n]*--example score_system_hdr_tone\b", job)
+        self.assertIsNotNone(build, "the system HEIF job has its own checkout and build directory")
+        self.assertLess(build.start(), job.index("check_system_hdr_tone_equivalence.py"))
+
     def test_real_fixture_job_does_not_repeat_portable_unit_suite(self):
         workflow = self.workflow("rust-proxdr-real-fixtures.yml")
         self.assertNotIn("cargo test", workflow)
