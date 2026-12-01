@@ -59,6 +59,7 @@ pub struct HdrGainMapProfile {
 /// HDR metadata carriers to write for the derived HDR image.
 #[derive(Debug, Clone, Copy)]
 pub struct HdrMetadataAssembly<'a> {
+    /// Optional derived-image declarations written into the property container.
     pub static_metadata: &'a HdrStaticMetadata,
     pub registered_metadata: Option<&'a xdremux_metadata::RegisteredHdrMetadata>,
 }

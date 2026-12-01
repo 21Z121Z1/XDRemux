@@ -15,6 +15,8 @@ use crate::error::Result;
 use crate::graph::{invalid, CDSC, DIMG, IT35, TMAP};
 use crate::validation::{item_payload, one_top_level, validate_meta_integrity, MetaIndex};
 
+/// Where each declared value came from, so a report can distinguish a source
+/// declaration from an absent one and from an ignored carrier.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HdrMetadataProvenance {
     /// Item that represents the reconstructed HDR image, when the source has one.

@@ -7,6 +7,9 @@ use xdremux_format::FourCC;
 use crate::error::Result;
 use crate::graph::{invalid, IMIR, IROT, ISPE};
 
+/// Relative aspect tolerance. A one-pixel rounding error on a half-resolution
+/// map stays inside this bound. A display-oriented transpose of a 4:3 primary
+/// does not.
 const CODED_ASPECT_TOLERANCE_DENOMINATOR: u128 = 64;
 
 /// Coded primary geometry, before `irot` is applied.
