@@ -97,6 +97,15 @@ python -m research.oppo_styles.predict --input /data/photo.heic --checkpoint /da
 
 ZIP 包含大小受限、数值有限的候选资源，以及与资源哈希绑定的报告，不是 HEIC 文件。报告记录源图和已解码旁车文件的身份，不编造硬件、人物、场景或拍摄字段。
 
+## 归档模型文件
+
+Core ML 模型包保留在 [archive/research-models-20261201](https://github.com/21Z121Z1/XDRemux/tree/archive/research-models-20261201)，不随产品代码检出。使用固定归档提交复现模型身份测试：
+
+```bash
+git worktree add --detach archive/research-models 1ba4159045996d79156f4b6a4509fba2a4d69413
+export XDREMUX_RESEARCH_MODELS="$PWD/archive/research-models/research/oppo_styles/models"
+```
+
 ## 解释验证结果
 
 [UniversalPhotographicStyleStateNet 模型卡](models/UniversalPhotographicStyleStateNet.model-card.md)区分模型包身份与历史私有测量。保留的 `.mlpackage` 属于研究证据；已移除的 Swift 环境变量不是受支持 API。

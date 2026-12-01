@@ -56,9 +56,18 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
+      - name: Check out archived model artifacts (immutable source)
+        uses: actions/checkout@v7
+        with:
+          ref: 1ba4159045996d79156f4b6a4509fba2a4d69413
+          path: archive/research-models
+          sparse-checkout: research/oppo_styles/models
+          persist-credentials: false
       - name: Install research test dependencies
         run: python -m pip install ".[training]"
       - name: Run all portable regression tests
+        env:
+          XDREMUX_RESEARCH_MODELS: ${{ github.workspace }}/archive/research-models/research/oppo_styles/models
         run: python -m unittest discover -s tests -t . -p 'test_*.py' -v
 
   video-carrier:
@@ -101,6 +110,13 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Check out archived model artifacts (immutable source)
+        uses: actions/checkout@v7
+        with:
+          ref: 1ba4159045996d79156f4b6a4509fba2a4d69413
+          path: archive/research-models
+          sparse-checkout: research/oppo_styles/models
+          persist-credentials: false
       - name: Install the pinned public sparse-operator reference
         run: python -m pip install "coremltools==9.0"
       - name: Verify sparse lowering against the public reference, not a native model
@@ -108,7 +124,7 @@ jobs:
       - name: Compile the isolated public Core ML evidence reader
         run: swiftc -swift-version 5 -parse-as-library research/oppo_styles/CoreMLProbe.swift -o "$RUNNER_TEMP/CoreMLProbe"
       - name: Verify preserved model parsing and finite synthetic prediction
-        run: '"$RUNNER_TEMP/CoreMLProbe" research/oppo_styles/models/UniversalPhotographicStyleStateNet.mlpackage > "$RUNNER_TEMP/coreml-candidate-evidence.json"'
+        run: '"$RUNNER_TEMP/CoreMLProbe" archive/research-models/research/oppo_styles/models/UniversalPhotographicStyleStateNet.mlpackage > "$RUNNER_TEMP/coreml-candidate-evidence.json"'
       - uses: actions/upload-artifact@v7
         if: ${{ always() }}
         with:
