@@ -106,6 +106,17 @@ jobs:
           python3 scripts/ci/agent_completion_gate.py verify \
             ".codex/verification-receipts/$(git rev-parse HEAD).json"
 
+      - name: Cross-check completion receipt with Rust
+        if: needs.changes.outputs.product == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p xdremux-cli --example completion_receipt
+          export XDREMUX_RECEIPT_VERIFY="$GITHUB_WORKSPACE/target/debug/examples/completion_receipt"
+          python3 -m unittest tests.validation.test_agent_completion_gate -v
+          python3 scripts/ci/agent_completion_gate.py verify \
+            ".codex/verification-receipts/$(git rev-parse HEAD).json"
+
       - name: Upload completion receipt
         if: always()
         uses: actions/upload-artifact@v7
