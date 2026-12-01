@@ -11,45 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-Y_WEIGHTS = np.array([0.22897456, 0.69173852, 0.07928691], dtype=np.float64)
-
-
-def load_native_rgb(renderer: Path) -> np.ndarray:
-    trace = json.loads((renderer / "trace.json").read_text())
-    texture = trace["textures"]["_outputImageTexture"]
-    width = int(texture["width"])
-    height = int(texture["height"])
-    raw = np.fromfile(renderer / "_outputImageTexture.bin", dtype="<f2")
-    expected = height * width * 4
-    if raw.size != expected:
-        raise ValueError(f"{renderer}: expected {expected} half values, got {raw.size}")
-    return raw.reshape(height, width, 4)[:, :, :3].astype(np.float32)
-
-
-def renderer_for(root: Path, tone: float) -> Path:
-    matches = sorted(root.glob(f"**/tone-{tone:g}/renderer-0/_outputImageTexture.bin"))
-    if len(matches) != 1:
-        raise ValueError(f"{root}: expected one tone {tone:g} render, found {len(matches)}")
-    return matches[0].parent
-
-
-def reference(root: Path) -> dict:
-    images = {tone: load_native_rgb(renderer_for(root, tone)) for tone in (-1.0, 0.0, 1.0)}
-    luminance = {
-        tone: float((image.astype(np.float64) @ Y_WEIGHTS).mean()) for tone, image in images.items()
-    }
-    signed_minus = luminance[-1.0] - luminance[0.0]
-    signed_plus = luminance[1.0] - luminance[0.0]
-    activated = abs(signed_plus) > 1.0e-4
-    shape_matches = signed_plus > 0.0 and abs(signed_minus) < abs(signed_plus)
-    report = {
-        "mean_luminance": {f"{tone:g}": value for tone, value in luminance.items()},
-        "signed_luminance_at_minus_1": signed_minus,
-        "signed_luminance_at_plus_1": signed_plus,
-        "tone_changes_render": activated,
-        "matches_earlier_asymmetric_shape": shape_matches,
-    }
-    return report
+from score_system_hdr_tone import score as reference
 
 
 def compare(expected, actual):
@@ -65,11 +27,18 @@ def compare(expected, actual):
 
 
 def main():
-    if sys.argv[1] == "--actual":
-        compare(reference(Path(sys.argv[2])), json.loads(Path(sys.argv[3]).read_text()))
+    binary = str(Path(sys.argv[1]).resolve())
+    if len(sys.argv) == 4:
+        root, receipt = map(Path, sys.argv[2:])
+        with tempfile.TemporaryDirectory() as raw:
+            candidate = Path(raw) / "shape.json"
+            result = subprocess.run([binary, str(root), str(candidate)], check=True,
+                                    capture_output=True, text=True, timeout=120)
+            actual = json.loads(candidate.read_text())
+            assert json.loads(result.stdout) == actual
+            compare(json.loads(receipt.read_text()), actual)
         print("PASS: real native texture Rust/NumPy comparison")
         return
-    binary = str(Path(sys.argv[1]).resolve())
     rng = np.random.default_rng(21496)
     base = rng.uniform(-0.5, 2.5, (129, 257, 4)).astype("<f2")
     cases = [(base - .125, base, base + .5), (base, base, base),

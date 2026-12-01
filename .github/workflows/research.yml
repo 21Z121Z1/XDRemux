@@ -345,6 +345,7 @@ jobs:
         run: |
           adapter="$(swift build --show-bin-path)/xdremux-apple-adapter"
           XDREMUX_APPLE_ADAPTER="$adapter" \
+          XDREMUX_SYSTEM_HDR_RUST_SCORER="$GITHUB_WORKSPACE/target/debug/examples/score_system_hdr_tone" \
             bash scripts/apple/measure_system_heif_hdr.sh
 
       - name: Upload SDK HEIF HDR surface

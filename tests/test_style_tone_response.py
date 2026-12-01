@@ -255,6 +255,30 @@ class StyleToneResponseTests(unittest.TestCase):
                     tone.run_consumer(root, [Path("photo.heic")], root / "out", tones=values)
             self.assertFalse((root / "out").exists())
 
+    def test_system_scorer_retains_half_word_trailing_byte_behavior(self):
+        repo = Path(__file__).resolve().parents[1]
+        script = repo / "scripts/apple/score_system_hdr_tone.py"
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            for name, value in (("-1", 0.125), ("0", 0.25), ("1", 0.75)):
+                renderer = root / f"tone-{name}/renderer-0"
+                renderer.mkdir(parents=True)
+                texture = {"width": 1, "height": 1}
+                (renderer / "trace.json").write_text(json.dumps({
+                    "textures": {"_outputImageTexture": texture},
+                }))
+                (renderer / "_outputImageTexture.bin").write_bytes(
+                    struct.pack("<eeee", value, value, value, 1.0) + b"\xff"
+                )
+            receipt = root / "tone-shape.json"
+            result = subprocess.run([sys.executable, str(script), str(root), str(receipt)],
+                                    capture_output=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, receipt.read_bytes())
+            report = json.loads(result.stdout)
+            self.assertTrue(report["tone_changes_render"])
+            self.assertTrue(report["matches_earlier_asymmetric_shape"])
+
     @unittest.skipUnless(os.name == "posix", "executes the POSIX System measurement shell")
     def test_system_shell_retains_the_consumer_first_fault_before_scoring(self):
         with tempfile.TemporaryDirectory() as raw:
