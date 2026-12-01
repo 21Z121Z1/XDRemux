@@ -127,3 +127,28 @@ jobs:
             echo "output_bytes=$(stat -c %s "$output")"
             echo "::endgroup::"
           done
+
+      - name: Check out the exact comparison baseline
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: archive/differential-base
+          persist-credentials: false
+      - name: Build the baseline Rust CLI in an independent target directory
+        if: github.event_name == 'pull_request'
+        working-directory: archive/differential-base
+        env:
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/xdremux-base-target
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_BASE"
+          cargo build --locked -p xdremux-cli
+      - name: Compare baseline and candidate on identical real media
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --locked -p xdremux-cli --example revision_equivalence -- \
+            "$RUNNER_TEMP/xdremux-base-target/debug/xdremux" target/debug/xdremux
