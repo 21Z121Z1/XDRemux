@@ -884,6 +884,7 @@ dependencies = [
  "half",
  "jpeg-encoder",
  "serde_json",
+ "sha2",
  "tempfile",
  "uuid",
  "xdremux-codec",

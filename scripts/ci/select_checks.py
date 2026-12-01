@@ -45,7 +45,7 @@ RESEARCH = {
     ),
     "pvt-native-import": (
         "scripts/apple/pvt_native_import/**", "tests/test_pvt*.py",
-        "tests/fixtures/pvt_boot_status/**",
+        "tests/fixtures/pvt_boot_status/**", "crates/xdremux-cli/examples/pvt_boot_status.rs",
     ),
 }
 

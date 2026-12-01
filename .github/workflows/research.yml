@@ -390,7 +390,15 @@ jobs:
         run: |
           brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
+      - name: Verify Rust boot monitor observations against the original parser
+        shell: bash
+        run: |
+          cargo build --locked -p xdremux-cli --example pvt_boot_status
+          XDREMUX_PVT_BOOT_STATUS="$GITHUB_WORKSPACE/target/debug/examples/pvt_boot_status" \
+            python3 -m unittest tests.test_pvt_boot_status -v
       - name: One same-job readiness control then the current-HEAD whole-PVT probe
+        env:
+          XDREMUX_PVT_BOOT_STATUS: ${{ github.workspace }}/target/debug/examples/pvt_boot_status
         run: |
           python3 "$GITHUB_WORKSPACE/scripts/apple/pvt_native_import/readiness_control.py" \
             --repo "$GITHUB_WORKSPACE" \

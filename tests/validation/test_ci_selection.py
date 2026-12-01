@@ -55,6 +55,8 @@ class CheckSelectionTests(unittest.TestCase):
     def test_pvt_probe_change_does_not_launch_style_experiments(self):
         self.assertEqual(self.selected_jobs(["scripts/apple/pvt_native_import/readiness_control.py"]),
                          {"portable-evidence", "pvt-native-import"})
+        self.assertEqual(self.selected_jobs(["crates/xdremux-cli/examples/pvt_boot_status.rs"]),
+                         {"pvt-native-import"})
 
     def test_style_research_script_change_selects_its_native_measurement(self):
         self.assertEqual(self.selected_jobs(["scripts/apple/check_style_tone_response.py"]),
