@@ -1,8 +1,11 @@
 //! The opt-in registered APP8 carriers must appear in the published JPEG with
 //! offsets that reach the real image boundary, and the enhanced payload must
 //! match the source-declared registered metadata.
+mod common;
+use common::{decode_hex, fixture_bytes as fixture, APPLE_TMAP_HEX, HDRGM_XMP};
+
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use xdremux_codec::{GainMapTileEncodeRequest, LibHeifProvider, Raster8, RasterPixelFormat};
 use xdremux_engine::{
@@ -21,29 +24,6 @@ use xdremux_metadata::{
     HdrTransfer, MasteringDisplay, RegisteredHdrMetadata, RegisteredJpegBaseDeclaration,
 };
 use xdremux_runtime::{validate_dual_layer_jpeg, PortableRuntime};
-
-const APPLE_TMAP_HEX: &str = concat!(
-    "000000000040000000000000000100933a9300400000000000000000000100",
-    "933a9300400000000000010000000100000000000000010000000000000001"
-);
-const HDRGM_XMP: &[u8] = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
-<x:xmpmeta xmlns:x="adobe:ns:meta/">
-  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-    <rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/">
-      <hdrgm:Version>1.0</hdrgm:Version>
-    </rdf:Description>
-  </rdf:RDF>
-</x:xmpmeta>
-<?xpacket end="w"?>"#;
-
-fn fixture(path: &str) -> Vec<u8> {
-    fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures")
-            .join(path),
-    )
-    .unwrap()
-}
 
 fn mastering() -> MasteringDisplay {
     MasteringDisplay {
@@ -67,23 +47,6 @@ fn expected_registered() -> RegisteredHdrMetadata {
         dynamic_metadata: Some(DynamicHdrMetadata::parse(&[1, 0, 0, 0, 0, 0, 0, 0]).unwrap()),
         mapping_extension: None,
     }
-}
-
-fn decode_hex(value: &str) -> Vec<u8> {
-    value
-        .as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| {
-            let digit = |byte: u8| match byte {
-                b'0'..=b'9' => byte - b'0',
-                b'a'..=b'f' => byte - b'a' + 10,
-                _ => panic!("non-hex byte in test vector"),
-            };
-            (digit(pair[0]) << 4) | digit(pair[1])
-        })
-        .collect()
 }
 
 fn gain_map_raster(width: u32, height: u32) -> Raster8 {

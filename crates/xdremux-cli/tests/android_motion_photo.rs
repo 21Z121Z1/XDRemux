@@ -1,6 +1,9 @@
+mod common;
+use common::fixture_path as fixture;
+
 use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use xdremux_motion_photo::{Input, MotionPhoto, ParseOptions, TargetProfile, WritePolicy};
 
@@ -18,12 +21,6 @@ fn run_with_args(mut args: Vec<OsString>) -> (u8, String, String) {
         String::from_utf8(stdout).unwrap(),
         String::from_utf8(stderr).unwrap(),
     )
-}
-
-fn fixture(relative: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/motion-photo")
-        .join(relative)
 }
 
 fn run(input: &Path, output: &Path, target: &str) -> (u8, String, String) {

@@ -1,3 +1,6 @@
+mod common;
+use common::{decode_hex, APPLE_TMAP_HEX, HDRGM_XMP};
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -12,20 +15,6 @@ use xdremux_heif::{
     GainMapChannels as HeifChannels, GainMapEncodeProfile as HeifProfile, GainMapTile,
     IsoGainMapAssembly,
 };
-
-const APPLE_TMAP_HEX: &str = concat!(
-    "000000000040000000000000000100933a9300400000000000000000000100",
-    "933a9300400000000000010000000100000000000000010000000000000001"
-);
-const HDRGM_XMP: &[u8] = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
-<x:xmpmeta xmlns:x="adobe:ns:meta/">
-  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-    <rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/">
-      <hdrgm:Version>1.0</hdrgm:Version>
-    </rdf:Description>
-  </rdf:RDF>
-</x:xmpmeta>
-<?xpacket end="w"?>"#;
 
 fn source_fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -75,24 +64,6 @@ fn engine_profile(
             chroma_bit_depth: 8,
         },
     }
-}
-
-fn decode_hex(value: &str) -> Vec<u8> {
-    assert_eq!(value.len() % 2, 0);
-    let (pairs, remainder) = value.as_bytes().as_chunks::<2>();
-    assert!(remainder.is_empty());
-    pairs
-        .iter()
-        .map(|pair| {
-            let digit = |byte: u8| match byte {
-                b'0'..=b'9' => byte - b'0',
-                b'a'..=b'f' => byte - b'a' + 10,
-                b'A'..=b'F' => byte - b'A' + 10,
-                _ => panic!("non-hex byte in test vector"),
-            };
-            (digit(pair[0]) << 4) | digit(pair[1])
-        })
-        .collect()
 }
 
 fn assemble_and_validate(

@@ -34,8 +34,6 @@ APPLE_PROTOCOL_CLIENTS = tuple(
         "scripts/apple/check_rust_cli_apple_portrait.sh",
         "scripts/apple/check_rust_cli_oppo_portrait.py",
         "scripts/apple/check_rust_style_consumer.sh",
-        "scripts/apple/build_apple_device_validation.sh",
-        "scripts/performance/benchmark_apple_videotoolbox_primitive.py",
     )
 )
 

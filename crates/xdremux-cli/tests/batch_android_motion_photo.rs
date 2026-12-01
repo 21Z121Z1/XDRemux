@@ -1,15 +1,12 @@
+mod common;
+use common::fixture_path as fixture;
+
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use xdremux_motion_photo::{Input, MotionPhoto, ParseOptions, TargetProfile, WritePolicy};
-
-fn fixture(relative: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/motion-photo")
-        .join(relative)
-}
 
 fn run(args: &[OsString]) -> (u8, Value, String) {
     let mut stdout = Vec::new();

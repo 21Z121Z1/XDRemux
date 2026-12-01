@@ -3,32 +3,19 @@ use std::collections::{HashMap, HashSet};
 use xdremux_format::isobmff::{
     make_box, make_full_box, make_iinf_box, make_iloc_box, make_infe_box, make_ipma_box,
     make_iref_box, make_irot_box, make_ispe_box, parse_boxes, parse_iinf, parse_iloc,
-    parse_ipco_properties, parse_ipma, parse_iref, parse_pitm, scan_top_level_boxes, BoxHeader,
-    IlocEntry, IlocExtent, IpmaAssociation, IpmaEntry, IrefEntry, ItemInfo, PropertyInfo, FTYP,
-    IDAT, IINF, ILOC, IPMA, IPRP, IREF, MDAT, META, PITM,
+    parse_ipco_properties, parse_ipma, parse_iref, parse_pitm, scan_top_level_boxes, IlocEntry,
+    IlocExtent, IpmaAssociation, IpmaEntry, IrefEntry, ItemInfo, PropertyInfo, FTYP, IDAT, IINF,
+    ILOC, IPMA, IPRP, IREF, MDAT, META, PITM,
 };
 use xdremux_format::{parse_hvcc_profile, ChromaSampling, FourCC};
 
-use crate::error::{HeifError, Result};
-
-const GRID: FourCC = FourCC::new(*b"grid");
-const JPEG: FourCC = FourCC::new(*b"jpeg");
-const HVC1: FourCC = FourCC::new(*b"hvc1");
-const HVCC: FourCC = FourCC::new(*b"hvcC");
-const TMAP: FourCC = FourCC::new(*b"tmap");
-const MIME: FourCC = FourCC::new(*b"mime");
-const EXIF: FourCC = FourCC::new(*b"Exif");
-const IPCO: FourCC = FourCC::new(*b"ipco");
-const ISPE: FourCC = FourCC::new(*b"ispe");
-const IROT: FourCC = FourCC::new(*b"irot");
-const IMIR: FourCC = FourCC::new(*b"imir");
-const COLR: FourCC = FourCC::new(*b"colr");
-const PIXI: FourCC = FourCC::new(*b"pixi");
-const DIMG: FourCC = FourCC::new(*b"dimg");
-const AUXL: FourCC = FourCC::new(*b"auxl");
-const CDSC: FourCC = FourCC::new(*b"cdsc");
-const GRPL: FourCC = FourCC::new(*b"grpl");
-const ALTR: FourCC = FourCC::new(*b"altr");
+use crate::error::Result;
+use crate::graph::{
+    build_tmap_ftyp as build_ftyp, ceil_div, child, invalid, make_grid_payload, raw_box,
+    raw_property, ALTR, AUXL, CDSC, COLR, DIMG, EXIF, GRID, GRPL, HVC1, HVCC, IMIR, IROT, ISPE,
+    JPEG, MIME, PIXI, TMAP,
+};
+use xdremux_format::isobmff::IPCO;
 
 // Exact property bytes required by the current consumer contract. Keeping these local to
 // the writer avoids broadening the already-sealed xdremux-format contract.
@@ -107,10 +94,6 @@ pub struct DirectHevcGainMap<'a> {
     pub profile: GainMapEncodeProfile,
 }
 
-fn invalid(message: impl Into<String>) -> HeifError {
-    HeifError::invalid(message)
-}
-
 fn checked_range(
     start: usize,
     length: usize,
@@ -126,39 +109,8 @@ fn checked_range(
     Ok(start..end)
 }
 
-fn raw_box<'a>(source: &'a [u8], header: &BoxHeader, context: &str) -> Result<&'a [u8]> {
-    source
-        .get(header.box_range())
-        .ok_or_else(|| invalid(format!("{context} box is outside source")))
-}
-
-fn raw_property<'a>(source: &'a [u8], property: &PropertyInfo) -> Result<&'a [u8]> {
-    source
-        .get(property.box_range.clone())
-        .ok_or_else(|| invalid(format!("property {} is outside source", property.index)))
-}
-
-fn child<'a>(children: &'a [BoxHeader], kind: FourCC, context: &str) -> Result<&'a BoxHeader> {
-    children
-        .iter()
-        .find(|header| header.kind == kind)
-        .ok_or_else(|| {
-            invalid(format!(
-                "direct HEVC Gain Map source {context}/{} missing",
-                kind
-            ))
-        })
-}
-
 fn item_is(item: &ItemInfo, kind: FourCC) -> bool {
     item.item_type == Some(kind)
-}
-
-fn ceil_div(value: u32, divisor: u32, context: &str) -> Result<u32> {
-    value
-        .checked_add(divisor - 1)
-        .map(|sum| sum / divisor)
-        .ok_or_else(|| invalid(format!("{context} geometry overflows")))
 }
 
 fn validate_spec(spec: &DirectHevcGainMap<'_>) -> Result<(u32, u32)> {
@@ -246,22 +198,6 @@ fn make_gain_map_pixi_box(profile: GainMapEncodeProfile) -> Result<Vec<u8>> {
     Ok(make_full_box(PIXI, 0, 0, &payload)?)
 }
 
-fn make_grid_payload(rows: u32, columns: u32, width: u32, height: u32) -> Result<Vec<u8>> {
-    if !(1..=256).contains(&rows) || !(1..=256).contains(&columns) || width == 0 || height == 0 {
-        return Err(invalid("invalid HEIF grid geometry"));
-    }
-    let large = width > u32::from(u16::MAX) || height > u32::from(u16::MAX);
-    let mut payload = vec![0, u8::from(large), (rows - 1) as u8, (columns - 1) as u8];
-    if large {
-        payload.extend_from_slice(&width.to_be_bytes());
-        payload.extend_from_slice(&height.to_be_bytes());
-    } else {
-        payload.extend_from_slice(&(width as u16).to_be_bytes());
-        payload.extend_from_slice(&(height as u16).to_be_bytes());
-    }
-    Ok(payload)
-}
-
 fn make_imageio_tmap_ispe(primary_ispe: &[u8], irot: &[u8]) -> Result<Vec<u8>> {
     if primary_ispe.len() < 20
         || &primary_ispe[4..8] != b"ispe"
@@ -305,46 +241,6 @@ fn make_altr_group(group_id: u32, tmap_id: u32, primary_id: u32) -> Result<Vec<u
     payload.extend_from_slice(&primary_id.to_be_bytes());
     let altr = make_box(ALTR, &payload)?;
     Ok(make_box(GRPL, &altr)?)
-}
-
-fn source_brand_order(source: &[u8], ftyp: &BoxHeader) -> Result<Vec<[u8; 4]>> {
-    let payload = source
-        .get(ftyp.payload_range())
-        .ok_or_else(|| invalid("ftyp payload is outside source"))?;
-    if payload.len() < 8 {
-        return Err(invalid(
-            "ftyp payload is shorter than major brand/minor version",
-        ));
-    }
-    let mut brands = Vec::new();
-    let (chunks, _) = payload[8..].as_chunks::<4>();
-    for chunk in chunks {
-        brands.push(*chunk);
-    }
-    Ok(brands)
-}
-
-fn build_ftyp(source: &[u8], ftyp: &BoxHeader) -> Result<Vec<u8>> {
-    let payload = source
-        .get(ftyp.payload_range())
-        .ok_or_else(|| invalid("ftyp payload is outside source"))?;
-    if payload.len() < 8 {
-        return Err(invalid(
-            "ftyp payload is shorter than major brand/minor version",
-        ));
-    }
-    let mut output_payload = payload[..8].to_vec();
-    let mut ordered: Vec<[u8; 4]> =
-        [*b"mif1", *b"tmap", *b"MiHE", *b"miaf", *b"MiHB", *b"heic"].to_vec();
-    for brand in source_brand_order(source, ftyp)? {
-        if !ordered.contains(&brand) {
-            ordered.push(brand);
-        }
-    }
-    for brand in ordered {
-        output_payload.extend_from_slice(&brand);
-    }
-    Ok(make_box(FTYP, &output_payload)?)
 }
 
 fn find_associated_property<'a>(

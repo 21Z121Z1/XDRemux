@@ -12,9 +12,10 @@ use crate::error::Result;
 #[cfg(test)]
 use crate::graph::TMAP;
 use crate::graph::{
-    child, invalid, one_top_level, property_index_of_kind as associated_property_index, raw_box,
-    raw_property, AUXC, AUXL, CDSC, COLR, DIMG, DINF, GRID, GRPL, HDLR, HVC1, HVCC, IMIR, IROT,
-    PITM, PIXI, URI,
+    append_property, child, ensure_u32, existing_idat_payload, invalid, make_grid_payload,
+    normalized_existing_location, one_top_level,
+    property_index_of_kind as associated_property_index, raw_box, raw_property, AUXC, AUXL, CDSC,
+    COLR, DIMG, DINF, GRID, GRPL, HDLR, HVC1, HVCC, IMIR, IROT, PITM, PIXI, URI,
 };
 
 const STYLE_METADATA_URI: &[u8] = b"tag:apple.com,2023:photo:metadata:styles";
@@ -155,20 +156,6 @@ fn style_delta_color_property_index(meta: &ParsedMeta) -> Result<u16> {
     }
 }
 
-fn append_property(output: &mut Vec<u8>, next_index: &mut u16, raw: &[u8]) -> Result<u16> {
-    if *next_index == 0 || *next_index > 0x7fff {
-        return Err(invalid(
-            "Photographic Styles property index exceeds 15 bits",
-        ));
-    }
-    let index = *next_index;
-    output.extend_from_slice(raw);
-    *next_index = next_index
-        .checked_add(1)
-        .ok_or_else(|| invalid("Photographic Styles property index overflows"))?;
-    Ok(index)
-}
-
 fn make_auxc_box(auxiliary_type: &[u8]) -> Result<Vec<u8>> {
     let mut payload = auxiliary_type.to_vec();
     payload.push(0);
@@ -194,22 +181,6 @@ fn make_uri_infe_box(item_id: u32) -> Result<Vec<u8>> {
     payload.extend_from_slice(STYLE_METADATA_URI);
     payload.push(0);
     Ok(make_full_box(FourCC::new(*b"infe"), version, 1, &payload)?)
-}
-
-fn make_grid_payload(rows: u32, columns: u32, width: u32, height: u32) -> Result<Vec<u8>> {
-    if !(1..=256).contains(&rows) || !(1..=256).contains(&columns) || width == 0 || height == 0 {
-        return Err(invalid("invalid Photographic Styles grid geometry"));
-    }
-    let large = width > u32::from(u16::MAX) || height > u32::from(u16::MAX);
-    let mut payload = vec![0, u8::from(large), (rows - 1) as u8, (columns - 1) as u8];
-    if large {
-        payload.extend_from_slice(&width.to_be_bytes());
-        payload.extend_from_slice(&height.to_be_bytes());
-    } else {
-        payload.extend_from_slice(&(width as u16).to_be_bytes());
-        payload.extend_from_slice(&(height as u16).to_be_bytes());
-    }
-    Ok(payload)
 }
 
 fn build_iprp(
@@ -582,62 +553,6 @@ pub(crate) fn entity_group_ids(source: &[u8], children: &[BoxHeader]) -> Result<
         }
     }
     Ok(group_ids)
-}
-
-fn existing_idat_payload<'a>(source: &'a [u8], meta: &ParsedMeta) -> Result<&'a [u8]> {
-    match meta.idat.as_ref() {
-        Some(idat) => source
-            .get(idat.payload_range())
-            .ok_or_else(|| invalid("source idat payload is outside source")),
-        None => Ok(&[]),
-    }
-}
-
-fn normalized_existing_location(entry: &IlocEntry, placeholder: bool) -> Result<IlocEntry> {
-    if entry.data_reference_index != 0 {
-        return Err(invalid(format!(
-            "item {} uses unsupported data_reference_index {}",
-            entry.item_id, entry.data_reference_index
-        )));
-    }
-    if !matches!(entry.construction_method, 0 | 1) {
-        return Err(invalid(format!(
-            "item {} uses unsupported construction_method {}",
-            entry.item_id, entry.construction_method
-        )));
-    }
-    let mut extents = Vec::with_capacity(entry.extents.len());
-    for extent in &entry.extents {
-        if extent.index.unwrap_or(0) != 0 {
-            return Err(invalid(format!(
-                "item {} uses unsupported non-zero extent_index",
-                entry.item_id
-            )));
-        }
-        extents.push(IlocExtent {
-            index: None,
-            offset: if placeholder && entry.construction_method == 0 {
-                0
-            } else {
-                entry.resolved_extent_offset(extent)?
-            },
-            length: extent.length,
-        });
-    }
-    Ok(IlocEntry {
-        item_id: entry.item_id,
-        construction_method: entry.construction_method,
-        data_reference_index: 0,
-        base_offset: 0,
-        extents,
-    })
-}
-
-fn ensure_u32(value: u64, context: &str) -> Result<()> {
-    if value > u64::from(u32::MAX) {
-        return Err(invalid(format!("{context} exceeds 32-bit iloc support")));
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -15,7 +15,6 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from scripts.diagnostics.inspect_oppo_heif import boxes, inspect, payload_for_item
 
 URI = b'tag:apple.com,2026:photo:metadata:texture_styles\0'
 
@@ -32,6 +31,7 @@ def run(args, log, env=None, success=True):
 
 
 def texture(path):
+    from scripts.diagnostics.inspect_oppo_heif import boxes, inspect, payload_for_item
     raw = Path(path).read_bytes()
     top = []
     for box in boxes(raw, 0, len(raw)):

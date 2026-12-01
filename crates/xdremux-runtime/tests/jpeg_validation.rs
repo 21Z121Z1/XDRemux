@@ -1,38 +1,16 @@
 //! The validate entry point must read a published two-image JPEG, report its
 //! carriers, and reconstruct the same HDR image as the HEIF export of the same
 //! source.
+mod common;
+use common::{fixture_bytes as fixture, unique_dir as common_unique_dir};
+
 use std::fs;
-use std::path::PathBuf;
 
 use xdremux_engine::{ConversionRequest, HdrExportProfile, OutputContainer};
 use xdremux_runtime::{
     reconstruct_dual_layer_jpeg_hdr, reconstruct_hdr_gain_map, validate_media_file_with_profile,
     GainMapValidationProfile, HdrTransfer, PortableRuntime, ValidationReport,
 };
-
-fn fixture(path: &str) -> Vec<u8> {
-    fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures")
-            .join(path),
-    )
-    .unwrap()
-}
-
-fn unique_dir() -> PathBuf {
-    static UNIQUE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let directory = std::env::temp_dir().join(format!(
-        "xdremux-jpeg-validation-{}-{stamp}-{}",
-        std::process::id(),
-        UNIQUE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    fs::create_dir_all(&directory).unwrap();
-    directory
-}
 
 #[test]
 fn jpeg_validation_reports_carriers_and_reconstructs_the_exported_hdr() {
@@ -59,7 +37,7 @@ fn jpeg_validation_reports_carriers_and_reconstructs_the_exported_hdr() {
         )
         .expect("HEIF conversion must succeed");
 
-    let work = unique_dir();
+    let work = common_unique_dir("jpeg-validation");
     let path = work.join("output.jpg");
     fs::write(&path, &jpeg.bytes).unwrap();
 
@@ -127,7 +105,7 @@ fn jpeg_validation_reports_carriers_and_reconstructs_the_exported_hdr() {
 
 #[test]
 fn a_plain_single_image_jpeg_is_not_reported_as_dual_layer() {
-    let work = unique_dir();
+    let work = common_unique_dir("jpeg-validation");
     let path = work.join("plain.jpg");
     // A one-image JPEG with no MPF index.
     let source = fixture("motion-photo/samsung/jpeg-ultrahdr-01.jpg");

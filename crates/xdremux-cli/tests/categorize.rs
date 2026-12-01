@@ -1,20 +1,11 @@
+mod common;
+use common::unique_dir as common_unique_dir;
+
 use std::ffi::OsString;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
 
 use serde_json::Value;
-
-fn unique_dir() -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time must be after epoch")
-        .as_nanos();
-    std::env::temp_dir().join(format!(
-        "xdremux-cli-categorize-it-{}-{stamp}",
-        std::process::id()
-    ))
-}
 
 fn path_arg(path: &Path) -> OsString {
     path.as_os_str().to_owned()
@@ -22,7 +13,7 @@ fn path_arg(path: &Path) -> OsString {
 
 #[test]
 fn categorize_command_copies_then_reports_duplicate_on_rerun() {
-    let root = unique_dir();
+    let root = common_unique_dir("categorize");
     let input_dir = root.join("input");
     let output_dir = root.join("output");
     fs::create_dir_all(&input_dir).unwrap();

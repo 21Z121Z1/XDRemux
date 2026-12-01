@@ -1,30 +1,12 @@
 use xdremux_format::isobmff::{
-    make_box, make_full_box, make_iloc_box, parse_boxes, parse_meta_box, scan_top_level_boxes,
-    BoxHeader, IlocEntry, ParsedMeta, ILOC, MDAT, META,
+    make_box, make_full_box, parse_boxes, parse_meta_box, scan_top_level_boxes, BoxHeader, ILOC,
+    MDAT, META,
 };
-use xdremux_format::FourCC;
 
-use crate::error::{HeifError, Result};
-
-const HDLR: FourCC = FourCC::new(*b"hdlr");
-const DINF: FourCC = FourCC::new(*b"dinf");
-const DREF: FourCC = FourCC::new(*b"dref");
-const URL_: FourCC = FourCC::new(*b"url ");
-
-fn invalid(message: impl Into<String>) -> HeifError {
-    HeifError::invalid(message)
-}
-
-fn raw_box<'a>(source: &'a [u8], header: &BoxHeader, context: &str) -> Result<&'a [u8]> {
-    source
-        .get(header.box_range())
-        .ok_or_else(|| invalid(format!("{context} box is outside source")))
-}
+use crate::error::Result;
+use crate::graph::{invalid, raw_box, rewrite_meta_and_relocate_iloc, DINF, DREF, HDLR, URL_};
 
 fn make_dinf_box() -> Result<Vec<u8>> {
-    // ISO-BMFF's self-contained data reference: one `url ` entry with flag 1.
-    // This is the same minimal DataInformation graph used by the proven
-    // ImageIO-compatible resource writer; it introduces no Apple product policy.
     let url = make_full_box(URL_, 0, 1, &[])?;
     let mut dref_payload = Vec::with_capacity(4 + url.len());
     dref_payload.extend_from_slice(&1_u32.to_be_bytes());
@@ -50,7 +32,6 @@ fn rebuild_meta_with_dinf(
     let mut payload = full_header.to_vec();
     let mut saw_hdlr = false;
     let mut saw_iloc = false;
-
     for header in meta_children {
         if header.kind == ILOC {
             if saw_iloc {
@@ -61,7 +42,6 @@ fn rebuild_meta_with_dinf(
         } else {
             payload.extend_from_slice(raw_box(source, header, "meta child")?);
         }
-
         if header.kind == HDLR {
             if saw_hdlr {
                 return Err(invalid("canonical HEIF meta contains more than one hdlr"));
@@ -70,7 +50,6 @@ fn rebuild_meta_with_dinf(
             payload.extend_from_slice(&make_dinf_box()?);
         }
     }
-
     if !saw_hdlr {
         return Err(invalid(
             "canonical HEIF meta has no hdlr for DataInformation insertion",
@@ -79,53 +58,7 @@ fn rebuild_meta_with_dinf(
     if !saw_iloc {
         return Err(invalid("canonical HEIF meta has no iloc"));
     }
-
     make_box(META, &payload).map_err(|error| invalid(format!("canonical meta with dinf: {error}")))
-}
-
-fn shifted(value: u64, delta: i128, context: &str) -> Result<u64> {
-    let shifted = i128::from(value)
-        .checked_add(delta)
-        .ok_or_else(|| invalid(format!("{context} overflows")))?;
-    u64::try_from(shifted).map_err(|_| invalid(format!("{context} becomes negative or too large")))
-}
-
-fn relocated_iloc_entries(
-    meta: &ParsedMeta,
-    mdat: &BoxHeader,
-    delta: i128,
-) -> Result<Vec<IlocEntry>> {
-    let mdat_start =
-        u64::try_from(mdat.data_start).map_err(|_| invalid("mdat data offset exceeds u64"))?;
-    let mdat_end =
-        u64::try_from(mdat.data_end).map_err(|_| invalid("mdat end offset exceeds u64"))?;
-    let mut entries = meta.iloc.entries.clone();
-
-    for entry in &mut entries {
-        if entry.construction_method != 0 {
-            continue;
-        }
-        for extent in &mut entry.extents {
-            let absolute = entry
-                .base_offset
-                .checked_add(extent.offset)
-                .ok_or_else(|| {
-                    invalid(format!("item {} extent offset overflows", entry.item_id))
-                })?;
-            let end = absolute
-                .checked_add(extent.length)
-                .ok_or_else(|| invalid(format!("item {} extent end overflows", entry.item_id)))?;
-            if absolute < mdat_start || end > mdat_end {
-                return Err(invalid(format!(
-                    "item {} has file-backed data outside the primary mdat; DataInformation canonicalization refuses to guess",
-                    entry.item_id
-                )));
-            }
-            extent.offset = shifted(extent.offset, delta, "iloc file-backed extent offset")?;
-        }
-    }
-
-    Ok(entries)
 }
 
 pub(crate) fn ensure_canonical_data_information_box(source: &[u8]) -> Result<Vec<u8>> {
@@ -146,83 +79,17 @@ pub(crate) fn ensure_canonical_data_information_box(source: &[u8]) -> Result<Vec
         .checked_add(4)
         .ok_or_else(|| invalid("meta child offset overflows"))?;
     let meta_children = parse_boxes(source, meta_children_start..meta_header.data_end)?;
-
     if meta_children.iter().any(|header| header.kind == DINF) {
         return Ok(source.to_vec());
     }
-
     let iloc_header = meta_children
         .iter()
         .find(|header| header.kind == ILOC)
         .ok_or_else(|| invalid("canonical HEIF output has no iloc box"))?;
-    let original_iloc = raw_box(source, iloc_header, "iloc")?;
-    let preliminary_meta =
-        rebuild_meta_with_dinf(source, meta_header, &meta_children, original_iloc)?;
 
-    let new_mdat_box_start = top
-        .boxes
-        .iter()
-        .take_while(|header| header.box_start != mdat.box_start)
-        .try_fold(0_usize, |offset, header| {
-            let replacement_len = if header.kind == META {
-                preliminary_meta.len()
-            } else {
-                header.size
-            };
-            offset
-                .checked_add(replacement_len)
-                .ok_or_else(|| invalid("canonical mdat file offset overflows"))
-        })?;
-    let mdat_header_size = mdat
-        .data_start
-        .checked_sub(mdat.box_start)
-        .ok_or_else(|| invalid("mdat header geometry is invalid"))?;
-    let new_mdat_data_start = new_mdat_box_start
-        .checked_add(mdat_header_size)
-        .ok_or_else(|| invalid("canonical mdat data offset overflows"))?;
-    let delta = i128::try_from(new_mdat_data_start)
-        .map_err(|_| invalid("new mdat data offset exceeds i128"))?
-        - i128::try_from(mdat.data_start)
-            .map_err(|_| invalid("old mdat data offset exceeds i128"))?;
-
-    let relocated = relocated_iloc_entries(&meta, mdat, delta)?;
-    let final_iloc = make_iloc_box(
-        meta.iloc.version,
-        meta.iloc.offset_size,
-        meta.iloc.length_size,
-        meta.iloc.base_offset_size,
-        meta.iloc.index_size,
-        &relocated,
-    )
-    .map_err(|error| invalid(format!("canonical relocated iloc: {error}")))?;
-    let final_meta = rebuild_meta_with_dinf(source, meta_header, &meta_children, &final_iloc)?;
-    if final_meta.len() != preliminary_meta.len() {
-        return Err(invalid(
-            "DataInformation iloc rewrite changed meta size unexpectedly",
-        ));
-    }
-
-    let trailing = source
-        .get(top.trailing_range.clone())
-        .ok_or_else(|| invalid("top-level trailing bytes are outside source"))?;
-    let output_capacity = top.boxes.iter().try_fold(trailing.len(), |total, header| {
-        total
-            .checked_add(if header.kind == META {
-                final_meta.len()
-            } else {
-                header.size
-            })
-            .ok_or_else(|| invalid("canonical HEIF output size overflows"))
+    let output = rewrite_meta_and_relocate_iloc(source, &top, &meta, mdat, iloc_header, |iloc| {
+        rebuild_meta_with_dinf(source, meta_header, &meta_children, iloc)
     })?;
-    let mut output = Vec::with_capacity(output_capacity);
-    for header in &top.boxes {
-        if header.kind == META {
-            output.extend_from_slice(&final_meta);
-        } else {
-            output.extend_from_slice(raw_box(source, header, "top-level")?);
-        }
-    }
-    output.extend_from_slice(trailing);
 
     let reparsed_top = scan_top_level_boxes(&output)?;
     let reparsed_meta = reparsed_top

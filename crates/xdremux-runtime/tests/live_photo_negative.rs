@@ -1,5 +1,7 @@
+mod common;
+use common::fixture_path as fixture;
+
 use std::fs;
-use std::path::PathBuf;
 
 use xdremux_format::{
     isobmff::{parse_boxes, BoxHeader},
@@ -8,12 +10,6 @@ use xdremux_format::{
 use xdremux_heif::validate_gain_map_structure;
 use xdremux_motion_photo::{Input, MotionPhoto, ParseOptions, TrackKind, VendorDialect};
 use xdremux_runtime::PortableRuntime;
-
-fn fixture(relative: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/motion-photo")
-        .join(relative)
-}
 
 fn disable_motion_flag(source: &mut [u8]) {
     let flag = b":MotionPhoto=\"1\"";

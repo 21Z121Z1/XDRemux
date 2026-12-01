@@ -7,16 +7,8 @@ use xdremux_format::isobmff::{
 };
 use xdremux_format::{parse_hvcc_profile, ChromaSampling, FourCC, HevcDecoderConfigurationProfile};
 
-use crate::error::{HeifError, Result};
-
-const GRID: FourCC = FourCC::new(*b"grid");
-const HVC1: FourCC = FourCC::new(*b"hvc1");
-const HVCC: FourCC = FourCC::new(*b"hvcC");
-const TMAP: FourCC = FourCC::new(*b"tmap");
-const ISPE: FourCC = FourCC::new(*b"ispe");
-const PIXI: FourCC = FourCC::new(*b"pixi");
-const DIMG: FourCC = FourCC::new(*b"dimg");
-const COLR: FourCC = FourCC::new(*b"colr");
+use crate::error::Result;
+use crate::graph::{invalid, COLR, DIMG, GRID, HVC1, HVCC, ISPE, PIXI, TMAP};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GainMapStructure {
@@ -623,10 +615,6 @@ struct GridGeometry {
     columns: u32,
     width: u32,
     height: u32,
-}
-
-fn invalid(message: impl Into<String>) -> HeifError {
-    HeifError::invalid(message)
 }
 
 pub(crate) fn one_top_level<'a>(

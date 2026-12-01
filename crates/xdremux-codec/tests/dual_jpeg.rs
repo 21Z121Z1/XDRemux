@@ -2,6 +2,9 @@
 //! decodable and must carry the ISO 21496-1 carriers that a gain-map reader
 //! expects. The input is a real dual-layer JPEG from a public fixture; the
 //! assembler rewrites only the metadata segments and the MPF index.
+mod common;
+use common::fixture_bytes as fixture;
+
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -15,15 +18,6 @@ use xdremux_format::dual_jpeg::{
 };
 use xdremux_format::scan_jpeg_image_at;
 use xdremux_metadata::{iso_gain_map_base_app2_payload, parse_ultrahdr_gain_map_metadata};
-
-fn fixture(path: &str) -> Vec<u8> {
-    fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures")
-            .join(path),
-    )
-    .unwrap()
-}
 
 fn decode(provider: &ZuneJpegProvider, data: &[u8], format: RasterPixelFormat) -> Vec<u8> {
     provider
