@@ -275,6 +275,7 @@ fn assemble_on_base(
         &base_path,
         &APPLE_PHOTOGRAPHIC_STYLES_SEMANTIC_ROLES,
         None,
+        None,
     )?;
     detail.mark("vision_mattes");
     let mut semantic_payloads = Vec::with_capacity(APPLE_PHOTOGRAPHIC_STYLES_SEMANTIC_ROLES.len());
