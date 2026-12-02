@@ -341,20 +341,20 @@ pub fn plan_batch_items(inputs: &[PathBuf], options: &BatchPlanOptions) -> Resul
         .unwrap_or_default();
     let mut reserved = inputs.iter().cloned().collect::<BTreeSet<_>>();
     let mut items = Vec::with_capacity(inputs.len());
+    let motion_target = google_target(options.motion_target);
+    let needs_probe = motion_target.is_some()
+        || options.live_photo_output == LivePhotoOutput::Pvt
+        || options.reuse_existing;
 
     for input in inputs {
-        let file_bytes = fs::read(input).ok();
-        let harmony = options.motion_target == Some(MotionOutputTarget::GoogleAuto)
+        let file_bytes = needs_probe.then(|| fs::read(input).ok()).flatten();
+        let harmony = motion_target == Some(MotionOutputTarget::GoogleAuto)
             && options.target == Some(ConversionTarget::Huawei)
             && file_bytes
                 .as_ref()
                 .is_some_and(|bytes| is_harmony_motion_photo(bytes));
-        let analysis = (google_target(options.motion_target).is_some()
-            || options.live_photo_output == LivePhotoOutput::Pvt
-            || options.reuse_existing)
-            .then_some(file_bytes)
-            .flatten()
-            .and_then(|source| probe_bytes(&source).ok().map(|asset| (source, asset)));
+        let analysis =
+            file_bytes.and_then(|source| probe_bytes(&source).ok().map(|asset| (source, asset)));
         let motion = harmony
             || analysis
                 .as_ref()
@@ -362,7 +362,7 @@ pub fn plan_batch_items(inputs: &[PathBuf], options: &BatchPlanOptions) -> Resul
         let android = if harmony {
             Some(MotionOutputTarget::GoogleHeic)
         } else if motion {
-            google_target(options.motion_target).and_then(|target| {
+            motion_target.and_then(|target| {
                 if target == MotionOutputTarget::GoogleAuto {
                     let (source, asset) = analysis.as_ref()?;
                     resolve_motion_output_target(target, source, asset).ok()
