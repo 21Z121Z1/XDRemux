@@ -534,10 +534,16 @@ def main() -> int:
                 identity_failures = []
                 check_identity = (require_identical_outputs if args.require_byte_identical else
                                   require_reference_outputs if args.require_reference_bytes else None)
-                for feature, label, work, logs, workload in workloads:
-                    outputs = collect(report["arms"], ROOT / args.fixture, work, logs, workload, feature=feature)
+                measured_outputs = {}
+                for feature, _, work, logs, workload in workloads:
+                    measured_outputs[feature] = collect(
+                        report["arms"], ROOT / args.fixture, work, logs, workload, feature=feature)
                     workload["summary"] = summarize(workload)
                     workload["output_comparison"] = compare_output_hashes(workload["samples"])
+                    write_report(logs, workload)
+                # Save both measured workloads before extra diagnostic conversions.
+                for feature, label, work, logs, workload in workloads:
+                    outputs = measured_outputs[feature]
                     roles = ("candidate", "baseline") if args.profile_reference else ("candidate",)
                     for role in roles:
                         output = profile_revision(report["arms"][role], ROOT / args.fixture, work, logs, workload,
