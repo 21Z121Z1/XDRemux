@@ -18,6 +18,7 @@ import platform
 import re
 import signal
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -374,7 +375,7 @@ def output_resource_manifest(outputs: dict[str, Path]) -> dict:
     for checksum, path in sorted(outputs.items()):
         try:
             data = inspect(path)
-        except (ValueError, IndexError, OSError) as error:
+        except (ValueError, IndexError, OSError, struct.error) as error:
             manifests[checksum] = {"inspection_error": type(error).__name__}
             continue
         # Only describe resource relationships, sizes, and digests. The inspector

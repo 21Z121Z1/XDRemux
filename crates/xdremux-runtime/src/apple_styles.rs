@@ -290,7 +290,7 @@ fn assemble_on_base(
                 xdremux_engine::build_apple_portrait_effects_matte_payload(
                     matte.width,
                     matte.height,
-                    matte.pixels.clone(),
+                    matte.pixels,
                 )
                 .map_err(|error| {
                     RuntimeError::external("Photographic Styles person matte", error)
@@ -300,7 +300,7 @@ fn assemble_on_base(
                 role,
                 matte.width,
                 matte.height,
-                matte.pixels.clone(),
+                matte.pixels,
             )
             .map_err(|error| RuntimeError::external("Photographic Styles semantic matte", error))?,
         };
@@ -1266,7 +1266,7 @@ fn resize_semantic_matte(
             "source size overflows",
         )
     })?;
-    if matte.pixels.len() != source_len {
+    if source_len == 0 || matte.pixels.len() != source_len {
         return Err(RuntimeError::new(
             "Photographic Styles semantic matte",
             "source mask geometry does not match its pixel payload",
@@ -1280,37 +1280,27 @@ fn resize_semantic_matte(
                 "target size overflows",
             )
         })?;
+    let columns = (0..destination_width)
+        .map(|x| {
+            x.checked_mul(source_width)
+                .map(|offset| offset / destination_width)
+                .ok_or_else(|| {
+                    RuntimeError::new(
+                        "Photographic Styles semantic matte",
+                        "column index overflows",
+                    )
+                })
+        })
+        .collect::<Result<Vec<_>>>()?;
     let mut pixels = vec![0_u8; destination_len];
-    for y in 0..destination_height {
+    for (y, destination) in pixels.chunks_exact_mut(destination_width).enumerate() {
         let source_y = y.checked_mul(source_height).ok_or_else(|| {
             RuntimeError::new("Photographic Styles semantic matte", "row index overflows")
         })? / destination_height;
-        for x in 0..destination_width {
-            let source_x = x.checked_mul(source_width).ok_or_else(|| {
-                RuntimeError::new(
-                    "Photographic Styles semantic matte",
-                    "column index overflows",
-                )
-            })? / destination_width;
-            let source_offset = source_y
-                .checked_mul(source_width)
-                .and_then(|row| row.checked_add(source_x))
-                .ok_or_else(|| {
-                    RuntimeError::new(
-                        "Photographic Styles semantic matte",
-                        "source pixel offset overflows",
-                    )
-                })?;
-            let destination_offset = y
-                .checked_mul(destination_width)
-                .and_then(|row| row.checked_add(x))
-                .ok_or_else(|| {
-                    RuntimeError::new(
-                        "Photographic Styles semantic matte",
-                        "target pixel offset overflows",
-                    )
-                })?;
-            pixels[destination_offset] = matte.pixels[source_offset];
+        let start = source_y * source_width;
+        let source = &matte.pixels[start..start + source_width];
+        for (pixel, &column) in destination.iter_mut().zip(&columns) {
+            *pixel = source[column];
         }
     }
     AppleL8Mask::new(target_width, target_height, pixels)
