@@ -155,9 +155,28 @@ fn apple_portrait_focus_xmp_always_emits_xml_with_coordinates() {
         let bytes = make_apple_portrait_focus_xmp(4032, 3024, x, y, 0.1, 0.1)
             .expect("valid normalized focus rect must render XMP");
         let xmp = String::from_utf8(bytes).expect("portrait focus XMP must be valid UTF-8");
-        assert!(
-            xmp.contains("rdf:RDF") && xmp.contains("Focus"),
-            "portrait focus XMP must remain well-formed RDF with Focus region"
-        );
+        for (tag, expected) in [
+            ("stArea:x", x),
+            ("stArea:y", y),
+            ("stArea:w", 0.1),
+            ("stArea:h", 0.1),
+        ] {
+            let opening = format!("<{tag}>");
+            let closing = format!("</{tag}>");
+            assert_eq!(xmp.matches(&opening).count(), 1);
+            let (_, value) = xmp.split_once(&opening).unwrap();
+            let (value, _) = value.split_once(&closing).unwrap();
+            let actual: f64 = value.parse().unwrap();
+            assert!((actual - expected).abs() <= 5e-10);
+        }
+        for element in [
+            "<mwg-rs:Type>Focus</mwg-rs:Type>",
+            "<stDim:w>4032</stDim:w>",
+            "<stDim:h>3024</stDim:h>",
+            "<stDim:unit>pixel</stDim:unit>",
+            "<stArea:unit>normalized</stArea:unit>",
+        ] {
+            assert_eq!(xmp.matches(element).count(), 1, "{element}");
+        }
     }
 }

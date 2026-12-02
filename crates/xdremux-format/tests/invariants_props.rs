@@ -13,7 +13,7 @@ fn random_bytes(state: &mut u64, len: usize) -> Vec<u8> {
 }
 
 #[test]
-fn jpeg_parsers_fail_closed_without_panicking_on_arbitrary_bytes() {
+fn jpeg_parsers_do_not_panic_on_arbitrary_bytes() {
     let mut rng = 0xF02A_7001_u64;
     for case in 0..256_usize {
         let len = (next_u64(&mut rng) % 512) as usize;
@@ -25,6 +25,20 @@ fn jpeg_parsers_fail_closed_without_panicking_on_arbitrary_bytes() {
         let _ = probe_frame_profile(&bytes);
         let _ = scan_jpeg_images(&bytes);
         let _ = strip_assembly_owned_segments(&bytes);
+    }
+}
+
+#[test]
+fn jpeg_parsers_reject_known_invalid_marker_streams() {
+    for bytes in [
+        b"".as_slice(),
+        b"not a JPEG",
+        b"\xff\xd8",
+        b"\xff\xd8\xff\xe1\x00\x10\x01",
+    ] {
+        assert!(probe_frame_profile(bytes).is_err());
+        assert!(scan_jpeg_images(bytes).is_err());
+        assert!(strip_assembly_owned_segments(bytes).is_err());
     }
 }
 
