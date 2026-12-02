@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use xdremux_engine::{
     ConversionRequest, ConversionTarget, LivePhotoOutput, MotionOutputTarget,
@@ -340,20 +341,20 @@ pub fn plan_batch_items(inputs: &[PathBuf], options: &BatchPlanOptions) -> Resul
         .unwrap_or_default();
     let mut reserved = inputs.iter().cloned().collect::<BTreeSet<_>>();
     let mut items = Vec::with_capacity(inputs.len());
+    let motion_target = google_target(options.motion_target);
+    let needs_probe = motion_target.is_some()
+        || options.live_photo_output == LivePhotoOutput::Pvt
+        || options.reuse_existing;
 
     for input in inputs {
-        let file_bytes = fs::read(input).ok();
-        let harmony = options.motion_target == Some(MotionOutputTarget::GoogleAuto)
+        let file_bytes = needs_probe.then(|| fs::read(input).ok()).flatten();
+        let harmony = motion_target == Some(MotionOutputTarget::GoogleAuto)
             && options.target == Some(ConversionTarget::Huawei)
             && file_bytes
                 .as_ref()
                 .is_some_and(|bytes| is_harmony_motion_photo(bytes));
-        let analysis = (google_target(options.motion_target).is_some()
-            || options.live_photo_output == LivePhotoOutput::Pvt
-            || options.reuse_existing)
-            .then_some(file_bytes)
-            .flatten()
-            .and_then(|source| probe_bytes(&source).ok().map(|asset| (source, asset)));
+        let analysis =
+            file_bytes.and_then(|source| probe_bytes(&source).ok().map(|asset| (source, asset)));
         let motion = harmony
             || analysis
                 .as_ref()
@@ -361,7 +362,7 @@ pub fn plan_batch_items(inputs: &[PathBuf], options: &BatchPlanOptions) -> Resul
         let android = if harmony {
             Some(MotionOutputTarget::GoogleHeic)
         } else if motion {
-            google_target(options.motion_target).and_then(|target| {
+            motion_target.and_then(|target| {
                 if target == MotionOutputTarget::GoogleAuto {
                     let (source, asset) = analysis.as_ref()?;
                     resolve_motion_output_target(target, source, asset).ok()
@@ -727,6 +728,8 @@ struct BatchAppleOptions {
     portrait_profile: ApplePortraitSemanticProfile,
     cinematic: CinematicEnvelopeOptions,
 }
+
+type BeforePhoto<'a> = &'a mut dyn FnMut(Option<Duration>) -> Result<()>;
 
 fn process_batch_item_with_options(
     runtime: &PortableRuntime,
@@ -1200,6 +1203,99 @@ impl PortableRuntime {
     where
         I: IntoIterator<Item = BatchItem>,
     {
+        self.convert_batch_with_admission(
+            items,
+            request,
+            options,
+            apple_portrait_profile,
+            cinematic_options,
+            None,
+        )
+    }
+
+    /// Observe macOS power signals between complete Apple still conversions.
+    /// The monitoring session is shared by the batch. Each conversion keeps
+    /// its own adapter session and follows its normal publication contract.
+    #[cfg(target_os = "macos")]
+    pub fn convert_apple_batch_with_thermal_limits<I>(
+        &self,
+        items: I,
+        request: ConversionRequest,
+        options: &BatchExecutionOptions,
+        apple_portrait_profile: ApplePortraitSemanticProfile,
+    ) -> BatchReceipt
+    where
+        I: IntoIterator<Item = BatchItem>,
+    {
+        use xdremux_engine::{ThermalAdmission, ThermalBatchPolicy};
+
+        const MAX_WAIT: Duration = Duration::from_secs(120);
+        let observer = options
+            .apple_adapter_executable
+            .as_ref()
+            .map(crate::apple_adapter::AppleAdapterClient::new);
+        let origin = Instant::now();
+        let mut policy = ThermalBatchPolicy::default();
+        let mut before_photo = |previous: Option<Duration>| {
+            if request.apple_features.cinematic
+                || !(request.apple_features.portrait || request.apple_features.photographic_styles)
+            {
+                return Err(RuntimeError::new(
+                    "thermal batch",
+                    "thermal admission requires Apple Portrait or Photographic Styles",
+                ));
+            }
+            let observer = observer.as_ref().ok_or_else(|| {
+                RuntimeError::new("thermal batch", "the Apple adapter was not resolved")
+            })?;
+            if let Some(active) = previous {
+                policy.photo_finished(origin.elapsed(), active);
+            }
+            let waiting = Instant::now();
+            loop {
+                let (state, low_power) = observer.host_power_state()?;
+                match policy.next_photo(origin.elapsed(), state, low_power) {
+                    ThermalAdmission::StartPhoto => return Ok(()),
+                    ThermalAdmission::StopBatch => {
+                        return Err(RuntimeError::new(
+                            "thermal batch",
+                            "host thermal state is critical",
+                        ));
+                    }
+                    ThermalAdmission::Wait(delay) => {
+                        if waiting.elapsed().saturating_add(delay) > MAX_WAIT {
+                            return Err(RuntimeError::new(
+                                "thermal batch",
+                                "host did not admit another photo within 120 seconds",
+                            ));
+                        }
+                        thread::sleep(delay);
+                    }
+                }
+            }
+        };
+        self.convert_batch_with_admission(
+            items,
+            request,
+            options,
+            apple_portrait_profile,
+            CinematicEnvelopeOptions::default(),
+            Some(&mut before_photo),
+        )
+    }
+
+    fn convert_batch_with_admission<I>(
+        &self,
+        items: I,
+        request: ConversionRequest,
+        options: &BatchExecutionOptions,
+        apple_portrait_profile: ApplePortraitSemanticProfile,
+        cinematic_options: CinematicEnvelopeOptions,
+        mut before_photo: Option<BeforePhoto<'_>>,
+    ) -> BatchReceipt
+    where
+        I: IntoIterator<Item = BatchItem>,
+    {
         if request.apple_features.cinematic
             && (options.reuse_existing || options.checkpoint_path.is_some())
         {
@@ -1263,8 +1359,23 @@ impl PortableRuntime {
             cinematic: cinematic_options,
         };
 
-        if jobs == 1 {
+        if jobs == 1 || before_photo.is_some() {
+            let mut previous = None;
             for (index, item) in items.iter().cloned().enumerate() {
+                if let Err(error) = before_photo.as_mut().map_or(Ok(()), |gate| gate(previous)) {
+                    let detail = error.to_string();
+                    for (outcome, deferred) in outcomes[index..].iter_mut().zip(&items[index..]) {
+                        *outcome = Some(OrderedBatchOutcome::Failure(BatchFailure {
+                            input: deferred.input.clone(),
+                            output: deferred.output.clone(),
+                            error: detail.clone(),
+                            published_outputs: Vec::new(),
+                            published_unrecorded: false,
+                        }));
+                    }
+                    break;
+                }
+                let started = before_photo.is_some().then(Instant::now);
                 let work = process_batch_item_with_options(
                     self,
                     item,
@@ -1274,6 +1385,7 @@ impl PortableRuntime {
                     options,
                     &apple_options,
                 );
+                previous = started.map(|time| time.elapsed());
                 outcomes[index] = Some(finalize_work_result(work));
             }
             return receipt_from_ordered(outcomes);
@@ -1326,6 +1438,46 @@ impl PortableRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_admission_stops_pending_items_before_they_are_opened() {
+        let root = tempfile::tempdir().unwrap();
+        let items = (0..3).map(|index| {
+            BatchItem::new(
+                root.path().join(format!("input-{index}.heic")),
+                root.path().join(format!("output-{index}.heic")),
+            )
+        });
+        let mut attempts = Vec::new();
+        let mut admit = |previous: Option<Duration>| {
+            attempts.push(previous);
+            if previous.is_some() {
+                Err(RuntimeError::new("thermal batch", "host stopped admission"))
+            } else {
+                Ok(())
+            }
+        };
+        let receipt = PortableRuntime::new().convert_batch_with_admission(
+            items,
+            ConversionRequest::default(),
+            &BatchExecutionOptions {
+                jobs: 4,
+                ..Default::default()
+            },
+            ApplePortraitSemanticProfile::Complete,
+            CinematicEnvelopeOptions::default(),
+            Some(&mut admit),
+        );
+        assert_eq!(attempts.len(), 2);
+        assert!(attempts[0].is_none() && attempts[1].is_some());
+        assert_eq!(receipt.failed(), 3);
+        assert!(!receipt.failures[0].error.contains("host stopped admission"));
+        assert!(receipt.failures[1..]
+            .iter()
+            .all(|failure| failure.error.contains("host stopped admission")
+                && failure.published_outputs.is_empty()));
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn new_batch_publication_preserves_a_destination_created_during_conversion() {

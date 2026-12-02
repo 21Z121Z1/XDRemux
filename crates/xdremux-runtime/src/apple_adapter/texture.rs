@@ -1,6 +1,8 @@
 //! Texture wire reports and workfiles stay behind the runtime's Apple adapter.
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -52,7 +54,7 @@ pub(crate) struct TextureObservation {
 pub(crate) struct TextureMask {
     pub auxiliary_type: String,
     pub instance_reference_key: Option<String>,
-    pub codec: Vec<u8>,
+    pub codec: Rc<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -376,12 +378,15 @@ impl TextureInference {
         if self.resources.len() != 13 {
             return Err(invalid("incomplete Texture role set"));
         }
-        self.resources
+        let mut carriers = BTreeMap::new();
+        let masks = self
+            .resources
             .iter()
             .chain(&self.instances)
             .map(|row| {
                 let raw = resource(&self.directory, &row["file"])?;
-                if row["sha256"] != sha(&raw) || row["size"].as_u64() != Some(raw.len() as u64) {
+                let digest = text(row, "sha256")?;
+                if digest != sha(&raw) || row["size"].as_u64() != Some(raw.len() as u64) {
                     return Err(invalid("inferred raw mask binding failed"));
                 }
                 let codec = self
@@ -389,13 +394,37 @@ impl TextureInference {
                     .iter()
                     .find(|c| c["role"] == row["role"])
                     .ok_or_else(|| invalid("missing native mask codec"))?;
+                let raster = (unsigned(row, "width")?, unsigned(row, "height")?, digest);
+                let path = text(codec, "file")?;
+                let bytes = match carriers.entry(path) {
+                    std::collections::btree_map::Entry::Occupied(entry) => {
+                        let (original, bytes) = entry.get();
+                        if *original != raster {
+                            return Err(invalid("shared mask codec has different raw inputs"));
+                        }
+                        Rc::clone(bytes)
+                    }
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        let bytes = Rc::new(resource(&self.directory, &codec["file"])?);
+                        entry.insert((raster, Rc::clone(&bytes)));
+                        bytes
+                    }
+                };
                 Ok(TextureMask {
                     auxiliary_type: text(row, "uri")?.to_owned(),
                     instance_reference_key: row["reference_key"].as_str().map(str::to_owned),
-                    codec: resource(&self.directory, &codec["file"])?,
+                    codec: bytes,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        if std::env::var("XDREMUX_STYLES_PROFILE").as_deref() == Ok("1") {
+            eprintln!(
+                "xdremux_texture_work mask_roles={} carrier_encodes={}",
+                masks.len(),
+                carriers.len(),
+            );
+        }
+        Ok(masks)
     }
 }
 
@@ -705,6 +734,47 @@ mod tests {
             readback().is_err(),
             "ack plus an empty report is not final-file admission"
         );
+    }
+
+    #[test]
+    fn shared_mask_carriers_require_identical_validated_rasters() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("codec.heic"), b"native carrier bytes").unwrap();
+        let mut resources = Vec::new();
+        let mut codecs = Vec::new();
+        for index in 0..13 {
+            let role = format!("role-{index}");
+            let file = format!("{role}.l8");
+            fs::write(directory.path().join(&file), [0, 1]).unwrap();
+            resources.push(json!({
+                "role": role, "uri": format!("test:{role}"), "file": file,
+                "width": 2, "height": 1, "size": 2, "sha256": sha(&[0, 1]),
+            }));
+            codecs.push(json!({"role": role, "file": "codec.heic"}));
+        }
+        let mut inference = TextureInference {
+            directory: directory.path().to_owned(),
+            working: directory.path().join("working.png"),
+            input_sha256: sha(b"working image"),
+            people: Vec::new(),
+            resources,
+            instances: Vec::new(),
+            codecs,
+        };
+        let masks = inference.masks().unwrap();
+        assert_eq!(masks.len(), 13);
+        assert_eq!(masks[0].auxiliary_type, "test:role-0");
+        assert_eq!(masks[12].auxiliary_type, "test:role-12");
+        assert!(Rc::ptr_eq(&masks[0].codec, &masks[12].codec));
+
+        inference.resources[12]["width"] = json!(1);
+        inference.resources[12]["height"] = json!(2);
+        assert!(inference.masks().is_err());
+        inference.resources[12]["width"] = json!(2);
+        inference.resources[12]["height"] = json!(1);
+        fs::write(directory.path().join("role-12.l8"), [0, 2]).unwrap();
+        inference.resources[12]["sha256"] = json!(sha(&[0, 2]));
+        assert!(inference.masks().is_err());
     }
 
     #[test]

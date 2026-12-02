@@ -275,6 +275,7 @@ xdremux batch --input photo.heic --output-dir google/ --motion-target google-hei
 | `--motion-target apple-pair\|apple-pvt\|google-jpeg\|google-heic` | 选择 Motion Photo 目标，默认 Apple 文件对。Google 输出单个 `*.xdremuxMP.jpg` 或 `*.xdremuxMP.heic`，不转码静态照片。 |
 | `--motion-video-compat preserve` | 仅 Google 目标。可省略；`preserve` 是唯一模式且为默认值，不改写品牌或转码。 |
 | `--jobs N` | 必须为正整数。默认使用可用并行度，上限为 `4`，无法获取时使用 `1`。 |
+| `--thermal-aware` | 用于 macOS 上的 Apple 人像和摄影风格转换。同一时间处理一张照片，每次开工前读取系统热状态和低电量模式。 |
 | `--checkpoint FILE` | 指定检查点基础路径，v4 日志追加 `.motion-photo.v4`，旧 `.motion-photo` 文件只读。 |
 | `--resume` | 来源及输出身份匹配时复用已完成的 Apple 或 Google Motion Photo，再重试剩余项。 |
 | `--skip-existing` | 复用已有 Motion Photo 输出前执行相同的来源校验。 |
@@ -282,6 +283,8 @@ xdremux batch --input photo.heic --output-dir google/ --motion-target google-hei
 | `--json` | 输出一份结构化回执，替代终端文本。 |
 
 [产品选项](#产品选项)同样适用。`--resume` 和 `--skip-existing` 须指定 `--output-dir` 或 `--checkpoint` 之一。未显式指定检查点时，日志位于输出目录中的 `.xdremux-motion-photo-checkpoint.jsonl.v4`。
+
+热调度优先于指定的并行数。达到临界热状态或下一张排队超过 120 秒时，已完成的成品会保留，未开始的项目会写入批处理回执。[批处理热管理研究](validation/apple-batch-thermal.md)
 
 Motion Photo v4 日志记录来源 SHA-256、目标路线、容器、编辑意图和全部输出成员的摘要。日志路径不能与输入或输出互为别名，同一日志只允许一个写入者。发布前先记录已验证的暂存成员。恢复时可以为完全匹配的已发布结果补记提交，或者用已验证的暂存文件补齐尚未提交的实况资源对。发现冲突时保留已有文件。旧普通 Apple 文件对、PVT 和 Google 日志沿用原有来源校验，普通实况记录无法满足风格请求。
 

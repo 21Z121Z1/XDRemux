@@ -21,6 +21,7 @@ mod provisional_guided_filter;
 mod source_profile;
 mod target;
 mod target_support;
+mod thermal_batch;
 
 use std::collections::BTreeSet;
 
@@ -118,6 +119,7 @@ pub use target::{ConversionTarget, TargetAssetKind, TargetCapabilities};
 pub use target_support::{
     explicit_jpeg_preflight, target_preflight, EvidenceLevel, SupportClaim, TargetPreflight,
 };
+pub use thermal_batch::{ThermalAdmission, ThermalBatchPolicy, ThermalState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OutputIntent {

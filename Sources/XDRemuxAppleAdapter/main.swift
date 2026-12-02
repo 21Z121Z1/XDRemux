@@ -269,6 +269,7 @@ private struct AdapterResponse: Encodable {
     let sceneClassification: VisionSceneClassificationFacts?
     let cinematicEnvelope: CinematicEnvelopeFacts?
     let systemHeifHdr: SystemHeifHdrFacts?
+    let hostPowerState: HostPowerFacts?
 
     init(
         schemaVersion: Int,
@@ -282,7 +283,8 @@ private struct AdapterResponse: Encodable {
         videoToolboxMain10: VideoToolboxMain10Facts? = nil,
         sceneClassification: VisionSceneClassificationFacts? = nil,
         cinematicEnvelope: CinematicEnvelopeFacts? = nil,
-        systemHeifHdr: SystemHeifHdrFacts? = nil
+        systemHeifHdr: SystemHeifHdrFacts? = nil,
+        hostPowerState: HostPowerFacts? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.capabilities = capabilities
@@ -296,6 +298,7 @@ private struct AdapterResponse: Encodable {
         self.sceneClassification = sceneClassification
         self.cinematicEnvelope = cinematicEnvelope
         self.systemHeifHdr = systemHeifHdr
+        self.hostPowerState = hostPowerState
     }
 
     enum CodingKeys: String, CodingKey {
@@ -311,6 +314,17 @@ private struct AdapterResponse: Encodable {
         case sceneClassification = "scene_classification"
         case cinematicEnvelope = "cinematic_envelope"
         case systemHeifHdr = "system_heif_hdr"
+        case hostPowerState = "host_power_state"
+    }
+}
+
+private struct HostPowerFacts: Encodable {
+    let thermalState: String
+    let lowPowerMode: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case thermalState = "thermal_state"
+        case lowPowerMode = "low_power_mode"
     }
 }
 
@@ -781,6 +795,28 @@ private func encodedResponse(for input: Data) throws -> Data {
 
     let response: AdapterResponse
     switch request.operation {
+    case "host-power-state":
+        let process = ProcessInfo.processInfo
+        let thermalState: String
+        switch process.thermalState {
+        case .nominal: thermalState = "nominal"
+        case .fair: thermalState = "fair"
+        case .serious: thermalState = "serious"
+        case .critical: thermalState = "critical"
+        @unknown default: thermalState = "unknown"
+        }
+        response = AdapterResponse(
+            schemaVersion: schemaVersion,
+            capabilities: nil,
+            auxiliary: nil,
+            gainMap: nil,
+            imageProperties: nil,
+            semanticMasks: nil,
+            hostPowerState: HostPowerFacts(
+                thermalState: thermalState,
+                lowPowerMode: process.isLowPowerModeEnabled
+            )
+        )
     case "capabilities":
         // Advertise framework reachability only. Product planning remains Rust-owned.
         response = AdapterResponse(
