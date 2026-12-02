@@ -93,7 +93,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: xdremux-performance-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.mode || 'all' }}-${{ inputs.comparison_fixture || '01' }}
+  group: xdremux-performance-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.mode || 'all' }}-${{ inputs.comparison_fixture || '01' }}-${{ inputs.mode == 'paired' && github.sha || '' }}
   cancel-in-progress: true
 
 jobs:

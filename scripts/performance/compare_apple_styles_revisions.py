@@ -458,9 +458,9 @@ def main() -> int:
               "baseline_ref": args.baseline_ref, "samples": [],
               "comparison_limits": [
                   "Cross-revision costs include all real producer and validation differences.",
-                  "A main/candidate ratio does not establish the cause of a f9/ba2 cross-run change.",
+                  "Same-host pairs reduce run-order drift. Measurements cover the selected fixture and host.",
                   "Independent validation is outside timing and uses each revision's own CLI/adapter.",
-                  "The additional candidate profile is outside both the budget and interleaved samples.",
+                  "Diagnostic profiles are outside both the budget and interleaved samples.",
               ]}
     try:
         if platform.system() != "Darwin":
