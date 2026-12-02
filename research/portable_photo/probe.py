@@ -13,6 +13,7 @@ from PIL import Image, ImageCms, ImageOps
 
 SEGMENTATION_SHA256 = "3e5c18a4be395f16646438d54c42377ddc202edfa33d5eced0c9506de75c44c2"
 DEPTH_SHA256 = "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c"
+SELFIE_SHA256 = "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0"
 ADE_ROLES = {"person": 12, "sky": 2}
 
 
@@ -57,7 +58,36 @@ def fitted_size(width: int, height: int, limit: int) -> tuple[int, int]:
     return max(1, round(width * scale)), max(1, round(height * scale))
 
 
-def save_observations(photo: Path, output: Path, models: Path, threads: int) -> None:
+def selfie_probabilities(model: Path, preview: Image.Image,
+                         grid: tuple[int, int]) -> dict[str, np.ndarray]:
+    import mediapipe as mp
+
+    if sha256(model) != SELFIE_SHA256:
+        raise ValueError(f"unexpected Selfie Multiclass checkpoint bytes: {model}")
+    vision = mp.tasks.vision
+    options = vision.ImageSegmenterOptions(
+        base_options=mp.tasks.BaseOptions(model_asset_path=str(model)),
+        output_confidence_masks=True,
+        output_category_mask=False,
+    )
+    pixels = np.asarray(preview.resize(grid, Image.Resampling.BILINEAR))
+    image = mp.Image(image_format=mp.ImageFormat.SRGB, data=pixels)
+    with vision.ImageSegmenter.create_from_options(options) as segmenter:
+        labels = ["background", "hair", "body-skin", "face-skin", "clothes", "others"]
+        if segmenter.labels != labels:
+            raise ValueError(f"unexpected Selfie Multiclass labels: {segmenter.labels}")
+        result = segmenter.segment(image)
+        masks = result.confidence_masks
+        if masks is None or len(masks) != len(labels):
+            raise ValueError("incomplete Selfie Multiclass output")
+        scores = np.stack([mask.numpy_view().reshape(grid[::-1]) for mask in masks])
+        if not np.isfinite(scores).all():
+            raise ValueError("nonfinite Selfie Multiclass scores")
+        return {"hair": scores[1], "skin": scores[2] + scores[3]}
+
+
+def save_observations(photo: Path, output: Path, models: Path, threads: int,
+                      human_attributes: bool) -> None:
     if output.exists():
         raise FileExistsError(output)
     encoded = photo.read_bytes()
@@ -71,6 +101,13 @@ def save_observations(photo: Path, output: Path, models: Path, threads: int) -> 
         raise ValueError(f"unexpected ADE20K logits shape: {logits.shape}")
     weights = np.exp(logits - logits.max(axis=0))
     mass = weights.sum(axis=0)
+    probabilities = {role: weights[index] / mass for role, index in ADE_ROLES.items()}
+    model_hashes = {"segmentation": SEGMENTATION_SHA256, "depth": DEPTH_SHA256}
+    if human_attributes:
+        probabilities.update(selfie_probabilities(
+            models / "selfie_multiclass.tflite", preview, grid,
+        ))
+        model_hashes["human_attributes"] = SELFIE_SHA256
     # Bound the long side for CPU use on panoramas and respect the 14-pixel patch grid.
     depth_size = tuple(max(14, 14 * round(side / 14))
                        for side in fitted_size(*preview.size, 518))
@@ -85,9 +122,10 @@ def save_observations(photo: Path, output: Path, models: Path, threads: int) -> 
         directory = Path(staging) / "result"
         directory.mkdir()
         observations = {}
-        for role, index in ADE_ROLES.items():
-            probability = Image.fromarray(weights[index] / mass)
-            samples = np.asarray(probability.resize(grid, Image.Resampling.BILINEAR))
+        for role, probability in probabilities.items():
+            samples = np.asarray(
+                Image.fromarray(probability).resize(grid, Image.Resampling.BILINEAR)
+            )
             mask = np.rint(np.clip(samples, 0, 1) * 255).astype(np.uint8)
             path = directory / f"{role}.png"
             Image.fromarray(mask).save(path)
@@ -108,7 +146,7 @@ def save_observations(photo: Path, output: Path, models: Path, threads: int) -> 
             "preview_size": list(preview.size),
             "coordinates": "display upright, top-left origin, full image extent",
             "onnxruntime": ort.__version__,
-            "model_sha256": {"segmentation": SEGMENTATION_SHA256, "depth": DEPTH_SHA256},
+            "model_sha256": model_hashes,
             "observations": observations,
         }
         (directory / "observations.json").write_text(
@@ -123,11 +161,13 @@ def main() -> None:
     parser.add_argument("photo", type=Path, help="RGB SDR JPEG or PNG preview")
     parser.add_argument("--models", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--human-attributes", action="store_true",
+                        help="also estimate hair and skin with MediaPipe")
     parser.add_argument("--threads", type=int, default=2)
     args = parser.parse_args()
     if args.threads < 1:
         parser.error("--threads must be positive")
-    save_observations(args.photo, args.output, args.models, args.threads)
+    save_observations(args.photo, args.output, args.models, args.threads, args.human_attributes)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Portable photo inference experiment
 
-The probe generates person and sky class probabilities and monocular relative inverse depth from each photo on ONNX Runtime CPU. It writes an observation bundle with input, model, and output hashes. Masks use display-upright coordinates. Depth retains floating-point samples on the model grid. A relative depth value cannot be used as calibrated disparity or recorded camera focus.
+The probe generates person and sky class probabilities and monocular relative inverse depth from each photo on ONNX Runtime CPU. It writes an observation bundle with input, model, and output hashes. The optional MediaPipe Selfie Multiclass pass adds hair and skin confidence masks. Masks use display-upright coordinates. Depth retains floating-point samples on the model grid. A relative depth value cannot be used as calibrated disparity or recorded camera focus.
 
 ## Run the probe
 
@@ -18,6 +18,8 @@ python -m research.portable_photo.probe \
   --models /path/to/models --output /tmp/samsung-observations
 ```
 
+To try skin and hair, install `mediapipe`, save the [pinned Selfie Multiclass model](https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite) as `selfie_multiclass.tflite` in the same model directory, and pass `--human-attributes`. See the [MediaPipe task documentation](https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter) for the model's labels. The probe adds the two skin class probabilities. The Linux Python package used here also needs the GLES runtime library at load time, including with CPU inference.
+
 Use an RGB SDR JPEG or PNG preview of the full source photo. Pillow applies EXIF orientation and converts embedded ICC profiles to sRGB. The probe assumes sRGB for untagged previews. For HEIF, export the primary image with a decoder that preserves its display geometry and correctly converts its colour to SDR sRGB. Keep the original HEIF for HDR, metadata, and depth analysis.
 
 ## Linux observations
@@ -30,11 +32,13 @@ ONNX Runtime 1.32.0 CPU produced all three resources for each of these public fi
 | Xiaomi `android-v1-ultrahdr-01.jpg` | 0.193% | 20.457% | 518 × 392, 0–4.060 |
 | OPPO `uhdr-portrait-01.heic` via JPEG preview | 20.369% | 0% | 392 × 518, 0–5.672 |
 
+MediaPipe 1.2.3 produced nonzero skin and hair confidence on the OPPO preview. Skin covered 0.082% above the 128 threshold, and hair never reached that threshold (maximum 32 of 255). This unlabelled example warrants a larger, aligned comparison before considering the model as a Vision replacement.
+
 The OPPO preview was generated with ImageMagick using the first image, `-auto-orient -colorspace sRGB -strip -resize '1536x1536>'`. This preview is suitable for an inference smoke test. HDR and Apple readback need independent verification using the original input.
 
 ## Compare with Apple
 
-On an arm64 macOS 27 host, run the existing Apple adapter's `vision-semantic-mattes` operation on the **same RGB preview**, requesting `person` and `sky`. The one-shot adapter takes a schema-2 JSON request on stdin with `operation`, `input_path`, `output_path`, and `roles`. Save the response and use its per-role width and height to reshape each packed L8 file into a single-channel PNG. Use full-frame, display-upright references with corresponding image corners.
+On an arm64 macOS 27 host, run the existing Apple adapter's `vision-semantic-mattes` operation on the **same RGB preview**, requesting `person` and `sky`, plus `skin` and `hair` when comparing the optional pass. The one-shot adapter takes a schema-2 JSON request on stdin with `operation`, `input_path`, `output_path`, and `roles`. Save the response and use its per-role width and height to reshape each packed L8 file into a single-channel PNG. Use full-frame, display-upright references with corresponding image corners.
 
 ```sh
 python -m research.portable_photo.compare \
@@ -45,7 +49,7 @@ The comparison reports soft absolute error and IoU at 128. Two empty foregrounds
 
 ## Product boundary
 
-- **Portrait.** The existing pipeline takes producer disparity, focus, calibration, and optional subject and hair priors from OPPO Portrait. Keep those source facts. A single-photo depth model is a possible input for images without producer depth. That path still requires focus and calibration policy supported by evidence. Complete Portrait also needs person, skin, hair, teeth, and glasses mattes. SegFormer ADE20K supplies person and sky only. An ATR-trained human parser such as SCHP is a candidate for skin, hair, and glasses, subject to checkpoint and training-data terms. Teeth need a dedicated mouth-region model and a review of false positives for closed mouths.
-- **Photographic Styles.** The [research repository's generated auxiliary experiment](https://github.com/21Z121Z1/Photographic_Style_Research/blob/ce25aa3/docs/generated_aux_construction_plan.md) fits thumbnails from the source scene and documents a neutral Standard residual. Its [HDR graft study](https://github.com/21Z121Z1/Photographic_Style_Research/blob/ce25aa3/docs/preserve_base_hdr_style_graft_2026-06-01.md) distinguishes an HDR gain contribution from a style residual. Keep XDRemux's existing Rust thumbnail and tone calculations and preserve HDR resources. Portable inference must supply skin as well as person and sky. The current ImageIO auxiliary scaffold and final native readback are additional Apple dependencies. A Rust HEIF writer needs exact descriptor, profile, encoding, and relationship validation against native outputs. An inferred non-Standard StyleDeltaMap still needs a validated scene-dependent model.
+- **Portrait.** The existing pipeline takes producer disparity, focus, calibration, and optional subject and hair priors from OPPO Portrait. Keep those source facts. A single-photo depth model is a possible input for images without producer depth. That path still requires focus and calibration policy supported by evidence. Complete Portrait also needs person, skin, hair, teeth, and glasses mattes. SegFormer ADE20K supplies person and sky only. Selfie Multiclass adds skin and hair. An ATR-trained human parser such as SCHP is a candidate for sunglasses, with separate evaluation needed for clear glasses and checkpoint and training-data terms. Teeth need a dedicated mouth-region model and a review of false positives for closed mouths.
+- **Photographic Styles.** The [research repository's generated auxiliary experiment](https://github.com/21Z121Z1/Photographic_Style_Research/blob/ce25aa3/docs/generated_aux_construction_plan.md) fits thumbnails from the source scene and documents a neutral Standard residual. Its [HDR graft study](https://github.com/21Z121Z1/Photographic_Style_Research/blob/ce25aa3/docs/preserve_base_hdr_style_graft_2026-06-01.md) distinguishes an HDR gain contribution from a style residual. Keep XDRemux's existing Rust thumbnail and tone calculations and preserve HDR resources. The optional probe covers the three Styles roles. Their quality and geometry still need validation. The current ImageIO auxiliary scaffold and final native readback are additional Apple dependencies. A Rust HEIF writer needs exact descriptor, profile, encoding, and relationship validation against native outputs. An inferred non-Standard StyleDeltaMap still needs a validated scene-dependent model.
 - **Texture Styles.** Instance masks, finer categories, and processor facts have their own contract. See the [Texture research](../texture_styles/README.en.md) for evidence on partial and aliased resources.
 - **Flutter.** XDRemuxFlutter was absent from the checkout, the authenticated GitHub repository list, and public search. Its platform bridge and metadata contract remain unverified. The observation schema carries dimensions, orientation, precision, and model provenance. A downstream API should continue to delegate conversion and publication policy to Rust. ONNX Runtime has mobile support, but this Python probe has been exercised only on Linux.
