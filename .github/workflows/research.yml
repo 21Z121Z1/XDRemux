@@ -5,6 +5,21 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      job:
+        description: Research check to run
+        type: choice
+        default: all
+        options:
+          - all
+          - portable-evidence
+          - video-carrier
+          - coreml-candidate
+          - texture-probe-build
+          - styles-version-control
+          - style-tone-response
+          - system-heif-hdr-api
+          - pvt-native-import
 
 permissions:
   contents: read
@@ -30,6 +45,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          sparse-checkout: scripts/ci
           persist-credentials: false
       - name: Select checks for the current change
         id: select
@@ -37,10 +53,12 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           EVENT_NAME: ${{ github.event_name }}
+          REQUESTED_JOB: ${{ inputs.job || '' }}
         run: |
           CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" \
           cargo run --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- \
-            --base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$EVENT_NAME" >> "$GITHUB_OUTPUT"
+            --base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$EVENT_NAME" \
+            --research-job "$REQUESTED_JOB" >> "$GITHUB_OUTPUT"
 
   portable-evidence:
     needs: changes
@@ -53,10 +71,14 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v7
+        id: python
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: pyproject.toml
+      - name: Restore CPU-only Python downloads
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/xdremux-pip-cpu
+          key: v1-pip-cpu-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml') }}
       - name: Check out archived model artifacts (immutable source)
         uses: actions/checkout@v7
         with:
@@ -65,7 +87,13 @@ jobs:
           sparse-checkout: research/oppo_styles/models
           persist-credentials: false
       - name: Install research test dependencies
-        run: python -m pip install ".[training]"
+        shell: bash
+        env:
+          PIP_CACHE_DIR: ${{ runner.temp }}/xdremux-pip-cpu
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install ".[training]"
+          python -c 'import torch; assert torch.version.cuda is None, "research CI requires the CPU build"'
       - name: Run all portable regression tests
         env:
           XDREMUX_RESEARCH_MODELS: ${{ github.workspace }}/archive/research-models/research/oppo_styles/models
@@ -183,9 +211,10 @@ jobs:
         run: |
           brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: ./.github/actions/setup-rust-ci
         with:
-          toolchain: stable
+          cache-group: system-hevc-debug
+          save-cache: false
       - name: Compare version-only Styles metadata in Apple native parsers
         env:
           XDREMUX_STYLE_VERSION_PROBE_REPORT: ${{ runner.temp }}/styles-version-native.json
@@ -240,9 +269,10 @@ jobs:
           RESEARCH_ROOT: ${{ github.workspace }}/consumer-research
         run: python3 -m unittest tests.test_style_tone_response -v
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: ./.github/actions/setup-rust-ci
         with:
-          toolchain: stable
+          cache-group: system-hevc-debug
+          save-cache: false
 
       - name: Build the Rust CLI and the Apple adapter
         shell: bash
@@ -306,9 +336,10 @@ jobs:
           "$RUNNER_TEMP/tone-venv/bin/python" -m pip install numpy pillow
           echo "$RUNNER_TEMP/tone-venv/bin" >> "$GITHUB_PATH"
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: ./.github/actions/setup-rust-ci
         with:
-          toolchain: stable
+          cache-group: system-hevc-debug
+          save-cache: false
 
       - name: Build the CLI and the Apple adapter
         shell: bash
@@ -392,9 +423,10 @@ jobs:
         with:
           ref: ${{ env.EXPECTED_HEAD }}
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: ./.github/actions/setup-rust-ci
         with:
-          toolchain: stable
+          cache-group: system-hevc-debug
+          save-cache: false
       - name: Install the portable HEVC provider
         run: |
           brew install libheif

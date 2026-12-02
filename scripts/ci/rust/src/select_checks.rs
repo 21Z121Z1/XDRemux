@@ -26,16 +26,18 @@ struct Request {
     base: String,
     head: String,
     manual: bool,
+    research_job: Option<String>,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Request, Error> {
     let mut args = args.into_iter();
-    let (mut base, mut head, mut event) = (None, None, None);
+    let (mut base, mut head, mut event, mut research_job) = (None, None, None, None);
     while let Some(option) = args.next() {
         let slot = match option.as_str() {
             "--base" => &mut base,
             "--head" => &mut head,
             "--event" => &mut event,
+            "--research-job" => &mut research_job,
             _ => return Err(Error::Input(format!("unexpected option {option}"))),
         };
         *slot = Some(
@@ -52,10 +54,22 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Request, Error> 
         "pull_request" | "push" => false,
         _ => return Err(Error::Input(format!("unsupported event {event}"))),
     };
+    let research_job = research_job.filter(|job| !job.is_empty());
+    if let Some(job) = &research_job {
+        if !manual {
+            return Err(Error::Input(
+                "research job selection requires a manual run".into(),
+            ));
+        }
+        if job != "all" && !RESEARCH_JOBS.contains(&job.as_str()) {
+            return Err(Error::Input(format!("unknown research job: {job}")));
+        }
+    }
     Ok(Request {
         base: required("--base", base)?,
         head: required("--head", head)?,
         manual,
+        research_job: research_job.filter(|job| job != "all"),
     })
 }
 
@@ -135,7 +149,11 @@ fn glob_matches(pattern: &[u8], path: &[u8]) -> bool {
     pattern[pattern_index..].iter().all(|byte| *byte == b'*')
 }
 
-fn select(diff: &[u8], manual: bool) -> Result<Vec<(&'static str, &'static str)>, Error> {
+fn select(
+    diff: &[u8],
+    manual: bool,
+    research_job: Option<&str>,
+) -> Result<Vec<(&'static str, &'static str)>, Error> {
     // Git's NUL-delimited names can contain whitespace or non-UTF-8 bytes.
     // The rules are ASCII and '*' matches across directory boundaries.
     let paths: Vec<_> = diff
@@ -188,7 +206,15 @@ fn select(diff: &[u8], manual: bool) -> Result<Vec<(&'static str, &'static str)>
     outputs.extend(
         RESEARCH_JOBS
             .into_iter()
-            .zip(selected.map(|job| boolean(every_job || job))),
+            .zip(selected)
+            .map(|(job, matched)| {
+                (
+                    job,
+                    boolean(
+                        research_job.map_or(every_job || matched, |requested| requested == job),
+                    ),
+                )
+            }),
     );
     Ok(outputs)
 }
@@ -227,7 +253,7 @@ fn run(request: Request) -> Result<(), Error> {
             "--",
         ],
     )?;
-    let outputs = select(&diff, request.manual)?;
+    let outputs = select(&diff, request.manual, request.research_job.as_deref())?;
     println!("base={base}");
     for (name, value) in outputs {
         println!("{name}={value}");
@@ -277,9 +303,48 @@ mod tests {
                 "true",
             ),
         ] {
-            let outputs = select(files, false).expect("rules must be valid");
+            let outputs = select(files, false, None).expect("rules must be valid");
             assert_eq!(outputs[1], ("plan", plan));
             assert!(outputs[3..].iter().all(|(_, value)| *value == selected));
         }
+    }
+
+    #[test]
+    fn manual_selection_is_limited_to_known_research_jobs() {
+        let request = |event, job| {
+            parse_args(
+                [
+                    "--base",
+                    "",
+                    "--head",
+                    "HEAD",
+                    "--event",
+                    event,
+                    "--research-job",
+                    job,
+                ]
+                .map(str::to_owned),
+            )
+        };
+        let paths = b".github/workflows/research.yml\0";
+        for job in RESEARCH_JOBS {
+            let args = request("workflow_dispatch", job).unwrap();
+            let outputs = select(paths, args.manual, args.research_job.as_deref()).unwrap();
+            assert_eq!(
+                outputs[3..]
+                    .iter()
+                    .filter(|(_, value)| *value == "true")
+                    .collect::<Vec<_>>(),
+                [&(job, "true")]
+            );
+        }
+        let all = request("workflow_dispatch", "all").unwrap();
+        assert!(
+            select(paths, all.manual, all.research_job.as_deref()).unwrap()[3..]
+                .iter()
+                .all(|(_, value)| *value == "true")
+        );
+        assert!(request("workflow_dispatch", "unknown-job").is_err());
+        assert!(request("pull_request", "pvt-native-import").is_err());
     }
 }

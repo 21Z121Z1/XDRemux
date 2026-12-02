@@ -5,6 +5,8 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "crates/*/Cargo.toml"
+      - "crates/*/src/**"
       - "crates/xdremux-codec/**"
       - "crates/xdremux-container/**"
       - "crates/xdremux-hdr/**"
@@ -14,6 +16,8 @@ on:
       - "Sources/XDRemuxAppleAdapter/**"
       - "Sources/XDTextureNative/**"
       - "Package.swift"
+      - "fixtures/proxdr/**"
+      - "fixtures/motion-photo/**"
       - "benchmarks/macos26-arm64-product-baseline.json"
       - "benchmarks/macos27-arm64-product-baseline.json"
       - "tests/test_performance_design.py"
@@ -27,6 +31,9 @@ on:
       - "scripts/performance/check_performance_budget.py"
       - "crates/xdremux-cli/examples/performance_numeric.rs"
       - "crates/xdremux-cli/examples/performance_measure.rs"
+      - "crates/xdremux-cli/examples/performance_support/**"
+      - ".github/actions/setup-rust-ci/**"
+      - "scripts/ci/rust/**"
       - ".github/workflows/performance.yml"
   push:
     branches:
@@ -38,6 +45,8 @@ on:
       - "Sources/XDRemuxAppleAdapter/**"
       - "Sources/XDTextureNative/**"
       - "Package.swift"
+      - "fixtures/proxdr/**"
+      - "fixtures/motion-photo/**"
       - "benchmarks/macos26-arm64-product-baseline.json"
       - "benchmarks/macos27-arm64-product-baseline.json"
       - "tests/test_performance_design.py"
@@ -51,6 +60,8 @@ on:
       - "scripts/performance/check_performance_budget.py"
       - "crates/xdremux-cli/examples/performance_numeric.rs"
       - "crates/xdremux-cli/examples/performance_measure.rs"
+      - ".github/actions/setup-rust-ci/**"
+      - "scripts/ci/rust/**"
       - ".github/workflows/performance.yml"
   workflow_dispatch:
 
@@ -93,14 +104,18 @@ jobs:
           brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: ./.github/actions/setup-rust-ci
         with:
-          toolchain: stable
+          cache-group: system-hevc-release
 
       - name: Build optimized Rust product
         shell: bash
         run: |
-          cargo build --locked --workspace --all-targets --release \
+          targets=(-p xdremux-cli --bin xdremux --example performance_numeric --example performance_measure)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            targets=(--workspace --all-targets)
+          fi
+          cargo build --locked --release "${targets[@]}" \
             2>&1 | tee artifacts/performance/rust-release-build.log
 
       - name: Build release Apple primitive adapter

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 import subprocess
@@ -175,7 +176,12 @@ class GitSelectionCommandTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "requires Git's byte-valued filenames")
     def test_non_utf8_source_path_keeps_its_research_owner(self):
-        self.write(os.fsdecode(b"tests/test_pvt_\xff.py"), "source")
+        try:
+            self.write(os.fsdecode(b"tests/test_pvt_\xff.py"), "source")
+        except OSError as error:
+            if error.errno != errno.EILSEQ:
+                raise
+            self.skipTest("the filesystem rejects non-UTF-8 names")
         self.commit()
         output = self.outputs(self.run_selector())
         self.assertEqual(output["product"], "true")

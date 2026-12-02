@@ -19,6 +19,8 @@ on:
       - "crates/xdremux-container/**"
       - "fixtures/SHA256SUMS"
       - "fixtures/proxdr/**"
+      - ".github/actions/setup-rust-ci/**"
+      - "scripts/ci/rust/**"
       - ".github/workflows/rust-proxdr-real-fixtures.yml"
   pull_request:
     paths:
@@ -37,6 +39,8 @@ on:
       - "crates/xdremux-container/**"
       - "fixtures/SHA256SUMS"
       - "fixtures/proxdr/**"
+      - ".github/actions/setup-rust-ci/**"
+      - "scripts/ci/rust/**"
       - ".github/workflows/rust-proxdr-real-fixtures.yml"
 
   workflow_dispatch:
@@ -66,9 +70,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libheif-dev libheif-plugin-x265 libheif-plugin-libde265
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: ./.github/actions/setup-rust-ci
         with:
-          toolchain: stable
+          cache-group: system-hevc-debug
+          save-cache: false
       - name: Verify canonical fixture identities
         working-directory: fixtures
         run: sha256sum -c SHA256SUMS
@@ -93,6 +98,10 @@ jobs:
           workspaces: archive/differential-base -> target
           cache-targets: true
           cache-all-crates: true
+          cache-bin: false
+          cache-workspace-crates: false
+          cache-on-failure: false
+          env-vars: ImageOS ImageVersion PKG_CONFIG_
 
       - name: Build the baseline Rust CLI in an independent target directory
         if: github.event_name == 'pull_request'

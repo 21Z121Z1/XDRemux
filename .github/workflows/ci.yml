@@ -26,6 +26,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          sparse-checkout: scripts/ci
           persist-credentials: false
       - name: Select checks for the current change
         id: select
@@ -79,10 +80,10 @@ jobs:
           brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: ./.github/actions/setup-rust-ci
         if: needs.changes.outputs.product == 'true'
         with:
-          toolchain: stable
+          cache-group: system-hevc-debug
           components: rustfmt, clippy
 
       - name: Record native runner environment

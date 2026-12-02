@@ -1,6 +1,7 @@
 # A job name and one case-sensitive Git path glob, separated by a tab.
 
 common	.github/workflows/research.yml
+common	.github/actions/setup-rust-ci/**
 common	scripts/ci/select_checks.py
 common	tests/validation/test_ci_selection.py
 common	scripts/ci/check-selection.tsv
