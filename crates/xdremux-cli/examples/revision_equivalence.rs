@@ -3,11 +3,13 @@
 //! identifier and metadata-track clock. Native Apple rendering is a separate check.
 use std::collections::BTreeSet;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::Value;
-use xdremux_format::isobmff::{parse_boxes, BoxHeader};
+use xdremux_format::isobmff::{parse_boxes, parse_meta_box, BoxHeader};
+use xdremux_format::{exif_makernote, heif_exif_tiff};
 
 const REPRESENTATIVE: [&str; 6] = [
     "fixtures/proxdr/oppo/find-x6-pro/lhdr-v1-01.heic",
@@ -156,16 +158,140 @@ fn compare_conversion(
     println!("Equivalent: {input} {options:?}");
 }
 
-fn mask_identifier(bytes: &mut [u8], identifier: &[u8]) {
-    let mut offset = 0;
-    while let Some(index) = bytes[offset..]
-        .windows(identifier.len())
-        .position(|window| window == identifier)
-    {
-        offset += index;
-        bytes[offset..offset + identifier.len()].fill(0);
-        offset += identifier.len();
+fn unique_bytes(haystack: &[u8], needle: &[u8]) -> usize {
+    assert!(!needle.is_empty());
+    let mut matches = haystack
+        .windows(needle.len())
+        .enumerate()
+        .filter_map(|(index, bytes)| (bytes == needle).then_some(index));
+    let offset = matches.next().expect("missing parsed metadata value");
+    assert!(matches.next().is_none(), "ambiguous parsed metadata value");
+    offset
+}
+
+fn one_box<'a>(boxes: &'a [BoxHeader], kind: &[u8; 4]) -> &'a BoxHeader {
+    let mut matches = boxes.iter().filter(|entry| entry.kind.as_bytes() == kind);
+    let header = matches.next().expect("missing metadata box");
+    assert!(matches.next().is_none(), "duplicate metadata box");
+    header
+}
+
+fn mask_value(bytes: &mut [u8], range: Range<usize>, identifier: &[u8]) {
+    assert_eq!(&bytes[range.clone()], identifier);
+    bytes[range].fill(0);
+}
+
+fn maker_identifier_range(note: &[u8], identifier: &[u8]) -> Range<usize> {
+    assert!(note.starts_with(b"Apple iOS\\0\\0\\x01MM"));
+    let count = usize::from(u16::from_be_bytes(note[14..16].try_into().unwrap()));
+    let ifd_end = 16 + 12 * count + 4;
+    assert!(ifd_end <= note.len());
+    let mut found = None;
+    for entry in note[16..ifd_end - 4].as_chunks::<12>().0 {
+        if u16::from_be_bytes(entry[..2].try_into().unwrap()) != 17 {
+            continue;
+        }
+        assert!(found.is_none(), "duplicate pairing tag");
+        assert_eq!(u16::from_be_bytes(entry[2..4].try_into().unwrap()), 2);
+        let length = u32::from_be_bytes(entry[4..8].try_into().unwrap()) as usize;
+        let start = u32::from_be_bytes(entry[8..12].try_into().unwrap()) as usize;
+        assert_eq!(length, identifier.len() + 1);
+        let end = start.checked_add(length).unwrap();
+        assert!(start >= ifd_end && end <= note.len());
+        assert_eq!(&note[start..end - 1], identifier);
+        assert_eq!(note[end - 1], 0);
+        found = Some(start..end - 1);
     }
+    found.expect("missing Apple pairing tag")
+}
+
+fn mask_still_identifier(still: &mut [u8], identifier: &[u8]) {
+    let top = parse_boxes(still, 0..still.len()).unwrap();
+    let meta = parse_meta_box(still, one_box(&top, b"meta")).unwrap();
+    let mut exif = meta
+        .iinf
+        .entries
+        .iter()
+        .filter(|item| item.item_type.is_some_and(|kind| kind.as_bytes() == b"Exif"));
+    let item = exif.next().expect("missing Exif item");
+    assert!(exif.next().is_none(), "duplicate Exif item");
+    let mut entries = meta
+        .iloc
+        .entries
+        .iter()
+        .filter(|entry| entry.item_id == item.item_id);
+    let entry = entries.next().expect("missing Exif location");
+    assert!(entries.next().is_none(), "duplicate Exif location");
+    assert_eq!(entry.construction_method, 0);
+    assert_eq!(entry.data_reference_index, 0);
+    let [extent] = entry.extents.as_slice() else {
+        panic!("expected one file-backed Exif extent");
+    };
+    assert_eq!(extent.index.unwrap_or(0), 0);
+    let start = entry.resolved_extent_offset(extent).unwrap();
+    let end = start.checked_add(extent.length).unwrap();
+    for other in &meta.iloc.entries {
+        if other.item_id == item.item_id || other.construction_method != 0 {
+            continue;
+        }
+        for extent in &other.extents {
+            let left = other.resolved_extent_offset(extent).unwrap();
+            let right = left.checked_add(extent.length).unwrap();
+            assert!(
+                extent.length == 0 || left >= end || right <= start,
+                "Exif extent aliases another item"
+            );
+        }
+    }
+    let range = usize::try_from(start).unwrap()..usize::try_from(end).unwrap();
+    assert!(top.iter().any(|header| {
+        header.kind.as_bytes() == b"mdat"
+            && range.start >= header.data_start
+            && range.end <= header.data_end
+    }));
+    let tiff = heif_exif_tiff(still).unwrap().unwrap();
+    let note = exif_makernote(&tiff).unwrap().unwrap();
+    let offset =
+        range.start + unique_bytes(&still[range], &tiff) + unique_bytes(&tiff, &note);
+    let field = maker_identifier_range(&note, identifier);
+    mask_value(still, offset + field.start..offset + field.end, identifier);
+}
+
+fn mask_movie_identifier(movie: &mut [u8], identifier: &[u8]) {
+    let top = parse_boxes(movie, 0..movie.len()).unwrap();
+    let moov = one_box(&top, b"moov");
+    let children = parse_boxes(movie, moov.payload_range()).unwrap();
+    let meta = one_box(&children, b"meta");
+    // QuickTime meta has both ordinary-box and FullBox layouts.
+    let metadata = match parse_boxes(movie, meta.payload_range()) {
+        Ok(children) if !children.is_empty() => children,
+        _ => parse_boxes(movie, meta.data_start + 4..meta.data_end).unwrap(),
+    };
+    let keys = one_box(&metadata, b"keys");
+    let ilst = one_box(&metadata, b"ilst");
+    let count = u32::from_be_bytes(
+        movie[keys.data_start + 4..keys.data_start + 8]
+            .try_into()
+            .unwrap(),
+    );
+    let key_boxes = parse_boxes(movie, keys.data_start + 8..keys.data_end).unwrap();
+    assert_eq!(key_boxes.len(), count as usize);
+    let mut matching = key_boxes.iter().enumerate().filter(|(_, key)| {
+        key.kind.as_bytes() == b"mdta"
+            && &movie[key.payload_range()] == b"com.apple.quicktime.content.identifier"
+    });
+    let (index, _) = matching.next().expect("missing content identifier key");
+    assert!(matching.next().is_none(), "duplicate content identifier key");
+    let key = u32::try_from(index + 1).unwrap().to_be_bytes();
+    let items = parse_boxes(movie, ilst.payload_range()).unwrap();
+    let item = one_box(&items, &key);
+    let values = parse_boxes(movie, item.payload_range()).unwrap();
+    let value = one_box(&values, b"data");
+    assert_eq!(
+        &movie[value.data_start..value.data_start + 8],
+        &[0, 0, 0, 1, 0, 0, 0, 0]
+    );
+    mask_value(movie, value.data_start + 8..value.data_end, identifier);
 }
 
 // The writer initializes the appended Apple metadata track from the current
@@ -229,9 +355,9 @@ impl LivePhotoPackage {
             .remove("content_identifier")
             .unwrap();
         let identifier = identifier.as_str().unwrap().as_bytes();
-        for member in &mut self.members {
-            mask_identifier(member, identifier);
-        }
+        mask_still_identifier(&mut self.members[0], identifier);
+        mask_movie_identifier(&mut self.members[1], identifier);
+        // metadata.plist is constant and is compared without normalization.
         mask_metadata_track_clock(&mut self.members[1]);
         self
     }
@@ -264,8 +390,7 @@ fn validate_pair(cli: &Path, root: &Path, package: &Path) -> LivePhotoPackage {
     LivePhotoPackage { report, members }
 }
 
-fn compare_live_photo(base: &Path, head: &Path, root: &Path, directory: &Path) {
-    let input = "fixtures/motion-photo/samsung/heif-ultrahdr-01.heic";
+fn compare_live_photo(base: &Path, head: &Path, root: &Path, directory: &Path, input: &str) {
     let source = fs::read(root.join(input)).unwrap();
     let package = directory.join("pair.pvt");
     let args = [
@@ -404,8 +529,17 @@ fn main() {
         return;
     };
 
-    compare_live_photo(&base, &head, &root, temporary.path());
-    println!("Equivalent: Live Photo pair binding and duplicate publication");
+    for input in [
+        "fixtures/motion-photo/samsung/heif-ultrahdr-01.heic",
+        "fixtures/motion-photo/samsung/jpeg-ultrahdr-01.jpg",
+        "fixtures/motion-photo/oppo/coloros15-ultrahdr-01.jpg",
+        "fixtures/motion-photo/oppo/coloros16-dualstream-ultrahdr-01.jpg",
+        "fixtures/motion-photo/vivo/android-v1-sdr-01.jpg",
+        "fixtures/motion-photo/xiaomi/android-v1-ultrahdr-01.jpg",
+    ] {
+        compare_live_photo(&base, &head, &root, temporary.path(), input);
+        println!("Equivalent: {input} Live Photo binding and duplicate publication");
+    }
 
     let output = temporary.path().join("output.heic");
     for input in [REPRESENTATIVE[0], REPRESENTATIVE[3]] {
@@ -431,13 +565,41 @@ fn main() {
         );
     }
     compare_failure(&base, &head, &root, temporary.path());
-    println!("PASS: 14 inspections, 12 still conversions, Live Photo binding, and failed-publication equivalence");
+    println!("PASS: 14 inspections, 12 still conversions, six Live Photo cases, and failed-publication equivalence");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn movie_mask_does_not_touch_matching_media_payload() {
+        use xdremux_format::{isobmff::make_box, FourCC};
+
+        let box_bytes = |kind, payload: &[u8]| make_box(FourCC::new(kind), payload).unwrap();
+        let id = b"01234567-89AB-4CDE-8FAB-0123456789AB";
+        let key = box_bytes(*b"mdta", b"com.apple.quicktime.content.identifier");
+        let keys = box_bytes(
+            *b"keys",
+            &[&[0, 0, 0, 0, 0, 0, 0, 1], key.as_slice()].concat(),
+        );
+        let value = box_bytes(
+            *b"data",
+            &[&[0, 0, 0, 1, 0, 0, 0, 0], id.as_slice()].concat(),
+        );
+        let item = box_bytes(1_u32.to_be_bytes(), &value);
+        let ilst = box_bytes(*b"ilst", &item);
+        let meta = box_bytes(*b"meta", &[keys, ilst].concat());
+        let moov = box_bytes(*b"moov", &meta);
+        let mdat = box_bytes(*b"mdat", id);
+        let mut movie = [mdat.clone(), moov].concat();
+        mask_movie_identifier(&mut movie, id);
+        assert_eq!(&movie[..mdat.len()], &mdat);
+        assert!(movie[mdat.len()..]
+            .windows(id.len())
+            .all(|bytes| bytes != id));
+    }
 
     #[test]
     fn canonical_inspection_requires_proxdr_schema_and_both_hdr_modes() {
