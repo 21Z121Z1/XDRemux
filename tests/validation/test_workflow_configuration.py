@@ -415,8 +415,7 @@ class WorkflowConfigurationTests(unittest.TestCase):
     def test_broad_performance_diagnostics_require_manual_replay(self):
         workflow = self.workflow("performance.yml")
         for name in ("Measure isolated portable Gain Map codec primitives",
-                     "Measure Apple VideoToolbox primitive separately",
-                     "Compare exact Styles revisions on the same runner"):
+                     "Measure Apple VideoToolbox primitive separately"):
             block = workflow.split("- name: " + name, 1)[1].split("- name:", 1)[0]
             self.assertIn("github.event_name == 'workflow_dispatch'", block)
         for name in ("Measure representative end-to-end product workloads",
@@ -424,6 +423,10 @@ class WorkflowConfigurationTests(unittest.TestCase):
                      "Enforce stable-runner performance regression budget"):
             block = workflow.split("- name: " + name, 1)[1].split("- name:", 1)[0]
             self.assertNotIn("workflow_dispatch", block)
+        native = workflow.split("- name: Compare exact Styles revisions on the same runner", 1)[1].split("- name:", 1)[0]
+        self.assertIn("github.event_name == 'pull_request'", native)
+        self.assertIn("--require-equivalent", native)
+        self.assertNotIn("continue-on-error", native)
 
 
     def test_runner_paths_are_defined_after_runner_allocation(self):

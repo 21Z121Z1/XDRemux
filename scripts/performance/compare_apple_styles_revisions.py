@@ -429,7 +429,8 @@ def ifd_fields(data, order, offset):
             raise ValueError("ambiguous IFD field")
         size = TIFF_TYPE_SIZE[kind] * count
         start = entry + 8 if size <= 4 else target
-        if start < 8 or start + size > len(data) or (size > 4 and start < end):
+        if (start < 8 or start + size > len(data)
+                or (size > 4 and start < end and start + size > offset)):
             raise ValueError("invalid IFD value range")
         fields[tag] = (kind, count, start, start + size)
     return fields, end, struct.unpack_from(order + "I", data, end - 4)[0]
@@ -529,8 +530,8 @@ def styles_tag84_span(data):
 
 class UniquePlistDict(dict):
     def __setitem__(self, key, value):
-        if key in self:
-            raise ValueError("duplicate plist key")
+        if type(key) is not str or key in self:
+            raise ValueError("invalid or duplicate plist key")
         super().__setitem__(key, value)
 
 
@@ -566,7 +567,8 @@ def require_equivalent_outputs(report, feature, outputs):
     expected = set().union(*comparison["sha256"].values())
     expected.update(profile["output_sha256"] for role in ("baseline", "candidate")
                     if (profile := report.get(f"{role}_profile")))
-    if set(outputs) != expected or not all(digest(path) == checksum for checksum, path in outputs.items()):
+    if (not expected or set(outputs) != expected
+            or not all(digest(path) == checksum for checksum, path in outputs.items())):
         raise RuntimeError(f"{feature} comparison output identities changed")
     if len(expected) == 1:
         require_identical_outputs(report, feature)

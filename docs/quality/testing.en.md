@@ -47,7 +47,7 @@ The [Rust change selector](../../scripts/ci/rust/src/select_checks.rs) reads a N
 
 Compatible workflows share Cargo dependency caches keyed by platform, host ABI, toolchain, manifests, build profile, and native provider. Windows vcpkg and macOS packaging reuse native dependency build inputs. Every job builds the checked-out workspace and records fresh verification evidence.
 
-`performance.yml` retains automatic product timing, RSS, helper-launch limits, and the native release RGB8 check. Isolated codec/VideoToolbox measurements and the full cross-revision Styles comparison run on manual replay. They supplement the budget checks and do not replace them.
+`performance.yml` retains automatic product timing, RSS, helper-launch limits, and the native release RGB8 check. Isolated codec/VideoToolbox measurements run on manual replay. Pull requests also compare Styles and Portrait against the exact PR base on the same runner. Portrait must remain byte-identical; Styles permits only the observed typed MakerNote tag 84 binary-plist serialization difference, with every byte outside that field unchanged. Manual replay supports an explicit comparison base and a raw-byte-only mode. These comparisons supplement the unchanged performance budgets and do not establish real-device Photos behavior.
 
 ### Preserve performance reference values
 

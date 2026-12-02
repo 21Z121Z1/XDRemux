@@ -25,6 +25,7 @@ on:
       - "tests/test_product_benchmark.py"
       - "scripts/performance/benchmark_rust_product.py"
       - "scripts/performance/compare_apple_styles_revisions.py"
+      - "scripts/diagnostics/inspect_oppo_heif.py"
       - "tests/test_styles_revision_comparison.py"
       - "scripts/performance/benchmark_apple_videotoolbox_primitive.py"
       - "scripts/performance/characterize_apple_adapter_launches.py"
@@ -54,6 +55,7 @@ on:
       - "tests/test_product_benchmark.py"
       - "scripts/performance/benchmark_rust_product.py"
       - "scripts/performance/compare_apple_styles_revisions.py"
+      - "scripts/diagnostics/inspect_oppo_heif.py"
       - "tests/test_styles_revision_comparison.py"
       - "scripts/performance/benchmark_apple_videotoolbox_primitive.py"
       - "scripts/performance/characterize_apple_adapter_launches.py"
@@ -66,8 +68,12 @@ on:
   workflow_dispatch:
     inputs:
       comparison_base:
-        description: Exact commit SHA for a byte-identical performance comparison
+        description: Exact commit SHA for strict native output equivalence
         type: string
+      strict_raw_bytes:
+        description: Disallow even equivalent MakerNote tag 84 serialization
+        type: boolean
+        default: false
       profile_reference:
         description: Collect stage timings from the reference build too
         type: boolean
@@ -239,19 +245,24 @@ jobs:
             2>&1 | tee artifacts/performance/regression-budget-rust.log
 
       - name: Compare exact Styles revisions on the same runner
-        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
         shell: bash
         env:
           XDREMUX_PERF_PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
           COMPARISON_BASE: ${{ inputs.comparison_base || '' }}
           PROFILE_REFERENCE: ${{ inputs.profile_reference }}
+          STRICT_RAW_BYTES: ${{ inputs.strict_raw_bytes }}
         run: |
           baseline="${XDREMUX_PERF_PR_BASE_SHA:-refs/remotes/origin/main}"
           comparison_args=()
           if [[ -n "$COMPARISON_BASE" ]]; then
             [[ "$COMPARISON_BASE" =~ ^[[:xdigit:]]{40}$ ]]
             baseline="$COMPARISON_BASE"
+          fi
+          if [[ "$STRICT_RAW_BYTES" == true ]]; then
             comparison_args+=(--require-byte-identical)
+          elif [[ "${{ github.event_name }}" == pull_request || -n "$COMPARISON_BASE" ]]; then
+            comparison_args+=(--require-equivalent)
           fi
           if [[ "$PROFILE_REFERENCE" == true ]]; then
             comparison_args+=(--profile-reference)
