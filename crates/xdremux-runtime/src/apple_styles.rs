@@ -19,7 +19,7 @@ use xdremux_engine::{
 use xdremux_engine::{
     apple_style_revert_local_data, AppleStyleRevertRequest, APPLE_GENERATED_KEY1_STYLE,
 };
-use xdremux_hdr::{area_resize_linear_rgb, SceneLinearRgb};
+use xdremux_hdr::{area_resize_linear_rgb, area_resize_linear_rgba_le, SceneLinearRgb};
 #[cfg(test)]
 use xdremux_hdr::{iso_gain_application_for_alternate, reconstruct_scene_linear_hdr, GainMapCodes};
 
@@ -983,10 +983,9 @@ pub(crate) fn scene_linear_pair(
     }
     reconstruction_profile.mark("scene_hdr_reconstruction");
     let read = |name: &str| -> Result<SceneLinearRgb> {
-        let bytes = fs::read(work.path().join(name))
+        let file = fs::File::open(work.path().join(name))
             .map_err(|error| RuntimeError::external("scene color management pixels", error))?;
-        let image = scene_rgb_from_native(&bytes, width as usize, height as usize)?;
-        area_resize_linear_rgb(&image, maximum_edge)
+        area_resize_linear_rgba_le(file, width as usize, height as usize, maximum_edge)
             .map_err(|error| RuntimeError::external("scene linear reduction", error))
     };
     let sdr = read("published_sdr.f32")?;
