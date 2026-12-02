@@ -620,6 +620,8 @@ impl PortableRuntime {
         adapter.imageio_merge_metadata(&carrier_path, &input_path, &metadata_carrier_path)?;
         timing.mark("carrier_metadata");
 
+        // ImageIO returns geometry and pixel format from the ISO Gain Map
+        // auxiliary resource itself, so this also verifies that it is exposed.
         let carrier_gain_map = adapter.imageio_gain_map_facts(&metadata_carrier_path)?;
         if carrier_gain_map != expected_gain_map {
             return Err(RuntimeError::new(
@@ -628,13 +630,6 @@ impl PortableRuntime {
                     "ImageIO changed source Gain Map facts from {:?} to {:?}",
                     expected_gain_map, carrier_gain_map
                 ),
-            ));
-        }
-        let carrier_facts = adapter.imageio_auxiliary_facts(&metadata_carrier_path)?;
-        if !carrier_facts.iso_gain_map {
-            return Err(RuntimeError::new(
-                "Apple Portrait Gain Map carrier",
-                "ImageIO did not expose the encoded carrier as an ISO Gain Map",
             ));
         }
         timing.mark("carrier_readback");

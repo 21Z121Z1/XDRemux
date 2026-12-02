@@ -3,6 +3,8 @@ from pathlib import Path
 import json
 import os
 import io
+import plistlib
+import struct
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import subprocess
 import sys
@@ -11,6 +13,7 @@ import unittest
 from unittest import mock
 
 from scripts.performance import compare_apple_styles_revisions as comparison
+from scripts.diagnostics.inspect_oppo_heif import apple_makernote_fields
 
 
 class StylesRevisionComparisonTests(unittest.TestCase):
@@ -478,8 +481,24 @@ class StylesRevisionComparisonTests(unittest.TestCase):
                 self.assertTrue(manifests["changed"]["items"])
                 for item in manifests["changed"]["items"]:
                     self.assertEqual(set(item), {"id", "type", "payload_length", "payload_sha256"})
+                self.assertTrue(all(manifests["changed"]["exif_fields"].values()))
                 self.assertNotIn("payload_prefix", json.dumps(manifests))
                 self.assertNotIn(str(fixture), json.dumps(manifests))
+
+    def test_makernote_plist_receipt_distinguishes_field_values_from_serialization_order(self):
+        def receipt(values):
+            binary = plistlib.dumps(values, fmt=plistlib.FMT_BINARY, sort_keys=False)
+            note = b"Apple iOS\0\0\x01MM" + struct.pack(">HHHIII", 1, 84, 7, len(binary), 32, 0) + binary
+            field, = apple_makernote_fields(note)
+            return field
+
+        first = receipt({"0": 1, "1": 0})
+        reordered = receipt({"1": 0, "0": 1})
+        changed = receipt({"0": 1, "1": 1})
+        self.assertEqual(first["tag"], 84)
+        self.assertNotEqual(first["sha256"], reordered["sha256"])
+        self.assertEqual(first["sorted_plist_sha256"], reordered["sorted_plist_sha256"])
+        self.assertNotEqual(first["sorted_plist_sha256"], changed["sorted_plist_sha256"])
 
     def test_workflow_keeps_absolute_failure_and_records_the_actual_base(self):
         workflow = (comparison.ROOT / ".github/workflows/performance.yml").read_text()

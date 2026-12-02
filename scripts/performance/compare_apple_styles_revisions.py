@@ -374,7 +374,7 @@ def output_resource_manifest(outputs: dict[str, Path]) -> dict:
     manifests = {}
     for checksum, path in sorted(outputs.items()):
         try:
-            data = inspect(path)
+            data = inspect(path, include_exif_fields=True)
         except (ValueError, IndexError, OSError, struct.error) as error:
             manifests[checksum] = {"inspection_error": type(error).__name__}
             continue
@@ -387,6 +387,8 @@ def output_resource_manifest(outputs: dict[str, Path]) -> dict:
             "meta_children": data["meta_children"],
             "items": [{key: item[key] for key in ("id", "type", "payload_length", "payload_sha256")}
                       for item in data["items"]],
+            "exif_fields": {item["id"]: item["exif_markers"].get("field_hashes", [])
+                            for item in data["items"] if item["type"] == "Exif"},
             "properties": [{key: prop[key] for key in ("index", "type", "size", "sha256")}
                            for prop in data["properties"]],
             "references": data["references"],
