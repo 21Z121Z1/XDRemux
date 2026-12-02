@@ -17,11 +17,18 @@ static NSArray<NSValue *> *Hull(NSArray<NSValue *> *points) {
 }
 
 static void FillHull(NSMutableData *mask, size_t width, size_t height, NSArray<NSValue *> *points) {
-    NSArray<NSValue *> *hull = Hull(points); if (hull.count < 3) return;
+    NSArray<NSValue *> *hull = Hull(points);
+    NSUInteger count = hull.count;
+    if (count < 3) return;
+    __attribute__((objc_precise_lifetime)) NSMutableData *packedHull =
+        [NSMutableData dataWithLength:(count + 1) * sizeof(CGPoint)];
+    CGPoint *vertices = packedHull.mutableBytes;
+    for (NSUInteger i = 0; i < count; i++) vertices[i] = hull[i].pointValue;
+    vertices[count] = vertices[0];
     uint8_t *pixels = mask.mutableBytes;
     for (size_t y = 0; y < height; y++) for (size_t x = 0; x < width; x++) {
         CGPoint point = CGPointMake(x + 0.5, y + 0.5); BOOL inside = YES;
-        for (NSUInteger i = 0; i < hull.count; i++) if (Cross(hull[i].pointValue, hull[(i+1)%hull.count].pointValue, point) < 0) { inside = NO; break; }
+        for (NSUInteger i = 0; i < count; i++) if (Cross(vertices[i], vertices[i + 1], point) < 0) { inside = NO; break; }
         if (inside) pixels[y * width + x] = 255;
     }
 }
@@ -45,12 +52,13 @@ static NSDictionary *Mask(CVPixelBufferRef buffer, size_t targetWidth, size_t ta
     if (format != kCVPixelFormatType_OneComponent8 && format != kCVPixelFormatType_OneComponent32Float)
         @throw [NSException exceptionWithName:@"MaskFormat" reason:@(format).description userInfo:nil];
     NSMutableData *data = [NSMutableData dataWithLength:targetWidth * targetHeight];
+    uint8_t *pixels = data.mutableBytes;
     CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
     const uint8_t *base = CVPixelBufferGetBaseAddress(buffer);
     for (size_t ty = 0; ty < targetHeight; ty++) for (size_t tx = 0; tx < targetWidth; tx++) {
         size_t y = MIN(h-1, (ty * h + h/2) / targetHeight), x = MIN(w-1, (tx * w + w/2) / targetWidth);
         float v = format == kCVPixelFormatType_OneComponent8 ? base[y * stride + x] / 255.0f : ((const float *)(base + y * stride))[x];
-        ((uint8_t *)data.mutableBytes)[ty * targetWidth + tx] = (uint8_t)lrintf(fminf(1, fmaxf(0, v)) * 255);
+        pixels[ty * targetWidth + tx] = (uint8_t)lrintf(fminf(1, fmaxf(0, v)) * 255);
     }
     CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
     return @{@"data": data, @"width": @(targetWidth), @"height": @(targetHeight)};
