@@ -216,10 +216,22 @@ int xdremux_texture_infer(const char *inputPath, const char *directoryPath) {
             NSMutableArray *codecRows = [NSMutableArray new];
             NSMutableArray *codecResources=[resourceRows mutableCopy];[codecResources addObjectsFromArray:instanceRows];
             for(NSDictionary *row in instanceRows)[individualMasks[row[@"role"]][@"data"] writeToFile:[directory stringByAppendingPathComponent:row[@"file"]] atomically:YES];
+            NSMutableDictionary *encodedMasks = [NSMutableDictionary new];
             for (NSDictionary *row in codecResources) {
                 // Public ImageIO only writes recognized auxiliary identifiers.
-                // Encode each actual mask through its supported L8 carrier; the
-                // assembler later assigns that distinct payload its final role.
+                // All roles use the same primary, settings and skin carrier.
+                // Reuse a checked encode only for identical L8 input in this
+                // photo. Rust still publishes each role and reference separately.
+                NSDictionary *mask = masks[row[@"role"]] ?: individualMasks[row[@"role"]];
+                NSData *pixels = mask[@"data"];
+                NSArray *key = @[row[@"width"], row[@"height"], row[@"sha256"]];
+                NSDictionary *previous = encodedMasks[key];
+                if (previous && [pixels isEqualToData:previous[@"pixels"]]) {
+                    NSMutableDictionary *control = [previous[@"control"] mutableCopy];
+                    control[@"role"] = row[@"role"];
+                    [codecRows addObject:control];
+                    continue;
+                }
                 NSString *codecFile = [@"codec-" stringByAppendingFormat:@"%@.heic", row[@"role"]];
                 NSString *path = [directory stringByAppendingPathComponent:codecFile];
                 CGImageDestinationRef destination = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], CFSTR("public.heic"), 1, NULL);
@@ -227,13 +239,14 @@ int xdremux_texture_infer(const char *inputPath, const char *directoryPath) {
                 CGMutableImageMetadataRef metadata = CGImageMetadataCreateMutable(); CFErrorRef metadataError = NULL;
                 CGImageMetadataRegisterNamespaceForPrefix(metadata, CFSTR("http://ns.apple.com/semanticSegmentationMatte/1.0/"), CFSTR("semanticSegmentationMatte"), &metadataError);
                 CGImageMetadataSetValueWithPath(metadata, NULL, CFSTR("semanticSegmentationMatte:SemanticSegmentationMatteVersion"), CFSTR("65536"));
-                NSDictionary *mask = masks[row[@"role"]] ?: individualMasks[row[@"role"]];
-                NSDictionary *aux = @{(__bridge id)kCGImageAuxiliaryDataInfoData: mask[@"data"], (__bridge id)kCGImageAuxiliaryDataInfoDataDescription: @{(__bridge id)kCGImagePropertyWidth: row[@"width"], (__bridge id)kCGImagePropertyHeight: row[@"height"], (__bridge id)kCGImagePropertyBytesPerRow: row[@"width"], (__bridge id)kCGImagePropertyPixelFormat: @(kCVPixelFormatType_OneComponent8)}, (__bridge id)kCGImageAuxiliaryDataInfoMetadata: (__bridge id)metadata};
+                NSDictionary *aux = @{(__bridge id)kCGImageAuxiliaryDataInfoData: pixels, (__bridge id)kCGImageAuxiliaryDataInfoDataDescription: @{(__bridge id)kCGImagePropertyWidth: row[@"width"], (__bridge id)kCGImagePropertyHeight: row[@"height"], (__bridge id)kCGImagePropertyBytesPerRow: row[@"width"], (__bridge id)kCGImagePropertyPixelFormat: @(kCVPixelFormatType_OneComponent8)}, (__bridge id)kCGImageAuxiliaryDataInfoMetadata: (__bridge id)metadata};
                 CGImageDestinationAddAuxiliaryDataInfo(destination, kCGImageAuxiliaryDataTypeSemanticSegmentationSkinMatte, (__bridge CFDictionaryRef)aux);
                 BOOL finalized = CGImageDestinationFinalize(destination); CFRelease(destination); CFRelease(metadata);
                 CGImageSourceRef encoded = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
                 CFDictionaryRef read = encoded ? CGImageSourceCopyAuxiliaryDataInfoAtIndex(encoded, 0, kCGImageAuxiliaryDataTypeSemanticSegmentationSkinMatte) : NULL;
-                [codecRows addObject:@{@"role": row[@"role"], @"file": codecFile, @"finalized": @(finalized), @"native_auxiliary_readback": @(read != NULL), @"readback": read ? JSONCompatible((__bridge id)read) : @{}}];
+                NSDictionary *control = @{@"role": row[@"role"], @"file": codecFile, @"finalized": @(finalized), @"native_auxiliary_readback": @(read != NULL), @"readback": read ? JSONCompatible((__bridge id)read) : @{}};
+                [codecRows addObject:control];
+                if (finalized && read) encodedMasks[key] = @{@"pixels": pixels, @"control": control};
                 if (read) CFRelease(read); if (encoded) CFRelease(encoded);
             }
             report[@"native_mask_codec_controls"] = codecRows;
