@@ -45,7 +45,7 @@
 
 `rust-proxdr-real-fixtures.yml` 负责样张哈希、检查和代表性真实转换。Linux 单元测试由可移植性工作流负责，样张 job 不再重复执行。跨平台 Rust 测试和迁移目录后的 macOS 安装包检查仍归入 `rust-cli-core.yml`。
 
-兼容的工作流按平台、运行器镜像、工具链、清单、构建配置和原生依赖提供方共享 Cargo 依赖缓存。Windows vcpkg 和 macOS 打包复用原生依赖的构建输入。各任务按检出的提交构建工作区并生成新的验证证据。
+兼容的工作流按平台、主机 ABI、工具链、清单、构建配置和原生依赖提供方共享 Cargo 依赖缓存。Windows vcpkg 和 macOS 打包复用原生依赖的构建输入。各任务按检出的提交构建工作区并生成新的验证证据。
 
 `performance.yml` 保留自动执行的产品耗时、RSS、helper 启动次数预算及原生 release RGB8 检查。独立 codec、VideoToolbox 测量和完整的跨版本 Styles 比较改为手动重放；这些诊断补充预算检查，不替代预算检查。
 

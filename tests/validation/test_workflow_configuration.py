@@ -227,9 +227,10 @@ class WorkflowConfigurationTests(unittest.TestCase):
 
     def test_rust_jobs_share_platform_and_provider_scoped_dependency_caches(self):
         action = (REPOSITORY_ROOT / ".github/actions/setup-rust-ci/action.yml").read_text()
-        for required in ("shared-key:", "ImageOS ImageVersion", "XDREMUX_NATIVE_", "PKG_CONFIG_",
+        for required in ("shared-key:", "ImageOS XDREMUX_NATIVE_", "PKG_CONFIG_",
                          "cache-bin: false", "cache-workspace-crates: false", "cache-on-failure: false"):
             self.assertIn(required, action)
+        self.assertNotIn("ImageVersion", action)
         for name in ("ci.yml", "research.yml", "rust-cli-core.yml", "rust-proxdr-real-fixtures.yml"):
             with self.subTest(workflow=name):
                 self.assertIn("cache-group: system-hevc-debug", self.workflow(name))

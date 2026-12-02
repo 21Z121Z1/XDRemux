@@ -38,6 +38,7 @@ runs:
           echo "::warning::Native provider fingerprint unavailable. Building without a shared Cargo cache."
         fi
     # The cache action adds OS, architecture, Rust version, build flags and Cargo manifests.
+    # The provider fingerprint also captures the host ABI across runner image refreshes.
     # Workspace crates and CI evidence are rebuilt from the checked-out commit.
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       if: steps.native.outputs.version != ''
@@ -47,7 +48,7 @@ runs:
         XDREMUX_NATIVE_VERSION: ${{ steps.native.outputs.version }}
       with:
         shared-key: xdremux-${{ inputs.cache-group }}
-        env-vars: ImageOS ImageVersion XDREMUX_NATIVE_ XDREMUX_VCPKG_PORTS PKG_CONFIG_ VCPKG_ MACOSX_DEPLOYMENT_TARGET
+        env-vars: ImageOS XDREMUX_NATIVE_ XDREMUX_VCPKG_PORTS PKG_CONFIG_ VCPKG_ MACOSX_DEPLOYMENT_TARGET
         cache-bin: false
         cache-workspace-crates: false
         cache-on-failure: false

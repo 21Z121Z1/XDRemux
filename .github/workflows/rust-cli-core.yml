@@ -131,6 +131,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/xdremux-vcpkg-archives
           key: v1-vcpkg-libheif-hevc-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-md-${{ steps.vcpkg-cache.outputs.image }}-${{ steps.vcpkg-cache.outputs.ports }}
+          # vcpkg validates each archive against its own dependency ABI hash.
+          restore-keys: v1-vcpkg-libheif-hevc-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-md-
 
       - name: Install libheif + HEVC on Windows
         if: runner.os == 'Windows'
@@ -190,6 +192,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/xdremux-native-ccache
           key: v1-native-ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-tools.outputs.image }}-${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/build_native.py') }}
+          # ccache checks compiler content, compilation arguments and headers.
+          restore-keys: v1-native-ccache-${{ runner.os }}-${{ runner.arch }}-
       - name: Build checksum-pinned native dependencies
         shell: bash
         env:

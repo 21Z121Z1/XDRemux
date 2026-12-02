@@ -1,23 +1,67 @@
 #![forbid(unsafe_code)]
 
 use std::env;
+use std::ffi::OsStr;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Command;
 
-fn version(output: Output) -> Result<String, Box<dyn std::error::Error>> {
+fn version(
+    program: impl AsRef<OsStr>,
+    args: &[&str],
+) -> Result<String, Box<dyn std::error::Error>> {
+    let output = Command::new(program.as_ref())
+        .args(args)
+        .env("LC_ALL", "C")
+        .output()?;
     if !output.status.success() {
         return Err(format!(
-            "native provider query failed: {}",
+            "{:?} version query failed: {}",
+            program.as_ref(),
             String::from_utf8_lossy(&output.stderr)
         )
         .into());
     }
     let stdout = String::from_utf8(output.stdout)?;
-    let version = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+    let version = stdout.trim();
     if version.is_empty() {
         return Err("native provider version is empty".into());
     }
-    Ok(version)
+    Ok(version.to_owned())
+}
+
+fn host_abi() -> Result<String, Box<dyn std::error::Error>> {
+    match env::consts::OS {
+        "linux" => Ok([
+            version("cc", &["--version"])?
+                .lines()
+                .next()
+                .expect("the compiler returned a version")
+                .to_owned(),
+            version("ld", &["-v"])?,
+            version("getconf", &["GNU_LIBC_VERSION"])?,
+            version(
+                "dpkg-query",
+                &[
+                    "-W",
+                    "-f=${binary:Package}=${Version}\n",
+                    "libheif-dev",
+                    "libheif-plugin-x265",
+                    "libheif-plugin-libde265",
+                ],
+            )
+            .unwrap_or_default(),
+        ]
+        .join(" | ")),
+        "macos" => Ok([
+            version("sw_vers", &["-buildVersion"])?,
+            version("xcodebuild", &["-version"])?,
+            version("xcrun", &["--sdk", "macosx", "--show-sdk-version"])?,
+        ]
+        .join(" | ")),
+        // The Windows image also selects the MSVC toolset used by vcpkg.
+        "windows" => Ok(env::var("ImageVersion").unwrap_or_default()),
+        other => Err(format!("unsupported CI host: {other}").into()),
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -32,23 +76,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "system" if cfg!(windows) => {
             let root = PathBuf::from(env::var_os("VCPKG_ROOT").ok_or("missing VCPKG_ROOT")?);
-            let provider = version(
-                Command::new(root.join("vcpkg.exe"))
-                    .args(["list", "libheif"])
-                    .output()?,
-            )?;
+            let provider = version(root.join("vcpkg.exe"), &["list", "libheif"])?;
             if !provider.starts_with("libheif") {
                 return Err("vcpkg has no installed libheif provider".into());
             }
             provider
         }
-        "system" => version(
-            Command::new("pkg-config")
-                .args(["--modversion", "libheif"])
-                .output()?,
-        )?,
+        "system" => version("pkg-config", &["--modversion", "libheif"])?,
         _ => return Err(format!("unknown native provider: {provider}").into()),
     };
-    println!("{native}");
+    let facts = format!("{native} | {}", host_abi()?);
+    println!("{}", facts.split_whitespace().collect::<Vec<_>>().join(" "));
     Ok(())
 }

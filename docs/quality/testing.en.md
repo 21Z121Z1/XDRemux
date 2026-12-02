@@ -45,7 +45,7 @@ The [Rust change selector](../../scripts/ci/rust/src/select_checks.rs) reads a N
 
 `rust-proxdr-real-fixtures.yml` owns fixture hashes, inspection, and representative real conversions. The portability workflow owns the Linux unit suite; the fixture job does not repeat it. Cross-platform Rust tests and relocated macOS package checks remain in `rust-cli-core.yml`.
 
-Compatible workflows share Cargo dependency caches keyed by platform, runner image, toolchain, manifests, build profile, and native provider. Windows vcpkg and macOS packaging reuse native dependency build inputs. Every job builds the checked-out workspace and records fresh verification evidence.
+Compatible workflows share Cargo dependency caches keyed by platform, host ABI, toolchain, manifests, build profile, and native provider. Windows vcpkg and macOS packaging reuse native dependency build inputs. Every job builds the checked-out workspace and records fresh verification evidence.
 
 `performance.yml` retains automatic product timing, RSS, helper-launch limits, and the native release RGB8 check. Isolated codec/VideoToolbox measurements and the full cross-revision Styles comparison run on manual replay. They supplement the budget checks and do not replace them.
 
