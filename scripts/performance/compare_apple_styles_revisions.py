@@ -15,6 +15,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import plistlib
 import re
 import signal
 import statistics
@@ -27,7 +28,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from scripts.diagnostics.inspect_oppo_heif import inspect
+from scripts.diagnostics.inspect_oppo_heif import TIFF_TYPE_SIZE, boxes, inspect, parse_iinf, parse_iloc
 
 FIXTURE = Path("fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic")
 TIME = Path("/usr/bin/time")
@@ -407,6 +408,186 @@ def require_identical_outputs(report: dict, feature: str) -> None:
             raise RuntimeError(f"{feature} {arm} profile differs from the timed output bytes")
 
 
+def unique_entry(entries, kind):
+    matches = [entry for entry in entries if entry["type"] == kind]
+    if len(matches) != 1:
+        raise ValueError(f"expected one {kind} box")
+    return matches[0]
+
+
+def ifd_fields(data, order, offset):
+    if offset < 8 or offset + 2 > len(data):
+        raise ValueError("invalid IFD offset")
+    count, = struct.unpack_from(order + "H", data, offset)
+    end = offset + 6 + count * 12
+    if end > len(data):
+        raise ValueError("truncated IFD")
+    fields = {}
+    for entry in range(offset + 2, end - 4, 12):
+        tag, kind, count, target = struct.unpack_from(order + "HHII", data, entry)
+        if tag in fields or kind not in TIFF_TYPE_SIZE or count == 0:
+            raise ValueError("ambiguous IFD field")
+        size = TIFF_TYPE_SIZE[kind] * count
+        start = entry + 8 if size <= 4 else target
+        if start < 8 or start + size > len(data) or (size > 4 and start < end):
+            raise ValueError("invalid IFD value range")
+        fields[tag] = (kind, count, start, start + size)
+    return fields, end, struct.unpack_from(order + "I", data, end - 4)[0]
+
+
+def byte_order(data):
+    if data[:2] not in (b"II", b"MM"):
+        raise ValueError("invalid TIFF byte order")
+    return "<" if data[:2] == b"II" else ">"
+
+
+def tag84_in_exif(payload):
+    # Accept only the observed Apple two-field MakerNote layout. All offsets,
+    # counts, other fields, container bytes and padding remain byte-exact.
+    tiff_start = 4 + struct.unpack_from(">I", payload)[0]
+    if payload[tiff_start:tiff_start + 6] == b"Exif\x00\x00":
+        tiff_start += 6
+    tiff = payload[tiff_start:]
+    order = byte_order(tiff)
+    magic, first = struct.unpack_from(order + "HI", tiff, 2)
+    if magic != 42:
+        raise ValueError("invalid TIFF header")
+    pending = [(first, "root")]
+    visited = set()
+    ranges = []
+    note = None
+    while pending:
+        offset, role = pending.pop()
+        if offset in visited or len(visited) >= 16:
+            raise ValueError("ambiguous TIFF directory graph")
+        visited.add(offset)
+        fields, end, following = ifd_fields(tiff, order, offset)
+        ranges.append((offset, end))
+        if following:
+            pending.append((following, "other"))
+        for tag, (kind, count, start, stop) in fields.items():
+            if tag == 0x927C:
+                if role != "exif" or kind != 7 or note is not None:
+                    raise ValueError("ambiguous MakerNote")
+                note = (start, stop)
+            else:
+                ranges.append((start, stop))
+            if tag in (0x8769, 0x8825, 0xA005):
+                if kind != 4 or count != 1:
+                    raise ValueError("invalid IFD pointer")
+                child, = struct.unpack_from(order + "I", tiff, start)
+                pending.append((child, "exif" if tag == 0x8769 and role == "root" else "other"))
+            elif tag in (0x014A, 0x0111, 0x0144, 0x0201):
+                # Do not normalize layouts with other indirect image resources.
+                raise ValueError("unsupported indirect TIFF resource")
+    if note is None:
+        raise ValueError("missing MakerNote")
+    start, stop = note
+    if any(left < stop and start < right for left, right in ranges):
+        raise ValueError("MakerNote overlaps another TIFF field")
+    maker = tiff[start:stop]
+    if not maker.startswith(b"Apple iOS\x00\x00\x01"):
+        raise ValueError("not an Apple MakerNote")
+    fields, end, following = ifd_fields(maker, byte_order(maker[12:]), 14)
+    if set(fields) != {25, 84} or following != 0:
+        raise ValueError("unexpected Apple MakerNote layout")
+    kind, count, left, right = fields[84]
+    if kind != 7 or count <= 4 or left < end:
+        raise ValueError("invalid MakerNote tag 84")
+    _, _, other_left, other_right = fields[25]
+    if other_left < right and left < other_right:
+        raise ValueError("overlapping MakerNote fields")
+    return tiff_start + start + left, tiff_start + start + right
+
+
+def styles_tag84_span(data):
+    top = list(boxes(data, 0, len(data)))
+    meta, mdat = unique_entry(top, "meta"), unique_entry(top, "mdat")
+    children = list(boxes(data, meta["payload_start"] + 4, meta["end"]))
+    items = parse_iinf(data, unique_entry(children, "iinf"))
+    locations = parse_iloc(data, unique_entry(children, "iloc"))
+    exif = [item_id for item_id, info in items.items() if info.get("type") == "Exif"]
+    if len(exif) != 1 or -1 in items or set(items) != set(locations):
+        raise ValueError("ambiguous HEIF Exif graph")
+    location = locations[exif[0]]
+    if location["construction_method"] != 0 or location["data_reference"] != 0:
+        raise ValueError("unsupported Exif location")
+    extent, = location["extents"]
+    start, stop = extent["offset"], extent["offset"] + extent["length"]
+    if extent["index"] or not mdat["payload_start"] <= start < stop <= mdat["end"]:
+        raise ValueError("invalid Exif extent")
+    for item_id, other in locations.items():
+        if item_id == exif[0] or other["construction_method"] != 0:
+            continue
+        for part in other["extents"]:
+            left, right = part["offset"], part["offset"] + part["length"]
+            if left < stop and start < right:
+                raise ValueError("Exif aliases another HEIF item")
+    left, right = tag84_in_exif(data[start:stop])
+    return start + left, start + right
+
+
+class UniquePlistDict(dict):
+    def __setitem__(self, key, value):
+        if key in self:
+            raise ValueError("duplicate plist key")
+        super().__setitem__(key, value)
+
+
+def typed_plist(value):
+    # Python equality alone conflates booleans, integers and floats.
+    if isinstance(value, dict):
+        return ("dict", tuple((key, typed_plist(item)) for key, item in sorted(value.items())))
+    if type(value) is list:
+        return ("array", tuple(typed_plist(item) for item in value))
+    if type(value) is float and math.isfinite(value):
+        return ("real", struct.pack(">d", value))
+    if type(value) in (bool, int, str, bytes):
+        return (type(value).__name__, value)
+    raise ValueError("unsupported tag 84 plist value")
+
+
+def styles_equivalence_key(path):
+    data = path.read_bytes()
+    start, stop = styles_tag84_span(data)
+    raw = data[start:stop]
+    if not raw.startswith(b"bplist00"):
+        raise ValueError("tag 84 is not a binary plist")
+    value = plistlib.loads(raw, fmt=plistlib.FMT_BINARY, dict_type=UniquePlistDict)
+    if not isinstance(value, dict):
+        raise ValueError("tag 84 must contain a dictionary")
+    # Bind the exact offset and length as well as every byte outside the field.
+    outside = hashlib.sha256(data[:start] + bytes(stop - start) + data[stop:]).hexdigest()
+    return (start, stop, outside, typed_plist(value))
+
+
+def require_equivalent_outputs(report, feature, outputs):
+    comparison = report["output_comparison"]
+    expected = set().union(*comparison["sha256"].values())
+    expected.update(profile["output_sha256"] for role in ("baseline", "candidate")
+                    if (profile := report.get(f"{role}_profile")))
+    if set(outputs) != expected or not all(digest(path) == checksum for checksum, path in outputs.items()):
+        raise RuntimeError(f"{feature} comparison output identities changed")
+    if len(expected) == 1:
+        require_identical_outputs(report, feature)
+        comparison["equivalence"] = "byte-identical"
+        return
+    if feature != "Styles":
+        require_identical_outputs(report, feature)
+        return
+    try:
+        keys = [styles_equivalence_key(path) for path in outputs.values()]
+        equivalent = all(key == keys[0] for key in keys)
+    except (ValueError, IndexError, KeyError, TypeError, OSError, struct.error,
+            plistlib.InvalidFileException, OverflowError, RecursionError):
+        equivalent = False
+    if not equivalent:
+        raise RuntimeError("Styles output differs beyond the permitted MakerNote tag 84 serialization")
+    comparison["equivalence"] = "apple-makernote-tag84-only"
+    comparison["tag84_range"] = list(keys[0][:2])
+    comparison["outside_tag84_sha256"] = keys[0][2]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
@@ -417,7 +598,10 @@ def main() -> int:
     parser.add_argument("--include-portrait", action="store_true",
                         help="interleave the Apple Portrait workload using the same two builds")
     parser.add_argument("--profile-reference", action="store_true")
-    parser.add_argument("--require-byte-identical", action="store_true")
+    strict = parser.add_mutually_exclusive_group()
+    strict.add_argument("--require-byte-identical", action="store_true")
+    strict.add_argument("--require-equivalent", action="store_true",
+                        help="require exact bytes except typed Apple MakerNote tag 84 serialization")
     args = parser.parse_args()
     directory = args.output_dir.resolve()
     directory.mkdir(parents=True, exist_ok=False)
@@ -486,11 +670,14 @@ def main() -> int:
                     for role in roles:
                         output = profile_revision(report["arms"][role], ROOT / FIXTURE, work, logs, workload,
                                                   feature=feature, role=role)
-                        if args.require_byte_identical:
+                        if args.require_byte_identical or args.require_equivalent:
                             outputs[workload[f"{role}_profile"]["output_sha256"]] = output
-                    if args.require_byte_identical:
+                    if args.require_byte_identical or args.require_equivalent:
                         try:
-                            require_identical_outputs(workload, label)
+                            if args.require_equivalent:
+                                require_equivalent_outputs(workload, label, outputs)
+                            else:
+                                require_identical_outputs(workload, label)
                         except RuntimeError as error:
                             identity_failures.append(str(error))
                             workload["output_resource_manifest"] = output_resource_manifest(outputs)

@@ -485,6 +485,59 @@ class StylesRevisionComparisonTests(unittest.TestCase):
                 self.assertNotIn("payload_prefix", json.dumps(manifests))
                 self.assertNotIn(str(fixture), json.dumps(manifests))
 
+    def test_scoped_styles_equivalence_preserves_every_other_byte_and_type(self):
+        def box(kind, payload):
+            return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+        def media(values, extra=b"pixel", tag=84):
+            raw = plistlib.dumps(values, fmt=plistlib.FMT_BINARY, sort_keys=False)
+            maker = (b"Apple iOS\x00\x00\x01MM" + struct.pack(">H", 2)
+                     + struct.pack(">HHII", 25, 9, 1, 1)
+                     + struct.pack(">HHII", tag, 7, len(raw), 44)
+                     + bytes(4) + raw)
+            tiff = (b"MM\x00\x2a" + struct.pack(">I", 8)
+                    + struct.pack(">HHHIII", 1, 0x8769, 4, 1, 26, 0)
+                    + struct.pack(">HHHIII", 1, 0x927C, 7, len(maker), 44, 0)
+                    + maker)
+            exif = bytes(4) + tiff
+            infe = box(b"infe", b"\x02\x00\x00\x00" + struct.pack(">HH4s", 1, 0, b"Exif") + b"\x00")
+            iinf = box(b"iinf", bytes(4) + struct.pack(">H", 1) + infe)
+            def meta(offset):
+                iloc = box(b"iloc", bytes(4) + b"\x44\x00"
+                           + struct.pack(">HHHHII", 1, 1, 0, 1, offset, len(exif)))
+                return box(b"meta", bytes(4) + iinf + iloc)
+            header = meta(len(meta(0)) + 8)
+            return header + box(b"mdat", exif + extra)
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            paths = [root / f"{i}.heic" for i in range(2)]
+            def compare(a, b, *, feature="Styles"):
+                for path, data in zip(paths, (a, b)):
+                    path.write_bytes(data)
+                outputs = {comparison.digest(path): path for path in paths}
+                checksums = [comparison.digest(path) for path in paths]
+                report = {"output_comparison": comparison.compare_output_hashes([
+                    {"arm": role, "output_sha256": checksum}
+                    for role, checksum in zip(("baseline", "candidate"), checksums)
+                ])}
+                comparison.require_equivalent_outputs(report, feature, outputs)
+                return report["output_comparison"]
+
+            a = media({"0": 1, "1": 0})
+            b = media({"1": 0, "0": 1})
+            self.assertNotEqual(a, b)
+            self.assertEqual(compare(a, b)["equivalence"], "apple-makernote-tag84-only")
+            self.assertEqual(compare(a, a)["equivalence"], "byte-identical")
+            for changed in (media({"0": 0, "1": 1}),
+                            media({"0": True, "1": 0}),
+                            media({"1": 0, "0": 1}, extra=b"other"),
+                            media({"1": 0, "0": 1}, tag=85)):
+                with self.assertRaises(RuntimeError):
+                    compare(a, changed)
+            with self.assertRaises(RuntimeError):
+                compare(a, b, feature="Portrait")
+
     def test_makernote_plist_receipt_distinguishes_field_values_from_serialization_order(self):
         def receipt(values):
             binary = plistlib.dumps(values, fmt=plistlib.FMT_BINARY, sort_keys=False)
