@@ -19,7 +19,7 @@ use xdremux_engine::{
     apple_style_scene_scores_from_vision_observations, AppleAuxiliaryKind, AppleAuxiliaryPayload,
     AppleGainMapFacts, AppleImageAuxiliaryFacts, AppleL8Mask, AppleMetadataValue,
     AppleSemanticRole, AppleStyleSceneScores, AppleVisionClassificationObservation,
-    OperationCapability,
+    OperationCapability, ThermalState,
 };
 use xdremux_format::FourCC;
 
@@ -504,6 +504,41 @@ impl AppleAdapterClient {
 
     pub(super) fn supports_photographic_styles(&self) -> Result<bool> {
         Ok(self.capabilities()?.photographic_styles)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn host_power_state(&self) -> Result<(ThermalState, bool)> {
+        #[derive(Deserialize)]
+        struct PowerFacts {
+            thermal_state: String,
+            low_power_mode: bool,
+        }
+        #[derive(Deserialize)]
+        struct Response {
+            schema_version: u32,
+            host_power_state: PowerFacts,
+        }
+        let request = serde_json::json!({
+            "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+            "operation": "host-power-state",
+        });
+        let output = self.invoke_request_with_timeout(request, self.timeout)?;
+        let response: Response = serde_json::from_slice(&output)
+            .map_err(|error| RuntimeError::external("Apple host power state", error))?;
+        validate_schema(response.schema_version)?;
+        let state = match response.host_power_state.thermal_state.as_str() {
+            "nominal" => ThermalState::Nominal,
+            "fair" => ThermalState::Fair,
+            "serious" => ThermalState::Serious,
+            "critical" => ThermalState::Critical,
+            state => {
+                return Err(RuntimeError::new(
+                    "Apple host power state",
+                    format!("unknown thermal state {state:?}"),
+                ))
+            }
+        };
+        Ok((state, response.host_power_state.low_power_mode))
     }
 
     pub(super) fn generate_cinematic_envelope(

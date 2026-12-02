@@ -37,7 +37,16 @@ batch_output="$batch_output_dir/uhdr-portrait-01.xdremux.heic"
 test -f "$batch_output"
 XDREMUX_APPLE_ADAPTER="$adapter" "$cli" validate "$batch_output"
 
-python3 - "$adapter" "$convert_output" "$batch_output" <<'PY'
+thermal_output_dir="$test_root/thermal-batch"
+mkdir -p "$thermal_output_dir"
+XDREMUX_APPLE_ADAPTER="$adapter" \
+  "$cli" batch --input "$fixture" --output-dir "$thermal_output_dir" \
+  --apple-portrait --thermal-aware --jobs 2 --json
+thermal_output="$thermal_output_dir/uhdr-portrait-01.xdremux.heic"
+cmp "$batch_output" "$thermal_output"
+XDREMUX_APPLE_ADAPTER="$adapter" "$cli" validate "$thermal_output"
+
+python3 - "$adapter" "$convert_output" "$batch_output" "$thermal_output" <<'PY'
 import json
 import subprocess
 import sys

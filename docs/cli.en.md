@@ -276,6 +276,7 @@ Normal directory discovery selects HEIC, HEIF, JPG, and JPEG candidates. `--appl
 | `--motion-target apple-pair\|apple-pvt\|google-jpeg\|google-heic` | Motion Photo destination. Default is Apple pair. Google writes one `*.xdremuxMP.jpg` or `*.xdremuxMP.heic` file without transcoding the still image. |
 | `--motion-video-compat preserve` | Google targets only. Optional; `preserve` is the sole mode and is the default. No brand rewrite or transcode. |
 | `--jobs N` | Positive integer. Defaults to available parallelism, capped at `4`, with fallback `1`. |
+| `--thermal-aware` | macOS Apple Portrait and Styles. Runs one conversion at a time and observes system thermal pressure and Low Power Mode before each photo. |
 | `--checkpoint FILE` | Selects the checkpoint base path. The v4 journal appends `.motion-photo.v4`. Older `.motion-photo` files are read-only. |
 | `--resume` | Reuses completed Apple or Google Motion Photo work only when provenance and output identity match, then retries remaining items. |
 | `--skip-existing` | Applies the same provenance checks before reusing existing Motion Photo output. |
@@ -283,6 +284,8 @@ Normal directory discovery selects HEIC, HEIF, JPG, and JPEG candidates. `--appl
 | `--json` | Writes one structured receipt instead of human output. |
 
 The [product options](#product-options) also apply. `--resume` and `--skip-existing` require `--output-dir` or `--checkpoint`. Without an explicit checkpoint, `--output-dir` stores `.xdremux-motion-photo-checkpoint.jsonl.v4`.
+
+Thermal admission takes precedence over the requested job count. It keeps each successful photo and reports unstarted items if thermal pressure is critical or the next photo waits over 120 seconds. The [batch thermal study](validation/apple-batch-thermal.en.md) defines the policy and the device measurements.
 
 The v4 Motion Photo journal binds the source SHA-256, output route, format, editing intent, and the digests of all published members. The journal protects inputs and output paths from aliasing and accepts one writer per journal. A prepared entry records the exact staged members before publication. On resume, an exact published result can be committed without encoding again. A partial, uncommitted pair can be completed using its verified staging files. Conflicting entries remain in place. Legacy ordinary Apple pair/PVT and Google checkpoints retain their prior provenance checks. A plain Live Photo record cannot satisfy a Styles request.
 
