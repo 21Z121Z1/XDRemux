@@ -139,6 +139,30 @@ pub(super) struct AppleAdapterClient {
     session: Mutex<Option<AppleAdapterSession>>,
 }
 
+pub(super) struct VisionMatteSidecars {
+    _directory: tempfile::TempDir,
+    pub(super) masks: BTreeMap<AppleSemanticRole, VisionMatteSidecar>,
+}
+
+pub(super) struct VisionMatteSidecar {
+    path: PathBuf,
+    width: u32,
+    height: u32,
+}
+
+impl VisionMatteSidecar {
+    pub(super) fn byte_count(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+
+    pub(super) fn read(&self) -> Result<AppleL8Mask> {
+        let pixels = fs::read(&self.path)
+            .map_err(|error| RuntimeError::external("Apple Vision semantic mask read", error))?;
+        AppleL8Mask::new(self.width, self.height, pixels)
+            .map_err(|error| RuntimeError::external("Apple Vision semantic mask", error))
+    }
+}
+
 enum AdapterStreamEvent {
     Frame(Vec<u8>),
     Error(io::Error),
@@ -976,22 +1000,11 @@ impl AppleAdapterClient {
 
     pub(super) fn coreimage_render_l8(
         &self,
-        mask: &AppleL8Mask,
+        mask: &VisionMatteSidecar,
         target_width: u32,
         target_height: u32,
         orientation: u8,
     ) -> Result<AppleL8Mask> {
-        let source_bytes =
-            checked_l8_byte_count(mask.width, mask.height, "Apple CoreImage L8 render input")?;
-        if mask.pixels.len() != source_bytes {
-            return Err(RuntimeError::new(
-                "Apple CoreImage L8 render input",
-                format!(
-                    "mask has {} bytes; expected {source_bytes}",
-                    mask.pixels.len()
-                ),
-            ));
-        }
         if !(1..=8).contains(&orientation) {
             return Err(RuntimeError::new(
                 "Apple CoreImage L8 render",
@@ -1006,17 +1019,14 @@ impl AppleAdapterClient {
 
         let sidecars = tempfile::tempdir()
             .map_err(|error| RuntimeError::external("Apple CoreImage L8 sidecars", error))?;
-        let mask_path = sidecars.path().join("input.l8");
         let output_path = sidecars.path().join("output.l8");
-        fs::write(&mask_path, &mask.pixels)
-            .map_err(|error| RuntimeError::external("Apple CoreImage L8 input write", error))?;
 
         let request = CoreImageRenderL8Request {
             schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
             operation: "coreimage-render-l8",
             output_path: input_path(&output_path)?,
             render_l8: RenderL8Wire {
-                mask_path: input_path(&mask_path)?,
+                mask_path: input_path(&mask.path)?,
                 source_width: mask.width,
                 source_height: mask.height,
                 target_width,
@@ -1127,6 +1137,22 @@ impl AppleAdapterClient {
         orientation: Option<u32>,
         carrier_encode: Option<(&Path, f64)>,
     ) -> Result<BTreeMap<AppleSemanticRole, AppleL8Mask>> {
+        let sidecars =
+            self.vision_semantic_matte_sidecars(input, roles, orientation, carrier_encode)?;
+        sidecars
+            .masks
+            .iter()
+            .map(|(role, mask)| Ok((*role, mask.read()?)))
+            .collect()
+    }
+
+    pub(super) fn vision_semantic_matte_sidecars(
+        &self,
+        input: &Path,
+        roles: &[AppleSemanticRole],
+        orientation: Option<u32>,
+        carrier_encode: Option<(&Path, f64)>,
+    ) -> Result<VisionMatteSidecars> {
         if roles.is_empty() {
             return Err(RuntimeError::new(
                 "Apple Vision semantic mattes",
@@ -1234,11 +1260,11 @@ impl AppleAdapterClient {
                     ),
                 ));
             }
-            let pixels = fs::read(&path).map_err(|error| {
-                RuntimeError::external("Apple Vision semantic mask read", error)
-            })?;
-            let mask = AppleL8Mask::new(wire.width, wire.height, pixels)
-                .map_err(|error| RuntimeError::external("Apple Vision semantic mask", error))?;
+            let mask = VisionMatteSidecar {
+                path,
+                width: wire.width,
+                height: wire.height,
+            };
             if masks.insert(role, mask).is_some() {
                 return Err(RuntimeError::new(
                     "Apple Vision semantic mattes",
@@ -1255,7 +1281,10 @@ impl AppleAdapterClient {
                 format!("adapter omitted required roles: {missing:?}"),
             ));
         }
-        Ok(masks)
+        Ok(VisionMatteSidecars {
+            _directory: output_directory,
+            masks,
+        })
     }
 
     fn invoke_request(&self, request: AdapterRequest) -> Result<Vec<u8>> {
