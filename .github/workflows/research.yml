@@ -18,6 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       portable-evidence: ${{ steps.select.outputs.portable-evidence }}
+      portable-photo-vision: ${{ steps.select.outputs.portable-photo-vision }}
       video-carrier: ${{ steps.select.outputs.video-carrier }}
       coreml-candidate: ${{ steps.select.outputs.coreml-candidate }}
       texture-probe-build: ${{ steps.select.outputs.texture-probe-build }}
@@ -58,6 +59,54 @@ jobs:
         run: python -m pip install ".[training]"
       - name: Run all portable regression tests
         run: python -m unittest discover -s tests -t . -p 'test_*.py' -v
+
+  portable-photo-vision:
+    needs: changes
+    if: needs.changes.outputs.portable-photo-vision == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build the Apple adapter and install probe dependencies
+        run: |
+          swift build --product xdremux-apple-adapter
+          python -m pip install 'numpy==2.5.5' 'pillow==13.0.0' 'onnxruntime==1.32.0'
+      - name: Download pinned ONNX graphs
+        run: |
+          mkdir -p "$RUNNER_TEMP/portable-photo-models"
+          curl --fail --location --retry 3 --max-time 240 \
+            'https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx?download=true' \
+            -o "$RUNNER_TEMP/portable-photo-models/depth.onnx"
+          curl --fail --location --retry 3 --max-time 240 \
+            'https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512/resolve/d3e5499fa8701ff0453ca940a8dfeae39b2f1504/onnx/model.onnx?download=true' \
+            -o "$RUNNER_TEMP/portable-photo-models/segmentation.onnx"
+      - name: Compare person and sky on public fixtures
+        run: |
+          adapter="$(swift build --show-bin-path)/xdremux-apple-adapter"
+          mkdir -p "$RUNNER_TEMP/portable-photo-reports"
+          for sample in samsung/jpeg-ultrahdr-01 xiaomi/android-v1-ultrahdr-01; do
+            photo="fixtures/motion-photo/$sample.jpg"
+            name="${sample%%/*}"
+            bundle="$RUNNER_TEMP/portable-photo-$name"
+            python -m research.portable_photo.probe "$photo" \
+              --models "$RUNNER_TEMP/portable-photo-models" --output "$bundle"
+            python -m research.portable_photo.compare "$bundle" "$photo" --apple-adapter "$adapter" \
+              > "$RUNNER_TEMP/portable-photo-$name.json"
+            mv "$RUNNER_TEMP/portable-photo-$name.json" "$RUNNER_TEMP/portable-photo-reports/$name.json"
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: portable-photo-vision-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/portable-photo-reports/*.json
+          if-no-files-found: warn
+          retention-days: 7
 
   video-carrier:
     needs: changes
