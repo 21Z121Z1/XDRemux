@@ -182,7 +182,7 @@ fn mask_value(bytes: &mut [u8], range: Range<usize>, identifier: &[u8]) {
 }
 
 fn maker_identifier_range(note: &[u8], identifier: &[u8]) -> Range<usize> {
-    assert!(note.starts_with(b"Apple iOS\\0\\0\\x01MM"));
+    assert!(note.starts_with(b"Apple iOS\0\0\x01MM"));
     let count = usize::from(u16::from_be_bytes(note[14..16].try_into().unwrap()));
     let ifd_end = 16 + 12 * count + 4;
     assert!(ifd_end <= note.len());
@@ -251,8 +251,7 @@ fn mask_still_identifier(still: &mut [u8], identifier: &[u8]) {
     }));
     let tiff = heif_exif_tiff(still).unwrap().unwrap();
     let note = exif_makernote(&tiff).unwrap().unwrap();
-    let offset =
-        range.start + unique_bytes(&still[range], &tiff) + unique_bytes(&tiff, &note);
+    let offset = range.start + unique_bytes(&still[range], &tiff) + unique_bytes(&tiff, &note);
     let field = maker_identifier_range(&note, identifier);
     mask_value(still, offset + field.start..offset + field.end, identifier);
 }
@@ -572,6 +571,26 @@ fn main() {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn maker_note_mask_only_targets_the_active_pairing_tag() {
+        let id = b"01234567-89AB-4CDE-8FAB-0123456789AB";
+        let mut note = b"Apple iOS\0\0\x01MM".to_vec();
+        note.extend_from_slice(&1_u16.to_be_bytes());
+        note.extend_from_slice(&17_u16.to_be_bytes());
+        note.extend_from_slice(&2_u16.to_be_bytes());
+        note.extend_from_slice(&37_u32.to_be_bytes());
+        note.extend_from_slice(&32_u32.to_be_bytes());
+        note.extend_from_slice(&0_u32.to_be_bytes());
+        note.extend_from_slice(id);
+        note.push(0);
+        note.extend_from_slice(id);
+        let field = maker_identifier_range(&note, id);
+        assert_eq!(field, 32..68);
+        mask_value(&mut note, field, id);
+        assert_eq!(&note[32..69], &[0; 37]);
+        assert_eq!(&note[69..], id);
+    }
 
     #[test]
     fn movie_mask_does_not_touch_matching_media_payload() {
