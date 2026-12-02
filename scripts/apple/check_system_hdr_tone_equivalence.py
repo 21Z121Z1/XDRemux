@@ -50,6 +50,8 @@ def main():
         cases.append(tuple(arrays))
     cases.append(tuple(np.full((i, i + 1, 4), x, dtype="<f2")
                        for i, x in enumerate((-.125, 0, .25), 1)))
+    # Replay the historical incomplete-half-word input in both implementations.
+    cases.append(tuple(np.full((1, 1, 4), x, dtype="<f2") for x in (.125, .25, .75)))
     with tempfile.TemporaryDirectory() as raw:
         for index, images in enumerate(cases):
             root = Path(raw) / str(index)
@@ -60,7 +62,11 @@ def main():
                 (renderer / "trace.json").write_text(json.dumps({
                     "textures": {"_outputImageTexture": {"width": w, "height": h}},
                 }))
-                image.astype("<f2").tofile(renderer / "_outputImageTexture.bin")
+                texture = renderer / "_outputImageTexture.bin"
+                image.astype("<f2").tofile(texture)
+                if index == len(cases) - 1:
+                    with texture.open("ab") as stream:
+                        stream.write(b"\xff")
             destination = root / "shape.json"
             result = subprocess.run([binary, str(root), str(destination)], capture_output=True,
                                     text=True, timeout=30)
@@ -70,6 +76,21 @@ def main():
             compare(expected, actual)
             valid = expected["tone_changes_render"] and expected["matches_earlier_asymmetric_shape"]
             assert result.returncode == (0 if valid else 1), result.stderr
+            if index == len(cases) - 1:
+                # A complete extra half-word is invalid in both scorers.
+                with texture.open("ab") as stream:
+                    stream.write(b"\x00")
+                previous = destination.read_bytes()
+                try:
+                    reference(root)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("NumPy accepted an extra half-word")
+                rejected = subprocess.run([binary, str(root), str(destination)],
+                                          capture_output=True, timeout=30)
+                assert rejected.returncode != 0
+                assert destination.read_bytes() == previous
     print(f"PASS: {len(cases)} Rust/NumPy tone reports and exit verdicts")
 
 

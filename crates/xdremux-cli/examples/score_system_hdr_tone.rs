@@ -48,7 +48,9 @@ fn mean_luminance(renderer: &Path) -> Result<f64> {
         .checked_mul(8)
         .ok_or("texture byte count overflows")?;
     let raw = fs::read(renderer.join("_outputImageTexture.bin"))?;
-    if raw.len() != expected {
+    // NumPy's fromfile(<f2) ignores one incomplete trailing half-word.
+    // Preserve that historical research-scorer contract, but reject extra samples.
+    if raw.len() / 2 != expected / 2 {
         return Err(format!(
             "{}: expected {expected} texture bytes, got {}",
             renderer.display(),
@@ -173,6 +175,23 @@ mod tests {
         let mut stdout = Vec::new();
         run(dir.path(), &output, &mut stdout).unwrap();
         assert_eq!(stdout, fs::read(output).unwrap());
+    }
+
+    #[test]
+    fn ignores_only_one_incomplete_trailing_half_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let renderer = render(dir.path(), "0", [0.25, 0.5, 0.75]);
+        let path = renderer.join("_outputImageTexture.bin");
+        let expected = mean_luminance(&renderer).unwrap();
+        let mut raw = fs::read(&path).unwrap();
+        raw.push(0xff);
+        fs::write(&path, &raw).unwrap();
+        assert_eq!(mean_luminance(&renderer).unwrap(), expected);
+        raw.push(0);
+        fs::write(&path, &raw).unwrap();
+        assert!(mean_luminance(&renderer).is_err());
+        fs::write(&path, &raw[..7]).unwrap();
+        assert!(mean_luminance(&renderer).is_err());
     }
 
     #[test]
