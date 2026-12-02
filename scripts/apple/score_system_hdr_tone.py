@@ -20,12 +20,16 @@ Y_WEIGHTS = np.array([0.22897456, 0.69173852, 0.07928691], dtype=np.float64)
 def load_native_rgb(renderer: Path) -> np.ndarray:
     trace = json.loads((renderer / "trace.json").read_text())
     texture = trace["textures"]["_outputImageTexture"]
-    width = int(texture["width"])
-    height = int(texture["height"])
-    raw = np.fromfile(renderer / "_outputImageTexture.bin", dtype="<f2")
-    expected = height * width * 4
-    if raw.size != expected:
-        raise ValueError(f"{renderer}: expected {expected} half values, got {raw.size}")
+    width, height = texture["width"], texture["height"]
+    if any(type(value) is not int or value <= 0 for value in (width, height)):
+        raise ValueError(f"{renderer}: invalid texture geometry")
+    # Check the actual bytes being decoded, not NumPy's rounded-down sample
+    # count or a separate stat that might race with a changing file.
+    data = (renderer / "_outputImageTexture.bin").read_bytes()
+    expected = height * width * 8
+    if len(data) != expected:
+        raise ValueError(f"{renderer}: expected {expected} texture bytes, got {len(data)}")
+    raw = np.frombuffer(data, dtype="<f2")
     return raw.reshape(height, width, 4)[:, :, :3].astype(np.float32)
 
 
