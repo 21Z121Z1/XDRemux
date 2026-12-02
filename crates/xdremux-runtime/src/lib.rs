@@ -522,6 +522,7 @@ impl PortableRuntime {
                 input.as_ref(),
                 &xdremux_engine::APPLE_PORTRAIT_SEMANTIC_ROLES,
                 orientation,
+                None,
             )
     }
 
@@ -596,23 +597,31 @@ impl PortableRuntime {
 
         let adapter = apple_adapter::AppleAdapterClient::new(executable.as_ref().to_path_buf());
         let source_image_path = staging.path().join("source-image.jpg");
+        let carrier_path = staging.path().join("carrier.heic");
         let preflight = oppo_portrait::prepare_staged_apple_portrait_source(
             &adapter,
             source,
             &input_path,
             &source_image_path,
             profile,
+            Some((&carrier_path, APPLE_PORTRAIT_BASE_QUALITY)),
         )?;
         timing.mark("source_preflight");
         let expected_gain_map = preflight.gain_map;
         timing.mark("carrier_input");
 
-        let carrier_path = staging.path().join("carrier.heic");
-        adapter.imageio_encode_source_image(
-            &source_image_path,
-            &carrier_path,
-            APPLE_PORTRAIT_BASE_QUALITY,
-        )?;
+        // OPPO-native preflight and older adapters do not issue the optional
+        // concurrent encode. Encode into the same private staging path.
+        if !carrier_path
+            .try_exists()
+            .map_err(|error| RuntimeError::external("Apple Portrait carrier staging", error))?
+        {
+            adapter.imageio_encode_source_image(
+                &source_image_path,
+                &carrier_path,
+                APPLE_PORTRAIT_BASE_QUALITY,
+            )?;
+        }
         timing.mark("carrier_encoding");
 
         let metadata_carrier_path = staging.path().join("carrier-metadata.heic");
