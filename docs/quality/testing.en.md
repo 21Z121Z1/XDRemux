@@ -49,6 +49,8 @@ Compatible workflows share Cargo dependency caches keyed by platform, host ABI, 
 
 `performance.yml` retains automatic product timing, RSS, helper-launch limits, and the native release RGB8 check. Isolated codec/VideoToolbox measurements and the full cross-revision Styles comparison run on manual replay. They supplement the budget checks and do not replace them.
 
+Manual `mode=paired` runs the Portrait and Styles comparison for public fixture `01` or `02` against an exact reference SHA. It reports adjacent-pair wall and CPU time differences and requires each candidate file to match a whole reference file byte for byte. The default `all` runs the original budget and replay steps.
+
 ### Preserve performance reference values
 
 The [macOS 27 budget](../../benchmarks/macos27-arm64-product-baseline.json) retains its original measurements. The `apple-styles` case permits twice the historical median and p95 wall times. This allowance covers full-resolution HDR reconstruction before Linear Thumbnail reduction.

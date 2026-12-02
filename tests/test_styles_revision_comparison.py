@@ -400,10 +400,10 @@ class StylesRevisionComparisonTests(unittest.TestCase):
         def collect(arms, fixture, owned, directory, report, *, feature):
             self.assertEqual(feature, "apple-styles")
             report["samples"] = [
-                {"arm": name, "warmup": warmup, "status": "validated", "wall_seconds": 1,
+                {"arm": name, "iteration": iteration, "warmup": warmup, "status": "validated", "wall_seconds": 1,
                  "user_seconds": 0.5, "sys_seconds": 0.1, "peak_rss_bytes": 10,
                  "output_sha256": "same"}
-                for warmup, _, name in comparison.sample_order()
+                for warmup, iteration, name in comparison.sample_order()
             ]
         def profile(arm, fixture, owned, directory, report, *, feature, role):
             self.assertEqual((feature, role), ("apple-styles", "candidate"))
@@ -443,10 +443,10 @@ class StylesRevisionComparisonTests(unittest.TestCase):
         def collect(arms, source, owned, directory, report, *, feature):
             checksums = {"baseline": "base", "candidate": "changed"}
             report["samples"] = [
-                {"arm": name, "warmup": warmup, "status": "validated", "wall_seconds": 1,
+                {"arm": name, "iteration": iteration, "warmup": warmup, "status": "validated", "wall_seconds": 1,
                  "user_seconds": 0.5, "sys_seconds": 0.1, "peak_rss_bytes": 10,
                  "output_sha256": checksums[name]}
-                for warmup, _, name in comparison.sample_order()
+                for warmup, iteration, name in comparison.sample_order()
             ]
             return {checksum: fixture for checksum in checksums.values()}
         def profile(arm, source, owned, directory, report, *, feature, role):
@@ -512,6 +512,33 @@ class StylesRevisionComparisonTests(unittest.TestCase):
         self.assertLess(workflow.index("- name: Enforce stable-runner performance regression budget"),
                         workflow.index("- name: Compare exact Styles revisions on the same runner"))
 
+    def test_summary_pairs_iterations_before_taking_the_median(self):
+        times = {"baseline": [2, 4, 12, 16, 20], "candidate": [30, 2, 11, 15, 25]}
+        report = {"samples": [
+            {"arm": arm, "iteration": iteration, "warmup": warmup, "status": "validated",
+             "wall_seconds": times[arm][iteration], "user_seconds": 1.0,
+             "sys_seconds": 0.25, "peak_rss_bytes": 10}
+            for warmup, iteration, arm in comparison.sample_order()
+        ]}
+        summary = comparison.summarize(report)
+        self.assertEqual(summary["candidate_over_baseline_median"], 15 / 12)
+        paired = summary["paired_candidate_minus_baseline"]
+        self.assertEqual([row["wall_seconds"] for row in paired["iterations"]], [28, -2, -1, -1, 5])
+        self.assertEqual(paired["median"], {"wall_seconds": -1, "user_seconds": 0.0, "sys_seconds": 0.0})
+        report["samples"][-1]["iteration"] -= 1
+        with self.assertRaisesRegex(RuntimeError, "matched iteration"):
+            comparison.summarize(report)
+
+    def test_reference_mode_matches_whole_artifacts_across_observed_variants(self):
+        report = {"output_comparison": {"all_outputs_byte_identical": False, "sha256": {
+            "baseline": ["a", "b"], "candidate": ["b"]
+        }}, "baseline_profile": {"output_sha256": "c"}, "candidate_profile": {"output_sha256": "c"}}
+        comparison.require_reference_outputs(report, "Styles")
+        with self.assertRaisesRegex(RuntimeError, "differs from the reference bytes"):
+            comparison.require_identical_outputs(report, "Styles")
+        report["candidate_profile"]["output_sha256"] = "novel"
+        with self.assertRaisesRegex(RuntimeError, "never observed in the reference"):
+            comparison.require_reference_outputs(report, "Styles")
 
 if __name__ == "__main__":
     unittest.main()

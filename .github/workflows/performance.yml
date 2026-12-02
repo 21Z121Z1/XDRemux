@@ -14,6 +14,7 @@ on:
       - "crates/xdremux-motion-photo/**"
       - "crates/xdremux-runtime/**"
       - "Sources/XDRemuxAppleAdapter/**"
+      - "Sources/XDStylesNative/**"
       - "Sources/XDTextureNative/**"
       - "Package.swift"
       - "fixtures/proxdr/**"
@@ -43,6 +44,7 @@ on:
       - "Cargo.lock"
       - "crates/**"
       - "Sources/XDRemuxAppleAdapter/**"
+      - "Sources/XDStylesNative/**"
       - "Sources/XDTextureNative/**"
       - "Package.swift"
       - "fixtures/proxdr/**"
@@ -65,9 +67,23 @@ on:
       - ".github/workflows/performance.yml"
   workflow_dispatch:
     inputs:
+      mode:
+        description: Full performance suite or paired native comparison only
+        type: choice
+        options:
+          - all
+          - paired
+        default: all
       comparison_base:
         description: Exact commit SHA for a byte-identical performance comparison
         type: string
+      comparison_fixture:
+        description: Public OPPO Portrait fixture for both workloads
+        type: choice
+        options:
+          - "01"
+          - "02"
+        default: "01"
       profile_reference:
         description: Collect stage timings from the reference build too
         type: boolean
@@ -77,7 +93,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: xdremux-performance-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: xdremux-performance-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.mode || 'all' }}-${{ inputs.comparison_fixture || '01' }}
   cancel-in-progress: true
 
 jobs:
@@ -170,6 +186,7 @@ jobs:
           PY
 
       - name: Measure representative end-to-end product workloads
+        if: inputs.mode != 'paired'
         shell: bash
         run: |
           python3 scripts/performance/benchmark_rust_product.py \
@@ -181,7 +198,7 @@ jobs:
             2>&1 | tee artifacts/performance/product-benchmark.log
 
       - name: Measure isolated portable Gain Map codec primitives
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.mode != 'paired'
         shell: bash
         run: |
           "$GITHUB_WORKSPACE/target/release/xdremux-codec-gainmap-bench" \
@@ -193,7 +210,7 @@ jobs:
           cat artifacts/performance/gain-map-codec.json
 
       - name: Measure Apple VideoToolbox primitive separately
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.mode != 'paired'
         shell: bash
         run: |
           python3 scripts/performance/benchmark_apple_videotoolbox_primitive.py \
@@ -206,6 +223,7 @@ jobs:
             2>&1 | tee artifacts/performance/apple-videotoolbox-main10.log
 
       - name: Characterize Apple adapter process lifecycle
+        if: inputs.mode != 'paired'
         shell: bash
         run: |
           python3 scripts/performance/characterize_apple_adapter_launches.py \
@@ -215,6 +233,7 @@ jobs:
             2>&1 | tee artifacts/performance/apple-adapter-launches.log
 
       - name: Enforce stable-runner performance regression budget
+        if: inputs.mode != 'paired'
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -244,14 +263,20 @@ jobs:
         env:
           XDREMUX_PERF_PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
           COMPARISON_BASE: ${{ inputs.comparison_base || '' }}
+          COMPARISON_FIXTURE: ${{ inputs.comparison_fixture || '01' }}
+          PERFORMANCE_MODE: ${{ inputs.mode || 'all' }}
           PROFILE_REFERENCE: ${{ inputs.profile_reference }}
         run: |
           baseline="${XDREMUX_PERF_PR_BASE_SHA:-refs/remotes/origin/main}"
           comparison_args=()
-          if [[ -n "$COMPARISON_BASE" ]]; then
+          if [[ -n "$COMPARISON_BASE" || "$PERFORMANCE_MODE" == paired ]]; then
             [[ "$COMPARISON_BASE" =~ ^[[:xdigit:]]{40}$ ]]
             baseline="$COMPARISON_BASE"
-            comparison_args+=(--require-byte-identical)
+            if [[ "$PERFORMANCE_MODE" == paired ]]; then
+              comparison_args+=(--require-reference-bytes)
+            else
+              comparison_args+=(--require-byte-identical)
+            fi
           fi
           if [[ "$PROFILE_REFERENCE" == true ]]; then
             comparison_args+=(--profile-reference)
@@ -261,6 +286,7 @@ jobs:
             --apple-adapter "$XDREMUX_PERF_APPLE_ADAPTER" \
             --baseline-ref "$baseline" \
             --expected-head "$(git rev-parse HEAD)" \
+            --fixture "fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-${COMPARISON_FIXTURE}.heic" \
             --include-portrait \
             --output-dir artifacts/performance/styles-revision-comparison \
             "${comparison_args[@]}" \
