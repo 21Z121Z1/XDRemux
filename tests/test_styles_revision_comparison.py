@@ -522,9 +522,12 @@ class StylesRevisionComparisonTests(unittest.TestCase):
         ]}
         summary = comparison.summarize(report)
         self.assertEqual(summary["candidate_over_baseline_median"], 15 / 12)
+        self.assertEqual(summary["baseline"]["median_cpu_seconds"], 1.25)
         paired = summary["paired_candidate_minus_baseline"]
         self.assertEqual([row["wall_seconds"] for row in paired["iterations"]], [28, -2, -1, -1, 5])
-        self.assertEqual(paired["median"], {"wall_seconds": -1, "user_seconds": 0.0, "sys_seconds": 0.0})
+        self.assertEqual(paired["median"], {
+            "wall_seconds": -1, "user_seconds": 0.0, "sys_seconds": 0.0, "cpu_seconds": 0.0,
+        })
         report["samples"][-1]["iteration"] -= 1
         with self.assertRaisesRegex(RuntimeError, "matched iteration"):
             comparison.summarize(report)
@@ -539,6 +542,17 @@ class StylesRevisionComparisonTests(unittest.TestCase):
         report["candidate_profile"]["output_sha256"] = "novel"
         with self.assertRaisesRegex(RuntimeError, "never observed in the reference"):
             comparison.require_reference_outputs(report, "Styles")
+
+    def test_native_work_counts_keep_roles_and_encode_counts_separate(self):
+        self.assertEqual(comparison.work_counts("old adapter\n", "apple-styles"), {})
+        line = "xdremux_texture_work mask_roles=14 carrier_encodes=8\n"
+        self.assertEqual(
+            comparison.work_counts(line, "apple-styles"),
+            {"mask_roles": 14, "carrier_encodes": 8},
+        )
+        with self.assertRaisesRegex(RuntimeError, "native work receipt"):
+            comparison.work_counts(line + line, "apple-styles")
+
 
 if __name__ == "__main__":
     unittest.main()

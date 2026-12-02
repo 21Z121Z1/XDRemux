@@ -228,12 +228,29 @@ def workload_profile(stderr: str, feature: str, *, require_complete: bool = True
     group, stages = ("styles", PROFILE_STAGES) if feature == "apple-styles" else (
         "portrait", PORTRAIT_PROFILE_STAGES
     )
-    return {
+    report = {
         "stages": profile_facts(stderr, require_complete=require_complete, group=group, order=stages),
         "details": {group: profile_facts(stderr, require_complete=require_complete, group=group, order=order)
                     for group, order in PROFILE_DETAILS[feature].items()
                     if f"xdremux_{group}_profile stage=" in stderr},
     }
+    if counts := work_counts(stderr, feature):
+        report["work"] = counts
+    return report
+
+
+def work_counts(stderr: str, feature: str) -> dict:
+    prefix, fields = ("xdremux_texture_work", ("mask_roles", "carrier_encodes")) if feature == "apple-styles" else (
+        "xdremux_portrait_work", ("vision_mask_bytes", "rust_mask_read_bytes", "rust_mask_copy_bytes")
+    )
+    lines = [line for line in stderr.splitlines() if line.startswith(prefix)]
+    if not lines:
+        return {}
+    pattern = prefix + "".join(rf" {field}=([0-9]+)" for field in fields)
+    match = re.fullmatch(pattern, lines[0])
+    if len(lines) != 1 or match is None:
+        raise RuntimeError("malformed native work receipt")
+    return dict(zip(fields, map(int, match.groups()), strict=True))
 
 
 def measure(arm: dict, fixture: Path, output: Path, logs: Path, *,
@@ -361,6 +378,7 @@ def summarize(report: dict) -> dict:
             "median_wall_seconds": statistics.median(r["wall_seconds"] for r in rows),
             "median_user_seconds": statistics.median(r["user_seconds"] for r in rows),
             "median_sys_seconds": statistics.median(r["sys_seconds"] for r in rows),
+            "median_cpu_seconds": statistics.median(r["user_seconds"] + r["sys_seconds"] for r in rows),
             "max_peak_rss_bytes": max(r["peak_rss_bytes"] for r in rows),
         }
     summary["candidate_over_baseline_median"] = (
@@ -369,9 +387,12 @@ def summarize(report: dict) -> dict:
     metrics = ("wall_seconds", "user_seconds", "sys_seconds")
     deltas = [{metric: paired["candidate"][index][metric] - paired["baseline"][index][metric]
                for metric in metrics} for index in range(ITERATIONS)]
+    for delta in deltas:
+        delta["cpu_seconds"] = delta["user_seconds"] + delta["sys_seconds"]
     summary["paired_candidate_minus_baseline"] = {
         "iterations": deltas, "median": {
-            metric: statistics.median(delta[metric] for delta in deltas) for metric in metrics
+            metric: statistics.median(delta[metric] for delta in deltas)
+            for metric in (*metrics, "cpu_seconds")
         },
     }
     return summary
@@ -461,6 +482,7 @@ def main() -> int:
                   "Same-host pairs reduce run-order drift. Measurements cover the selected fixture and host.",
                   "Independent validation is outside timing and uses each revision's own CLI/adapter.",
                   "Diagnostic profiles are outside both the budget and interleaved samples.",
+                  "CPU seconds are host process accounting. Device energy and accelerator work require separate measurements.",
               ]}
     try:
         if platform.system() != "Darwin":
