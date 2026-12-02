@@ -1,0 +1,134 @@
+"""Run portable inference on an orientation-correct SDR photo preview."""
+
+import argparse
+import hashlib
+import io
+import json
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import onnxruntime as ort
+from PIL import Image, ImageCms, ImageOps
+
+SEGMENTATION_SHA256 = "3e5c18a4be395f16646438d54c42377ddc202edfa33d5eced0c9506de75c44c2"
+DEPTH_SHA256 = "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c"
+ADE_ROLES = {"person": 12, "sky": 2}
+
+
+def sha256(path: Path) -> str:
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def load_preview(encoded: bytes) -> Image.Image:
+    with Image.open(io.BytesIO(encoded)) as image:
+        upright = ImageOps.exif_transpose(image)
+        if upright.mode != "RGB":
+            raise ValueError("provide an RGB SDR preview of the source photo")
+        profile = upright.info.get("icc_profile")
+        if profile:
+            return ImageCms.profileToProfile(
+                upright, ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+                ImageCms.createProfile("sRGB"), outputMode="RGB",
+            )
+        return upright
+
+
+def inference(model: Path, digest: str, preview: Image.Image, size: tuple[int, int],
+              resample: Image.Resampling, output: str, threads: int) -> np.ndarray:
+    if sha256(model) != digest:
+        raise ValueError(f"unexpected ONNX checkpoint bytes: {model}")
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = threads
+    session = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
+    pixels = np.asarray(preview.resize(size, resample), dtype=np.float32) / 255
+    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+    std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+    tensor = np.ascontiguousarray(((pixels - mean) / std).transpose(2, 0, 1)[None])
+    values, = session.run([output], {"pixel_values": tensor})
+    if values.shape[0] != 1 or not np.isfinite(values).all():
+        raise ValueError(f"invalid inference output: {output}")
+    return values[0]
+
+
+def fitted_size(width: int, height: int, limit: int) -> tuple[int, int]:
+    scale = min(1, limit / max(width, height))
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+def save_observations(photo: Path, output: Path, models: Path, threads: int) -> None:
+    if output.exists():
+        raise FileExistsError(output)
+    encoded = photo.read_bytes()
+    preview = load_preview(encoded)
+    grid = fitted_size(*preview.size, 1024)
+    logits = inference(
+        models / "segmentation.onnx", SEGMENTATION_SHA256, preview, (512, 512),
+        Image.Resampling.BILINEAR, "logits", threads,
+    )
+    if logits.shape != (150, 128, 128):
+        raise ValueError(f"unexpected ADE20K logits shape: {logits.shape}")
+    weights = np.exp(logits - logits.max(axis=0))
+    mass = weights.sum(axis=0)
+    # Bound the long side for CPU use on panoramas and respect the 14-pixel patch grid.
+    depth_size = tuple(max(14, 14 * round(side / 14))
+                       for side in fitted_size(*preview.size, 518))
+    depth = inference(
+        models / "depth.onnx", DEPTH_SHA256, preview, depth_size,
+        Image.Resampling.BICUBIC, "predicted_depth", threads,
+    )
+    if depth.shape != depth_size[::-1] or float(np.ptp(depth)) <= 0:
+        raise ValueError(f"unexpected or flat relative depth observation: {depth.shape}")
+
+    with tempfile.TemporaryDirectory(prefix=".observations-", dir=output.parent) as staging:
+        directory = Path(staging) / "result"
+        directory.mkdir()
+        observations = {}
+        for role, index in ADE_ROLES.items():
+            probability = Image.fromarray(weights[index] / mass)
+            samples = np.asarray(probability.resize(grid, Image.Resampling.BILINEAR))
+            mask = np.rint(np.clip(samples, 0, 1) * 255).astype(np.uint8)
+            path = directory / f"{role}.png"
+            Image.fromarray(mask).save(path)
+            observations[role] = {
+                "file": path.name, "width": grid[0], "height": grid[1],
+                "encoding": "L8 class probability", "sha256": sha256(path),
+            }
+        path = directory / "relative_inverse_depth.npy"
+        np.save(path, depth.astype("<f4", copy=False), allow_pickle=False)
+        observations["relative_inverse_depth"] = {
+            "file": path.name, "width": depth_size[0], "height": depth_size[1],
+            "encoding": "float32 relative inverse depth (larger is nearer)",
+            "sha256": sha256(path),
+        }
+        manifest = {
+            "schema_version": 1,
+            "preview_sha256": hashlib.sha256(encoded).hexdigest(),
+            "preview_size": list(preview.size),
+            "coordinates": "display upright, top-left origin, full image extent",
+            "onnxruntime": ort.__version__,
+            "model_sha256": {"segmentation": SEGMENTATION_SHA256, "depth": DEPTH_SHA256},
+            "observations": observations,
+        }
+        (directory / "observations.json").write_text(
+            json.dumps(manifest, indent=2) + "\n", encoding="utf-8",
+        )
+        # An existing completed bundle is nonempty, so rename cannot replace it.
+        directory.rename(output)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("photo", type=Path, help="RGB SDR JPEG or PNG preview")
+    parser.add_argument("--models", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--threads", type=int, default=2)
+    args = parser.parse_args()
+    if args.threads < 1:
+        parser.error("--threads must be positive")
+    save_observations(args.photo, args.output, args.models, args.threads)
+
+
+if __name__ == "__main__":
+    main()
