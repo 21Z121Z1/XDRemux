@@ -24,7 +24,10 @@ pub use error::{HeifError, Result};
 pub use hdr_metadata::{extract_hdr_metadata, HdrMetadataProvenance, SourceHdrMetadata};
 pub use native::{HdrGainMapProfile, HdrMetadataAssembly, IsoGainMapAssembly};
 pub use orientation::{primary_coded_geometry, PrimaryCodedGeometry};
-pub use semantic::{merge_apple_semantic_auxiliary_heif, transplant_apple_semantic_auxiliary_heif};
+pub use semantic::{
+    attach_portable_sky_matte, merge_apple_semantic_auxiliary_heif,
+    transplant_apple_semantic_auxiliary_heif,
+};
 pub use style_reconstruction::{
     extract_style_display_mattes, extract_style_reconstruction_resources, primary_image_signature,
     StyleDisplayMatte, StyleReconstructionResources,

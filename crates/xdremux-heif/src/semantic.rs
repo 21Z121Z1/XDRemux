@@ -1525,6 +1525,242 @@ fn preserve_apple_hdr_exif(
     Ok(payload)
 }
 
+/// Attach one sky matte to an HDR file. This is a container operation. It
+/// preserves the original image and gain-map payloads and their item IDs.
+pub fn attach_portable_sky_matte(source_data: &[u8], matte: &[u8]) -> Result<Vec<u8>> {
+    use xdremux_format::isobmff::make_full_box;
+
+    const SKY: &[u8] = b"urn:com:apple:photo:2020:aux:semanticskymatte";
+    const XMP: &[u8] = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:semanticSegmentationMatte="http://ns.apple.com/semanticSegmentationMatte/1.0/"><semanticSegmentationMatte:SemanticSegmentationMatteVersion>65536</semanticSegmentationMatte:SemanticSegmentationMatteVersion></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+
+    let source = parse_graph(source_data, "source HDR")?;
+    let tmap = find_tmap(&source.meta, "source HDR")?;
+    hdr_image_items(&source.meta, "source HDR")?;
+    let primary = source.meta.primary_item_id;
+    for property in source.meta.properties.iter().filter(|p| p.kind == AUXC) {
+        if auxiliary_type_bytes(source_data, property)?.0 == SKY {
+            return Err(invalid("source already contains a sky auxiliary property"));
+        }
+    }
+    let codec = parse_graph(matte, "sky codec")?;
+    let id = codec.meta.primary_item_id;
+    let carrier = item_info(&codec.meta, id, "sky codec")?;
+    if carrier.item_type != Some(HVC1) || codec.meta.iinf.entries.len() != 1 {
+        return Err(invalid("sky codec must contain one direct HEVC image"));
+    }
+    let image_bytes = item_payload(matte, &codec, id, "sky codec")?;
+    let sky = source_maximum_item_id(&source.meta)?
+        .max(
+            crate::styles::entity_group_ids(source_data, &source.meta_children)?
+                .into_iter()
+                .max()
+                .unwrap_or(0),
+        )
+        .checked_add(1)
+        .ok_or_else(|| invalid("sky item ID overflows"))?;
+    let descriptor = sky
+        .checked_add(1)
+        .ok_or_else(|| invalid("sky descriptor ID overflows"))?;
+
+    let source_iprp = child(&source.meta_children, IPRP, "source HDR")?;
+    let source_property_boxes = parse_boxes(source_data, source_iprp.payload_range())?;
+    if source_property_boxes.len() != 2
+        || ![IPCO, IPMA]
+            .iter()
+            .all(|kind| source_property_boxes.iter().any(|b| b.kind == *kind))
+    {
+        return Err(invalid("source HDR has unsupported item property boxes"));
+    }
+    let mut properties = Vec::new();
+    for (index, property) in source.meta.properties.iter().enumerate() {
+        if property.index as usize != index + 1 {
+            return Err(invalid("source HDR has noncontiguous property indices"));
+        }
+        properties.push(raw_property(source_data, property)?.to_vec());
+    }
+    let mut associations = Vec::new();
+    let mut kinds = BTreeSet::new();
+    for association in associated_properties(&codec.meta, id)? {
+        let property = codec
+            .meta
+            .properties
+            .iter()
+            .find(|property| property.index == u32::from(association.property_index))
+            .ok_or_else(|| invalid("sky codec property is missing"))?;
+        if !matches!(property.kind, HVCC | ISPE | PIXI | COLR | CLAP)
+            || !kinds.insert(property.kind)
+        {
+            return Err(invalid("unexpected or duplicate sky codec property"));
+        }
+        let raw = raw_property(matte, property)?;
+        if property.kind == PIXI {
+            let boxes = parse_boxes(raw, 0..raw.len())?;
+            let [pixi] = boxes.as_slice() else {
+                return Err(invalid("sky codec has malformed pixi"));
+            };
+            if raw.get(pixi.data_start + 4..pixi.data_end) != Some(&[1, 8]) {
+                return Err(invalid("sky codec must be single-channel 8-bit"));
+            }
+        }
+        properties.push(raw.to_vec());
+        associations.push(IpmaAssociation {
+            property_index: u16::try_from(properties.len())
+                .map_err(|_| invalid("sky property count overflows"))?,
+            essential: association.essential,
+        });
+    }
+    if ![HVCC, ISPE, PIXI].iter().all(|kind| kinds.contains(kind)) {
+        return Err(invalid(
+            "sky codec is missing image, pixel, or HEVC properties",
+        ));
+    }
+    properties.push(make_full_box(AUXC, 0, 0, &[SKY, b"\0"].concat())?);
+    associations.push(IpmaAssociation {
+        property_index: u16::try_from(properties.len())
+            .map_err(|_| invalid("sky property count overflows"))?,
+        essential: true,
+    });
+    let mut owners = source.meta.ipma.entries.clone();
+    owners.push(IpmaEntry {
+        item_id: sky,
+        associations,
+    });
+    let iprp = make_box(
+        IPRP,
+        &[
+            make_box(IPCO, &properties.concat())?,
+            make_ipma_box(1, 1, &owners)?,
+        ]
+        .concat(),
+    )?;
+
+    let mut infos = source
+        .meta
+        .iinf
+        .entries
+        .iter()
+        .map(|item| source_data[item.box_range.clone()].to_vec())
+        .collect::<Vec<_>>();
+    let sky_info = [sky.to_be_bytes().as_slice(), b"\0\0hvc1\0"].concat();
+    infos.push(make_full_box(INFE, 3, 1, &sky_info)?);
+    let mime_info = [
+        descriptor.to_be_bytes().as_slice(),
+        b"\0\0mime\0application/rdf+xml\0\0",
+    ]
+    .concat();
+    infos.push(make_full_box(INFE, 3, 1, &mime_info)?);
+    let iinf = make_iinf_box(1, &infos)?;
+    let mut refs = source
+        .meta
+        .iref
+        .as_ref()
+        .map_or_else(Vec::new, |iref| iref.entries.clone());
+    refs.extend([
+        IrefEntry {
+            kind: AUXL,
+            from_item_id: sky,
+            to_item_ids: vec![primary, tmap],
+        },
+        IrefEntry {
+            kind: CDSC,
+            from_item_id: descriptor,
+            to_item_ids: vec![sky],
+        },
+    ]);
+    let iref = make_iref_box(1, &refs)?;
+
+    let mut idat_payload = source
+        .meta
+        .idat
+        .as_ref()
+        .map_or_else(Vec::new, |box_header| {
+            source_data[box_header.payload_range()].to_vec()
+        });
+    let xmp_start = idat_payload.len() as u64;
+    idat_payload.extend_from_slice(XMP);
+    let idat = make_box(IDAT, &idat_payload)?;
+    let mut mdat_payload = source_data[source.mdat.payload_range()].to_vec();
+    let sky_start = mdat_payload.len() as u64;
+    mdat_payload.extend_from_slice(&image_bytes);
+    let mdat = make_box(MDAT, &mdat_payload)?;
+    let mdat_header_size = mdat.len() - mdat_payload.len();
+
+    let build_meta = |new_mdat_start: u64| -> Result<Vec<u8>> {
+        let mut locations = source
+            .meta
+            .iloc
+            .entries
+            .iter()
+            .map(|entry| {
+                normalized_source_final_location(source_data, &source, entry, new_mdat_start)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for (item_id, construction_method, offset, length) in [
+            (
+                sky,
+                0,
+                new_mdat_start
+                    .checked_add(sky_start)
+                    .ok_or_else(|| invalid("sky offset overflows"))?,
+                image_bytes.len(),
+            ),
+            (descriptor, 1, xmp_start, XMP.len()),
+        ] {
+            locations.push(IlocEntry {
+                item_id,
+                construction_method,
+                data_reference_index: 0,
+                base_offset: 0,
+                extents: vec![IlocExtent {
+                    index: None,
+                    offset,
+                    length: length as u64,
+                }],
+            });
+        }
+        let iloc = make_iloc_box(2, 8, 8, 0, 0, &locations)?;
+        make_meta(source_data, &source, &iinf, &iloc, &iprp, &iref, &idat)
+    };
+    let preliminary = build_meta(0)?;
+    let offset = source
+        .top
+        .boxes
+        .iter()
+        .take_while(|header| header.kind != MDAT)
+        .try_fold(mdat_header_size, |offset, header| {
+            let size = if header.kind == META {
+                preliminary.len()
+            } else {
+                header.size
+            };
+            offset
+                .checked_add(size)
+                .ok_or_else(|| invalid("output mdat offset overflows"))
+        })?;
+    let meta = build_meta(offset as u64)?;
+    if meta.len() != preliminary.len() {
+        return Err(invalid("sky matte rewrite changed meta size"));
+    }
+
+    let mut output = Vec::new();
+    for header in &source.top.boxes {
+        output.extend_from_slice(match header.kind {
+            META => &meta,
+            MDAT => &mdat,
+            _ => raw_box(source_data, header, "source top-level box")?,
+        });
+    }
+    output.extend_from_slice(&source_data[source.top.trailing_range.clone()]);
+    let graph = parse_graph(&output, "sky matte output")?;
+    let alpha = primary_alpha_image(&output, &graph, "sky matte output")?;
+    let (_, images, _) = semantic_items(&output, &graph, alpha.as_ref())?;
+    if !images.contains(&sky) || item_payload(&output, &graph, sky, "published sky")? != image_bytes
+    {
+        return Err(invalid("sky matte resource did not round-trip"));
+    }
+    Ok(output)
+}
+
 /// Merge semantic image resources produced by the ImageIO write primitive
 /// into the Rust-owned HDR graph while retaining the source base/Gain Map
 /// payloads byte-for-byte.
@@ -2917,6 +3153,37 @@ mod tests {
             item_payload(data, &graph, item_id, "test item").unwrap(),
             expected
         );
+    }
+
+    #[test]
+    fn attaches_sky_with_its_own_descriptor_while_retaining_hdr_bytes() {
+        use xdremux_format::isobmff::make_full_box;
+
+        let source = Fixture::new(false, false, "source-hdr").bytes();
+        let mut carrier = Fixture::new(false, false, "new-sky");
+        carrier.items.retain(|(id, _, _)| *id == PRIMARY);
+        carrier.references.clear();
+        carrier.auxiliary_properties.extend([
+            (
+                PRIMARY,
+                make_full_box(ISPE, 0, 0, &[0, 0, 0, 65, 0, 0, 0, 67]).unwrap(),
+            ),
+            (PRIMARY, make_full_box(PIXI, 0, 0, &[1, 8]).unwrap()),
+        ]);
+        let carrier = carrier.bytes();
+        let output = attach_portable_sky_matte(&source, &carrier).unwrap();
+        let graph = parse_graph(&output, "output").unwrap();
+        let (_, images, descriptors) = semantic_items(&output, &graph, None).unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(descriptors.len(), 1);
+        assert_payload(&output, images[0], b"new-sky-primary");
+        for (id, expected) in [
+            (PRIMARY, b"source-hdr-primary".as_slice()),
+            (GAIN, b"source-hdr-gain"),
+        ] {
+            assert_payload(&output, id, expected);
+        }
+        assert!(attach_portable_sky_matte(&output, &carrier).is_err());
     }
 
     #[test]
