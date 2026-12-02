@@ -1125,6 +1125,7 @@ impl AppleAdapterClient {
         input: &Path,
         roles: &[AppleSemanticRole],
         orientation: Option<u32>,
+        carrier_encode: Option<(&Path, f64)>,
     ) -> Result<BTreeMap<AppleSemanticRole, AppleL8Mask>> {
         if roles.is_empty() {
             return Err(RuntimeError::new(
@@ -1142,21 +1143,33 @@ impl AppleAdapterClient {
 
         let output_directory = tempfile::tempdir()
             .map_err(|error| RuntimeError::external("Apple Vision temporary directory", error))?;
+        #[derive(Serialize)]
+        struct SemanticRequest {
+            #[serde(flatten)]
+            request: AdapterRequest,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            portrait_carrier_path: Option<String>,
+        }
         let output = self.invoke_request_with_timeout(
-            AdapterRequest {
-                schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
-                operation: "vision-semantic-mattes".to_owned(),
-                input_path: Some(input_path(input)?),
-                output_path: Some(input_path(output_directory.path())?),
-                roles: Some(
-                    roles
-                        .iter()
-                        .map(|role| semantic_role_wire(*role).to_owned())
-                        .collect(),
-                ),
-                orientation,
-                metadata_source_path: None,
-                lossy_quality: None,
+            SemanticRequest {
+                request: AdapterRequest {
+                    schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
+                    operation: "vision-semantic-mattes".to_owned(),
+                    input_path: Some(input_path(input)?),
+                    output_path: Some(input_path(output_directory.path())?),
+                    roles: Some(
+                        roles
+                            .iter()
+                            .map(|role| semantic_role_wire(*role).to_owned())
+                            .collect(),
+                    ),
+                    orientation,
+                    metadata_source_path: None,
+                    lossy_quality: carrier_encode.map(|(_, quality)| quality),
+                },
+                portrait_carrier_path: carrier_encode
+                    .map(|(output, _)| input_path(output))
+                    .transpose()?,
             },
             APPLE_COMPUTE_TIMEOUT,
         )?;

@@ -523,6 +523,7 @@ impl PortableRuntime {
                 input.as_ref(),
                 &xdremux_engine::APPLE_PORTRAIT_SEMANTIC_ROLES,
                 orientation,
+                None,
             )
     }
 
@@ -597,23 +598,31 @@ impl PortableRuntime {
 
         let adapter = apple_adapter::AppleAdapterClient::new(executable.as_ref().to_path_buf());
         let source_image_path = staging.path().join("source-image.jpg");
+        let carrier_path = staging.path().join("carrier.heic");
         let preflight = oppo_portrait::prepare_staged_apple_portrait_source(
             &adapter,
             source,
             &input_path,
             &source_image_path,
             profile,
+            Some((&carrier_path, APPLE_PORTRAIT_BASE_QUALITY)),
         )?;
         timing.mark("source_preflight");
         let expected_gain_map = preflight.gain_map;
         timing.mark("carrier_input");
 
-        let carrier_path = staging.path().join("carrier.heic");
-        adapter.imageio_encode_source_image(
-            &source_image_path,
-            &carrier_path,
-            APPLE_PORTRAIT_BASE_QUALITY,
-        )?;
+        // OPPO-native preflight and older adapters do not issue the optional
+        // concurrent encode. Encode into the same private staging path.
+        if !carrier_path
+            .try_exists()
+            .map_err(|error| RuntimeError::external("Apple Portrait carrier staging", error))?
+        {
+            adapter.imageio_encode_source_image(
+                &source_image_path,
+                &carrier_path,
+                APPLE_PORTRAIT_BASE_QUALITY,
+            )?;
+        }
         timing.mark("carrier_encoding");
 
         let metadata_carrier_path = staging.path().join("carrier-metadata.heic");
@@ -700,7 +709,7 @@ impl PortableRuntime {
         Observe: FnMut(ExecutionStage),
     {
         let prepared = self.analyze_proxdr(source)?;
-        self.convert_prepared_proxdr_bytes(source, &prepared, request, observe)
+        self.convert_prepared_proxdr_bytes(source, &prepared, request, false, observe)
     }
 
     fn convert_prepared_proxdr_bytes<Observe>(
@@ -708,6 +717,7 @@ impl PortableRuntime {
         source: &[u8],
         prepared: &PreparedProXdr,
         request: ConversionRequest,
+        allow_extra_gain_map_worker: bool,
         observe: Observe,
     ) -> Result<ByteConversionReceipt>
     where
@@ -719,6 +729,7 @@ impl PortableRuntime {
             prepared,
             jpeg: &self.jpeg,
             heif: &self.heif,
+            allow_extra_gain_map_worker,
         };
         let mut validator = IsoGainMapValidator {
             expected_gain_map: Some(planned_gain_map_metadata(prepared)?),
@@ -758,6 +769,7 @@ impl PortableRuntime {
             prepared: &prepared,
             jpeg: &self.jpeg,
             heif: &self.heif,
+            allow_extra_gain_map_worker: false,
         };
         let mut validator = IsoGainMapValidator {
             expected_gain_map: Some(planned_gain_map_metadata(&prepared)?),
@@ -1539,6 +1551,7 @@ struct ProXdrArtifactBuilder<'a> {
     prepared: &'a PreparedProXdr,
     jpeg: &'a ZuneJpegProvider,
     heif: &'a LibHeifProvider,
+    allow_extra_gain_map_worker: bool,
 }
 
 impl ArtifactBuilder for ProXdrArtifactBuilder<'_> {
@@ -1569,13 +1582,13 @@ impl ArtifactBuilder for ProXdrArtifactBuilder<'_> {
         if plan.container == OutputContainer::Jpeg {
             return self.build_jpeg_artifact(body, &raster, plan);
         }
-        let encoded = self
-            .heif
-            .encode_gain_map_tiles(&GainMapTileEncodeRequest::reference_compatible(
-                raster,
-                plan.gain_map_target,
-            ))
-            .map_err(|error| RuntimeError::external("HEVC Gain Map encode", error))?;
+        let request = GainMapTileEncodeRequest::reference_compatible(raster, plan.gain_map_target);
+        let encoded = if self.allow_extra_gain_map_worker {
+            self.heif.encode_gain_map_tiles_with_extra_worker(&request)
+        } else {
+            self.heif.encode_gain_map_tiles(&request)
+        }
+        .map_err(|error| RuntimeError::external("HEVC Gain Map encode", error))?;
 
         let info_floats = gain_map_info_floats(self.prepared);
         let tmap_payload = make_apple_tmap_payload(&info_floats)

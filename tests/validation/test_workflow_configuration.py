@@ -425,6 +425,22 @@ class WorkflowConfigurationTests(unittest.TestCase):
             block = workflow.split("- name: " + name, 1)[1].split("- name:", 1)[0]
             self.assertNotIn("workflow_dispatch", block)
 
+    def test_paired_performance_is_opt_in_and_requires_reference_bytes(self):
+        workflow = self.workflow("performance.yml")
+        dispatch = self.event_block(workflow, "workflow_dispatch")
+        self.assertIn("default: all", dispatch)
+        self.assertIn("- paired", dispatch)
+        compare = workflow.split("- name: Compare exact Styles revisions on the same runner", 1)[1].split("- name:", 1)[0]
+        self.assertIn('"$PERFORMANCE_MODE" == paired', compare)
+        self.assertIn('--require-reference-bytes', compare)
+        self.assertIn('--require-byte-identical', compare)
+        self.assertIn('--fixture', compare)
+        self.assertIn('[[:xdigit:]]{40}', compare)
+        for name in ("Measure representative end-to-end product workloads",
+                     "Characterize Apple adapter process lifecycle",
+                     "Enforce stable-runner performance regression budget"):
+            block = workflow.split("- name: " + name, 1)[1].split("- name:", 1)[0]
+            self.assertIn("if: inputs.mode != 'paired'", block)
 
     def test_runner_paths_are_defined_after_runner_allocation(self):
         workflow = self.workflow("ci.yml")

@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.diagnostics.inspect_oppo_heif import inspect
 
 FIXTURE = Path("fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic")
+FIXTURES = (FIXTURE, FIXTURE.with_name("uhdr-portrait-02.heic"))
 TIME = Path("/usr/bin/time")
 WARMUP = 1
 ITERATIONS = 5
@@ -80,7 +81,7 @@ def write_report(directory: Path, report: dict) -> None:
     pending.replace(directory / "report.json")
 
 
-def checked_fixture(root: Path) -> str:
+def checked_fixture(root: Path, fixture: Path = FIXTURE) -> str:
     entries = dict(
         (name.strip(), checksum)
         for checksum, name in (
@@ -89,8 +90,8 @@ def checked_fixture(root: Path) -> str:
             if line.strip()
         )
     )
-    actual = digest(root / FIXTURE)
-    expected = entries[str(FIXTURE.relative_to("fixtures"))]
+    actual = digest(root / fixture)
+    expected = entries[str(fixture.relative_to("fixtures"))]
     if actual != expected:
         raise RuntimeError(f"fixture checksum differs from manifest in {root}")
     return actual
@@ -138,7 +139,8 @@ def feature_graph(source: Path, env: dict, directory: Path, name: str) -> dict:
 
 
 @contextmanager
-def reference_build(root: Path, sha: str, owned: Path, logs: Path, report: dict):
+def reference_build(root: Path, sha: str, owned: Path, logs: Path, report: dict,
+                    fixture: Path = FIXTURE):
     source = owned / "reference-source"
     cargo_target = owned / "reference-cargo-target"
     swift_scratch = owned / "reference-swift-scratch"
@@ -162,7 +164,7 @@ def reference_build(root: Path, sha: str, owned: Path, logs: Path, report: dict)
             "tracked_status": git(source, "status", "--porcelain=v1", "--untracked-files=no"),
             "cli": binary(cargo_target / "release/xdremux"),
             "adapter": binary(Path(bin_path) / "xdremux-apple-adapter"),
-            "fixture_sha256": checked_fixture(source),
+            "fixture_sha256": checked_fixture(source, fixture),
             "build_commands": [CARGO_RELEASE_COMMAND, [*swift, "--product", "xdremux-apple-adapter"]],
             "feature_graph": feature_graph(source, env, logs, "reference"),
         }
@@ -346,10 +348,15 @@ def profile_revision(arm: dict, fixture: Path, owned: Path, directory: Path, rep
 
 def summarize(report: dict) -> dict:
     summary = {}
+    paired = {}
     for name in ("baseline", "candidate"):
         rows = [r for r in report["samples"] if r["arm"] == name and not r["warmup"]]
         if len(rows) != ITERATIONS or any(r["status"] != "validated" for r in rows):
             raise RuntimeError(f"{name} comparison is missing validated samples")
+        by_iteration = {r["iteration"]: r for r in rows}
+        if set(by_iteration) != set(range(ITERATIONS)):
+            raise RuntimeError(f"{name} comparison is missing matched iteration numbers")
+        paired[name] = by_iteration
         summary[name] = {
             "median_wall_seconds": statistics.median(r["wall_seconds"] for r in rows),
             "median_user_seconds": statistics.median(r["user_seconds"] for r in rows),
@@ -359,6 +366,14 @@ def summarize(report: dict) -> dict:
     summary["candidate_over_baseline_median"] = (
         summary["candidate"]["median_wall_seconds"] / summary["baseline"]["median_wall_seconds"]
     )
+    metrics = ("wall_seconds", "user_seconds", "sys_seconds")
+    deltas = [{metric: paired["candidate"][index][metric] - paired["baseline"][index][metric]
+               for metric in metrics} for index in range(ITERATIONS)]
+    summary["paired_candidate_minus_baseline"] = {
+        "iterations": deltas, "median": {
+            metric: statistics.median(delta[metric] for delta in deltas) for metric in metrics
+        },
+    }
     return summary
 
 
@@ -407,6 +422,17 @@ def require_identical_outputs(report: dict, feature: str) -> None:
             raise RuntimeError(f"{feature} {arm} profile differs from the timed output bytes")
 
 
+def require_reference_outputs(report: dict, feature: str) -> None:
+    """Each candidate artifact must equal a whole file emitted by the reference."""
+    hashes = report["output_comparison"]["sha256"]
+    baseline, candidate = (set(hashes[arm]) for arm in ("baseline", "candidate"))
+    if profile := report.get("baseline_profile"):
+        baseline.add(profile["output_sha256"])
+    candidate.add(report["candidate_profile"]["output_sha256"])
+    if candidate - baseline:
+        raise RuntimeError(f"{feature} candidate produced bytes never observed in the reference")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
@@ -414,21 +440,27 @@ def main() -> int:
     parser.add_argument("--baseline-ref", required=True)
     parser.add_argument("--expected-head", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--fixture", type=Path, choices=FIXTURES, default=FIXTURE)
     parser.add_argument("--include-portrait", action="store_true",
                         help="interleave the Apple Portrait workload using the same two builds")
     parser.add_argument("--profile-reference", action="store_true")
-    parser.add_argument("--require-byte-identical", action="store_true")
+    identity = parser.add_mutually_exclusive_group()
+    identity.add_argument("--require-byte-identical", action="store_true")
+    identity.add_argument("--require-reference-bytes", action="store_true",
+                          help="require each candidate file to match an observed reference file exactly")
     args = parser.parse_args()
     directory = args.output_dir.resolve()
     directory.mkdir(parents=True, exist_ok=False)
     report = {"schema_version": 1, "diagnostic_only": True, "absolute_budget_unchanged": True,
               "status": "running", "warmup_per_arm": WARMUP, "iterations_per_arm": ITERATIONS,
+              "byte_identity_check": ("single_digest" if args.require_byte_identical else
+                                      "observed_reference" if args.require_reference_bytes else "report_only"),
               "baseline_ref": args.baseline_ref, "samples": [],
               "comparison_limits": [
                   "Cross-revision costs include all real producer and validation differences.",
-                  "A main/candidate ratio does not establish the cause of a f9/ba2 cross-run change.",
+                  "Same-host pairs reduce run-order drift. Measurements cover the selected fixture and host.",
                   "Independent validation is outside timing and uses each revision's own CLI/adapter.",
-                  "The additional candidate profile is outside both the budget and interleaved samples.",
+                  "Diagnostic profiles are outside both the budget and interleaved samples.",
               ]}
     try:
         if platform.system() != "Darwin":
@@ -442,8 +474,8 @@ def main() -> int:
             raise RuntimeError("candidate HEAD differs from expected SHA or tracked files are dirty")
         if not report["distinct_revisions"]:
             report["comparison_limits"].append("Both arms are the same revision; no code-change attribution is possible.")
-        report["fixture"] = str(FIXTURE)
-        report["fixture_sha256"] = checked_fixture(ROOT)
+        report["fixture"] = str(args.fixture)
+        report["fixture_sha256"] = checked_fixture(ROOT, args.fixture)
         facts = {}
         for command in (["sw_vers"], ["uname", "-m"], ["xcodebuild", "-version"],
                         ["swift", "--version"], ["cargo", "--version"], ["rustc", "--version"],
@@ -463,7 +495,7 @@ def main() -> int:
         write_report(directory, report)
         with tempfile.TemporaryDirectory(prefix="xdremux-styles-compare-") as raw:
             owned = Path(raw)
-            with reference_build(ROOT, baseline_sha, owned, directory, report) as baseline:
+            with reference_build(ROOT, baseline_sha, owned, directory, report, args.fixture) as baseline:
                 report["arms"] = {"baseline": baseline, "candidate": candidate}
                 if baseline["sha"] != baseline_sha or baseline["tracked_status"]:
                     raise RuntimeError("reference build changed its exact revision")
@@ -478,19 +510,21 @@ def main() -> int:
                     portrait = report["portrait_comparison"] = {"samples": []}
                     workloads.append(("apple-portrait", "Portrait", work, logs, portrait))
                 identity_failures = []
+                check_identity = (require_identical_outputs if args.require_byte_identical else
+                                  require_reference_outputs if args.require_reference_bytes else None)
                 for feature, label, work, logs, workload in workloads:
-                    outputs = collect(report["arms"], ROOT / FIXTURE, work, logs, workload, feature=feature)
+                    outputs = collect(report["arms"], ROOT / args.fixture, work, logs, workload, feature=feature)
                     workload["summary"] = summarize(workload)
                     workload["output_comparison"] = compare_output_hashes(workload["samples"])
                     roles = ("candidate", "baseline") if args.profile_reference else ("candidate",)
                     for role in roles:
-                        output = profile_revision(report["arms"][role], ROOT / FIXTURE, work, logs, workload,
+                        output = profile_revision(report["arms"][role], ROOT / args.fixture, work, logs, workload,
                                                   feature=feature, role=role)
-                        if args.require_byte_identical:
+                        if check_identity:
                             outputs[workload[f"{role}_profile"]["output_sha256"]] = output
-                    if args.require_byte_identical:
+                    if check_identity:
                         try:
-                            require_identical_outputs(workload, label)
+                            check_identity(workload, label)
                         except RuntimeError as error:
                             identity_failures.append(str(error))
                             workload["output_resource_manifest"] = output_resource_manifest(outputs)

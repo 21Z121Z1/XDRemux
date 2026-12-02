@@ -429,6 +429,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
         &input_path,
         &staging.path().join("source-image.jpg"),
         semantic_profile,
+        None,
     )
 }
 
@@ -439,6 +440,7 @@ pub(crate) fn prepare_staged_apple_portrait_source(
     input_path: &Path,
     source_image_path: &Path,
     semantic_profile: ApplePortraitSemanticProfile,
+    carrier_encode: Option<(&Path, f64)>,
 ) -> Result<ApplePortraitSourcePreflight> {
     let mut timing =
         crate::apple_profile::StageProfile::new("portrait_preflight", "XDREMUX_PORTRAIT_PROFILE");
@@ -625,6 +627,7 @@ pub(crate) fn prepare_staged_apple_portrait_source(
                 source_image_path,
                 &APPLE_PORTRAIT_SEMANTIC_ROLES,
                 Some(u32::from(base_orientation)),
+                carrier_encode,
             )?;
             timing.mark("vision_mattes");
             let native_person =

@@ -49,6 +49,8 @@
 
 `performance.yml` 保留自动执行的产品耗时、RSS、helper 启动次数预算及原生 release RGB8 检查。独立 codec、VideoToolbox 测量和完整的跨版本 Styles 比较改为手动重放；这些诊断补充预算检查，不替代预算检查。
 
+手动选择 `mode=paired` 时，可用公开样本 `01` 或 `02`，按指定的准确参考 SHA 对照 Portrait 和 Styles。这一模式报告相邻样本间的墙钟时间和 CPU 时间差，并要求每个候选成品与某个参考成品逐字节一致。默认的 `all` 执行原有预算和重放步骤。
+
 ### 保留性能参考值
 
 [macOS 27 预算](../../benchmarks/macos27-arm64-product-baseline.json)保留原始测量值。`apple-styles` 用例允许历史中位数和 p95 耗时的两倍，用于容纳 Linear Thumbnail 缩小前的全分辨率 HDR 重建。
