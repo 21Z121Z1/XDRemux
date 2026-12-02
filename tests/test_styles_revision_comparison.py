@@ -45,7 +45,7 @@ class StylesRevisionComparisonTests(unittest.TestCase):
             with mock.patch.object(comparison, "run_process", side_effect=run), \
                  mock.patch.object(comparison, "run_logged") as validate, redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(RuntimeError, "conversion exited 1"):
-                    comparison.profile_candidate(arm, root / "fixture", root, root, report)
+                    comparison.profile_revision(arm, root / "fixture", root, root, report)
                 validate.assert_not_called()
             saved = json.loads((root / "report.json").read_text())
             self.assertEqual(saved["candidate_profile"]["status"], "failed")
@@ -86,12 +86,34 @@ class StylesRevisionComparisonTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "profile receipt"):
                     comparison.measure(arm, root / "fixture", root / "output.heic", root, profile=True)
 
+    def test_portrait_profile_and_reference_guard_preserve_exact_bytes(self):
+        arm = {"adapter": {"path": "/adapter"}}
+        env = comparison.conversion_environment(arm, profile=True, feature="apple-portrait")
+        self.assertEqual(env["XDREMUX_PORTRAIT_PROFILE"], "1")
+        self.assertNotIn("XDREMUX_STYLES_PROFILE", env)
+        receipt = "".join(f"xdremux_portrait_profile stage={stage} seconds=0.01\n"
+                          for stage in comparison.PORTRAIT_PROFILE_STAGES)
+        profile = comparison.workload_profile(receipt, "apple-portrait")
+        self.assertEqual(len(profile["stages"]), len(comparison.PORTRAIT_PROFILE_STAGES))
+        report = {"output_comparison": comparison.compare_output_hashes([
+            {"arm": "baseline", "output_sha256": "same"},
+            {"arm": "candidate", "output_sha256": "same"},
+        ]), "candidate_profile": {"output_sha256": "same"}}
+        comparison.require_identical_outputs(report, "Portrait")
+        report["candidate_profile"]["output_sha256"] = "changed"
+        with self.assertRaisesRegex(RuntimeError, "profile differs"):
+            comparison.require_identical_outputs(report, "Portrait")
+        report["output_comparison"]["all_outputs_byte_identical"] = False
+        with self.assertRaisesRegex(RuntimeError, "candidate output differs"):
+            comparison.require_identical_outputs(report, "Portrait")
+
     def test_profile_is_candidate_only_outside_the_interleaved_summary(self):
         arm = {"cli": {"path": "/candidate/cli"}, "adapter": {"path": "/candidate/adapter"}}
         events = []
-        def measure(actual_arm, fixture, output, logs, *, profile=False):
+        def measure(actual_arm, fixture, output, logs, *, profile=False, feature):
             self.assertIs(actual_arm, arm)
             self.assertTrue(profile)
+            self.assertEqual(feature, "apple-styles")
             output.write_bytes(b"profile output")
             events.append("profile")
             return {"wall_seconds": 2, "user_seconds": 1.5, "sys_seconds": 0.2,
@@ -110,7 +132,7 @@ class StylesRevisionComparisonTests(unittest.TestCase):
             with mock.patch.object(comparison, "measure", side_effect=measure), \
                  mock.patch.object(comparison, "run_logged", side_effect=validate), \
                  mock.patch.dict(os.environ, {"XDREMUX_STYLES_PROFILE": "1"}):
-                comparison.profile_candidate(arm, root / "fixture", owned, directory, report)
+                comparison.profile_revision(arm, root / "fixture", owned, directory, report)
             self.assertEqual(events, ["profile", "validate"])
             self.assertEqual(report["samples"], [{"status": "validated"}])
             self.assertEqual(report["summary"], {"sentinel": 1})
@@ -119,7 +141,7 @@ class StylesRevisionComparisonTests(unittest.TestCase):
 
     def test_failed_profile_validation_preserves_the_original_summary(self):
         arm = {"cli": {"path": "/cli"}, "adapter": {"path": "/adapter"}}
-        def measure(arm, fixture, output, logs, *, profile=False):
+        def measure(arm, fixture, output, logs, *, profile=False, feature):
             output.write_bytes(b"profile output")
             return {"output_sha256": comparison.digest(output)}
         with tempfile.TemporaryDirectory() as raw:
@@ -129,14 +151,14 @@ class StylesRevisionComparisonTests(unittest.TestCase):
                  mock.patch.object(comparison, "run_logged", side_effect=RuntimeError("native profile rejection")), \
                  redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(RuntimeError, "native profile rejection"):
-                    comparison.profile_candidate(arm, root / "fixture", root, root, report)
+                    comparison.profile_revision(arm, root / "fixture", root, root, report)
             saved = json.loads((root / "report.json").read_text())
             self.assertEqual(saved["candidate_profile"]["status"], "validation_failed")
             self.assertEqual(saved["summary"], {"sentinel": 1})
 
     def test_profile_validation_cannot_change_the_measured_output(self):
         arm = {"cli": {"path": "/cli"}, "adapter": {"path": "/adapter"}}
-        def measure(arm, fixture, output, logs, *, profile=False):
+        def measure(arm, fixture, output, logs, *, profile=False, feature):
             output.write_bytes(b"original")
             return {"output_sha256": comparison.digest(output)}
         def validate(command, cwd, env, log, timeout):
@@ -148,7 +170,7 @@ class StylesRevisionComparisonTests(unittest.TestCase):
                  mock.patch.object(comparison, "run_logged", side_effect=validate), \
                  redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(RuntimeError, "changed the measured output"):
-                    comparison.profile_candidate(arm, root / "fixture", root, root, report)
+                    comparison.profile_revision(arm, root / "fixture", root, root, report)
             self.assertEqual(report["candidate_profile"]["status"], "validation_failed")
 
     def test_reference_build_uses_the_workflow_release_scope_and_records_features(self):
@@ -397,7 +419,7 @@ class StylesRevisionComparisonTests(unittest.TestCase):
                  mock.patch.object(comparison, "reference_build", return_value=nullcontext(arm)), \
                  mock.patch.object(comparison, "collect", side_effect=collect), \
                  mock.patch.object(comparison, "feature_graph", return_value={"sha256": "features"}), \
-                 mock.patch.object(comparison, "profile_candidate", side_effect=profile), \
+                 mock.patch.object(comparison, "profile_revision", side_effect=profile), \
                  mock.patch.object(comparison.subprocess, "check_output", return_value="toolchain"), \
                  redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 self.assertEqual(comparison.main(), 0)

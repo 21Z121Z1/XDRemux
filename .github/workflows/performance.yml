@@ -64,6 +64,14 @@ on:
       - "scripts/ci/rust/**"
       - ".github/workflows/performance.yml"
   workflow_dispatch:
+    inputs:
+      comparison_base:
+        description: Exact commit SHA for a byte-identical performance comparison
+        type: string
+      profile_reference:
+        description: Collect stage timings from the reference build too
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -235,14 +243,27 @@ jobs:
         shell: bash
         env:
           XDREMUX_PERF_PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          COMPARISON_BASE: ${{ inputs.comparison_base || '' }}
+          PROFILE_REFERENCE: ${{ inputs.profile_reference }}
         run: |
+          baseline="${XDREMUX_PERF_PR_BASE_SHA:-refs/remotes/origin/main}"
+          comparison_args=()
+          if [[ -n "$COMPARISON_BASE" ]]; then
+            [[ "$COMPARISON_BASE" =~ ^[[:xdigit:]]{40}$ ]]
+            baseline="$COMPARISON_BASE"
+            comparison_args+=(--require-byte-identical)
+          fi
+          if [[ "$PROFILE_REFERENCE" == true ]]; then
+            comparison_args+=(--profile-reference)
+          fi
           python3 scripts/performance/compare_apple_styles_revisions.py \
             --cli "$GITHUB_WORKSPACE/target/release/xdremux" \
             --apple-adapter "$XDREMUX_PERF_APPLE_ADAPTER" \
-            --baseline-ref "${XDREMUX_PERF_PR_BASE_SHA:-refs/remotes/origin/main}" \
+            --baseline-ref "$baseline" \
             --expected-head "$(git rev-parse HEAD)" \
             --include-portrait \
             --output-dir artifacts/performance/styles-revision-comparison \
+            "${comparison_args[@]}" \
             2>&1 | tee artifacts/performance/styles-revision-comparison.log
 
       - name: Write performance summary

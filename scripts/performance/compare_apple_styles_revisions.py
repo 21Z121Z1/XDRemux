@@ -31,6 +31,7 @@ WARMUP = 1
 ITERATIONS = 5
 CARGO_RELEASE_COMMAND = ["cargo", "build", "--locked", "--workspace", "--all-targets", "--release"]
 PROFILE_ENV = "XDREMUX_STYLES_PROFILE"
+PORTRAIT_PROFILE_ENV = "XDREMUX_PORTRAIT_PROFILE"
 PROFILE_STAGES = (
     "source_analysis", "base_conversion", "semantic_production", "resource_prepare",
     "scene_hdr_reconstruction", "scene_linear_area_reduction", "scene_derivation",
@@ -38,6 +39,22 @@ PROFILE_STAGES = (
     "native_style_properties", "style_assembly", "texture_generation",
     "final_validation", "publication",
 )
+PORTRAIT_PROFILE_STAGES = (
+    "input_staging", "source_preflight", "carrier_input", "carrier_encoding", "carrier_metadata",
+    "carrier_readback", "auxiliary_payloads", "auxiliary_write", "focus_metadata", "final_validation",
+    "publication",
+)
+PROFILE_DETAILS = {
+    "apple-styles": {
+        "styles_detail": ("scaffold_input", "vision_mattes", "matte_payloads", "semantic_scaffold"),
+        "styles_metadata": ("image_statistics", "light_maps", "vision_scene", "property_list"),
+        "texture": ("prepare", "infer", "statistics", "assembly", "readback"),
+    },
+    "apple-portrait": {
+        "portrait_preflight": ("source_extract", "source_properties", "focus_disparity",
+                               "prior_upsampling", "vision_mattes", "matte_render", "mask_fusion_and_metadata"),
+    },
+}
 
 
 def digest(path: Path) -> str:
@@ -175,32 +192,47 @@ def time_facts(stderr: str) -> dict:
             "sys_seconds": float(cpu[3]), "peak_rss_bytes": int(rss[1])}
 
 
-def profile_facts(stderr: str, *, require_complete: bool = True) -> list[dict]:
+def profile_facts(stderr: str, *, require_complete: bool = True, group: str = "styles",
+                  order: tuple[str, ...] = PROFILE_STAGES) -> list[dict]:
     stages = []
+    prefix = f"xdremux_{group}_profile"
     for line in stderr.splitlines():
-        if not line.startswith("xdremux_styles_profile"):
+        if not line.startswith(prefix):
             continue
-        match = re.fullmatch(r"xdremux_styles_profile stage=([a-z0-9_]+) seconds=([0-9]+(?:\.[0-9]+)?)", line)
+        match = re.fullmatch(rf"{prefix} stage=([a-z0-9_]+) seconds=([0-9]+(?:\.[0-9]+)?)", line)
         if not match or not math.isfinite(float(match[2])):
-            raise RuntimeError("malformed Styles profile receipt")
+            raise RuntimeError(f"malformed {group} profile receipt")
         stages.append({"stage": match[1], "wall_seconds": float(match[2])})
-    expected = PROFILE_STAGES if require_complete else PROFILE_STAGES[:len(stages)]
+    expected = order if require_complete else order[:len(stages)]
     if tuple(stage["stage"] for stage in stages) != expected:
-        raise RuntimeError("incomplete, duplicate, or out-of-order Styles profile receipt")
+        raise RuntimeError(f"incomplete, duplicate, or out-of-order {group} profile receipt")
     return stages
 
 
-def conversion_environment(arm: dict, *, profile: bool = False) -> dict:
+def conversion_environment(arm: dict, *, profile: bool = False, feature: str = "apple-styles") -> dict:
     env = {**os.environ, "XDREMUX_APPLE_ADAPTER": arm["adapter"]["path"]}
     env.pop(PROFILE_ENV, None)
+    env.pop(PORTRAIT_PROFILE_ENV, None)
     if profile:
-        env[PROFILE_ENV] = "1"
+        env[PROFILE_ENV if feature == "apple-styles" else PORTRAIT_PROFILE_ENV] = "1"
     return env
+
+
+def workload_profile(stderr: str, feature: str, *, require_complete: bool = True) -> dict:
+    group, stages = ("styles", PROFILE_STAGES) if feature == "apple-styles" else (
+        "portrait", PORTRAIT_PROFILE_STAGES
+    )
+    return {
+        "stages": profile_facts(stderr, require_complete=require_complete, group=group, order=stages),
+        "details": {group: profile_facts(stderr, require_complete=require_complete, group=group, order=order)
+                    for group, order in PROFILE_DETAILS[feature].items()
+                    if f"xdremux_{group}_profile stage=" in stderr},
+    }
 
 
 def measure(arm: dict, fixture: Path, output: Path, logs: Path, *,
             profile: bool = False, feature: str = "apple-styles") -> dict:
-    env = conversion_environment(arm, profile=profile)
+    env = conversion_environment(arm, profile=profile, feature=feature)
     command = [str(TIME), "-l", arm["cli"]["path"], "convert", "--input", str(fixture),
                "--output", str(output), f"--{feature}"]
     label = "Styles" if feature == "apple-styles" else "Portrait"
@@ -216,7 +248,7 @@ def measure(arm: dict, fixture: Path, output: Path, logs: Path, *,
     result = {"wall_seconds": elapsed, **time_facts(stderr),
               "output_bytes": output.stat().st_size, "output_sha256": digest(output)}
     if profile:
-        result["stages"] = profile_facts(stderr)
+        result.update(workload_profile(stderr, feature))
     return result
 
 
@@ -264,22 +296,23 @@ def collect(arms: dict, fixture: Path, owned: Path, directory: Path, report: dic
         write_report(directory, report)
 
 
-def profile_candidate(arm: dict, fixture: Path, owned: Path, directory: Path, report: dict) -> None:
-    logs = directory / "candidate-profile"
-    work = owned / "candidate-profile-output"
+def profile_revision(arm: dict, fixture: Path, owned: Path, directory: Path, report: dict, *,
+                     feature: str = "apple-styles", role: str = "candidate") -> None:
+    logs = directory / f"{role}-profile"
+    work = owned / f"{role}-profile-output"
     logs.mkdir(); work.mkdir()
-    output = work / "styles.heic"
-    row = {"arm": "candidate", "status": "running", "logs": logs.name,
+    styles = feature == "apple-styles"
+    output = work / ("styles.heic" if styles else "portrait.heic")
+    row = {"arm": role, "status": "running", "logs": logs.name,
            "outside_budget_and_comparison_samples": True,
-           "limits": "One candidate-only diagnostic conversion; no baseline stage comparison. "
-                     "The two scene detail spans overlap scene_derivation; do not add them to stage totals."}
-    report["candidate_profile"] = row
+           "limits": "Single diagnostic conversion. Nested spans overlap their parent stages."}
+    report[f"{role}_profile"] = row
     write_report(directory, report)
     try:
-        row.update(measure(arm, fixture, output, logs, profile=True))
+        row.update(measure(arm, fixture, output, logs, profile=True, feature=feature))
         row["status"] = "converted"
         write_report(directory, report)
-        run_logged([arm["cli"]["path"], "validate", str(output), "--apple-styles"],
+        run_logged([arm["cli"]["path"], "validate", str(output), "--apple-styles" if styles else "--semantic"],
                    ROOT, conversion_environment(arm), logs / "validate.log", 300)
         if digest(output) != row["output_sha256"]:
             raise RuntimeError("profile validation changed the measured output bytes")
@@ -289,7 +322,9 @@ def profile_candidate(arm: dict, fixture: Path, owned: Path, directory: Path, re
         if stderr_log.is_file():
             stderr = stderr_log.read_text()
             try:
-                row["partial_stages"] = profile_facts(stderr, require_complete=False)
+                partial = workload_profile(stderr, feature, require_complete=False)
+                row["partial_stages"] = partial["stages"]
+                row["partial_details"] = partial["details"]
             except RuntimeError as receipt_error:
                 row["profile_receipt_error"] = str(receipt_error)
             try:
@@ -297,7 +332,7 @@ def profile_candidate(arm: dict, fixture: Path, owned: Path, directory: Path, re
             except RuntimeError:
                 pass
         write_report(directory, report)
-        print(json.dumps({"candidate_profile": row}, indent=2), flush=True)
+        print(json.dumps({f"{role}_profile": row}, indent=2), flush=True)
         raise
     row["status"] = "validated"
     write_report(directory, report)
@@ -329,6 +364,15 @@ def compare_output_hashes(samples: list[dict]) -> dict:
     )}
 
 
+def require_identical_outputs(report: dict, feature: str) -> None:
+    comparison = report["output_comparison"]
+    if not comparison["all_outputs_byte_identical"]:
+        raise RuntimeError(f"{feature} candidate output differs from the reference bytes")
+    for arm in ("baseline", "candidate"):
+        if (profile := report.get(f"{arm}_profile")) and profile["output_sha256"] not in comparison["sha256"][arm]:
+            raise RuntimeError(f"{feature} {arm} profile differs from the timed output bytes")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
@@ -338,6 +382,8 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--include-portrait", action="store_true",
                         help="interleave the Apple Portrait workload using the same two builds")
+    parser.add_argument("--profile-reference", action="store_true")
+    parser.add_argument("--require-byte-identical", action="store_true")
     args = parser.parse_args()
     directory = args.output_dir.resolve()
     directory.mkdir(parents=True, exist_ok=False)
@@ -393,7 +439,11 @@ def main() -> int:
                 collect(report["arms"], ROOT / FIXTURE, owned, directory, report)
                 report["summary"] = summarize(report)
                 report["output_comparison"] = compare_output_hashes(report["samples"])
-                profile_candidate(candidate, ROOT / FIXTURE, owned, directory, report)
+                profile_revision(candidate, ROOT / FIXTURE, owned, directory, report)
+                if args.profile_reference:
+                    profile_revision(baseline, ROOT / FIXTURE, owned, directory, report, role="baseline")
+                if args.require_byte_identical:
+                    require_identical_outputs(report, "Styles")
                 if args.include_portrait:
                     logs, work = directory / "portrait", owned / "portrait"
                     logs.mkdir()
@@ -404,12 +454,20 @@ def main() -> int:
                     portrait["summary"] = summarize(portrait)
                     portrait["output_comparison"] = compare_output_hashes(portrait["samples"])
                     write_report(logs, portrait)
+                    profile_revision(candidate, ROOT / FIXTURE, work, logs, portrait, feature="apple-portrait")
+                    if args.profile_reference:
+                        profile_revision(baseline, ROOT / FIXTURE, work, logs, portrait,
+                                         feature="apple-portrait", role="baseline")
+                    if args.require_byte_identical:
+                        require_identical_outputs(portrait, "Portrait")
         report["status"] = "completed"
         result = {key: report[key] for key in ("distinct_revisions", "diagnostic_only", "summary",
                                               "output_comparison", "candidate_profile")}
+        if args.profile_reference:
+            result["baseline_profile"] = report["baseline_profile"]
         if args.include_portrait:
             result["portrait_comparison"] = {
-                key: portrait[key] for key in ("summary", "output_comparison")
+                key: value for key, value in portrait.items() if key != "samples"
             }
         print(json.dumps(result, indent=2))
         return 0

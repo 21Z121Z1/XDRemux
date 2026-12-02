@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::time::Instant;
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -25,6 +24,7 @@ use xdremux_hdr::{area_resize_linear_rgb, SceneLinearRgb};
 use xdremux_hdr::{iso_gain_application_for_alternate, reconstruct_scene_linear_hdr, GainMapCodes};
 
 use crate::apple_adapter::{AppleAdapterClient, AppleVideoToolboxMain10Encode};
+use crate::apple_profile::StageProfile;
 use crate::{
     publication_parent, AtomicFilePublisher, PhotographicStylesFileReceipt, PortableRuntime,
     Result, RuntimeError,
@@ -43,22 +43,6 @@ const STYLE_DELTA_ROWS_LANDSCAPE: u32 = 5;
 const STYLE_DELTA_COLUMNS_LANDSCAPE: u32 = 6;
 const STYLE_DELTA_ROWS_PORTRAIT: u32 = 6;
 const STYLE_DELTA_COLUMNS_PORTRAIT: u32 = 5;
-
-fn profile_start() -> Option<Instant> {
-    std::env::var("XDREMUX_STYLES_PROFILE")
-        .is_ok_and(|value| value == "1")
-        .then(Instant::now)
-}
-
-fn profile_stage(profile: &mut Option<Instant>, stage: &'static str) {
-    if let Some(started) = profile {
-        eprintln!(
-            "xdremux_styles_profile stage={stage} seconds={:.9}",
-            started.elapsed().as_secs_f64()
-        );
-        *started = Instant::now();
-    }
-}
 
 // Apple ImageIO accepts the Styles auxiliary graph only when these resources
 // use the Main10 4:2:0 contract. These bytes are the checked-in neutral Style
@@ -122,7 +106,7 @@ pub(crate) fn convert_file(
     source: &[u8],
     output: impl AsRef<Path>,
 ) -> Result<PhotographicStylesFileReceipt> {
-    let mut profile = profile_start();
+    let mut profile = StageProfile::new("styles", "XDREMUX_STYLES_PROFILE");
     let output = output.as_ref();
     let parent = publication_parent(output);
     if !parent.is_dir() {
@@ -132,7 +116,7 @@ pub(crate) fn convert_file(
         ));
     }
     let prepared = runtime.analyze_proxdr(source)?;
-    profile_stage(&mut profile, "source_analysis");
+    profile.mark("source_analysis");
 
     let staging = tempfile::Builder::new()
         .prefix(".xdremux-styles-")
@@ -181,7 +165,7 @@ pub(crate) fn convert_file(
             })
         })
         .transpose()?;
-    profile_stage(&mut profile, "base_conversion");
+    profile.mark("base_conversion");
     let adapter = AppleAdapterClient::new(executable.as_ref().to_path_buf());
     let result: Result<Vec<u8>> = (|| {
         let assembled = assemble_on_base(
@@ -214,10 +198,10 @@ pub(crate) fn convert_file(
     }
     let assembled = result?;
 
-    profile_stage(&mut profile, "final_validation");
+    profile.mark("final_validation");
     let mut publisher = AtomicFilePublisher::new(output.to_path_buf());
     let published = publisher.publish_bytes(assembled)?;
-    profile_stage(&mut profile, "publication");
+    profile.mark("publication");
     Ok(PhotographicStylesFileReceipt { output: published })
 }
 
@@ -250,7 +234,7 @@ pub(crate) fn build_live_still(
             maximum_stops: maximum_stops as f32,
         },
         staging,
-        &mut None,
+        &mut StageProfile::disabled("styles"),
     )
 }
 
@@ -259,8 +243,9 @@ fn assemble_on_base(
     adapter: &AppleAdapterClient,
     carrier: StyleCarrier<'_>,
     staging: &Path,
-    profile: &mut Option<Instant>,
+    profile: &mut StageProfile,
 ) -> Result<Vec<u8>> {
+    let mut detail = StageProfile::new("styles_detail", "XDREMUX_STYLES_PROFILE");
     let base_path = staging.join("base.heic");
     let semantic_scaffold_path = staging.join("semantic-scaffold.heic");
     fs::write(&base_path, carrier.bytes)
@@ -279,11 +264,13 @@ fn assemble_on_base(
         storage_orientation,
         SEMANTIC_MATTE_MAX_SIZE,
     )?;
+    detail.mark("scaffold_input");
     let semantic_masks = adapter.vision_semantic_mattes(
         &base_path,
         &APPLE_PHOTOGRAPHIC_STYLES_SEMANTIC_ROLES,
         None,
     )?;
+    detail.mark("vision_mattes");
     let mut semantic_payloads = Vec::with_capacity(APPLE_PHOTOGRAPHIC_STYLES_SEMANTIC_ROLES.len());
     for role in APPLE_PHOTOGRAPHIC_STYLES_SEMANTIC_ROLES {
         let matte = semantic_masks.get(&role).ok_or_else(|| {
@@ -314,6 +301,7 @@ fn assemble_on_base(
         };
         semantic_payloads.push(payload);
     }
+    detail.mark("matte_payloads");
 
     let maker_apple = apple_style_maker_apple_dictionary();
     adapter.imageio_write_auxiliary_with_properties(
@@ -331,7 +319,8 @@ fn assemble_on_base(
         APPLE_PHOTOGRAPHIC_STYLES_SEMANTIC_ROLES.len(),
     )
     .map_err(|error| RuntimeError::external("Photographic Styles semantic graph", error))?;
-    profile_stage(profile, "semantic_production");
+    detail.mark("semantic_scaffold");
+    profile.mark("semantic_production");
     runtime
         .heif
         .extract_primary_hevc_resource(&semantic_base)
@@ -342,14 +331,14 @@ fn assemble_on_base(
     xdremux_heif::validate_gain_map_structure(&semantic_base).map_err(|error| {
         RuntimeError::external("Photographic Styles source Gain Map structure", error)
     })?;
-    profile_stage(profile, "resource_prepare");
+    profile.mark("resource_prepare");
     let pair = match carrier.scene {
         Some(scene) => scene,
         None => scene_linear_pair(adapter, &semantic_base, staging, LINEAR_THUMBNAIL_MAX_SIZE)?,
     };
     let scene_rasters =
         derive_style_scene_from_pair(pair, carrier.maximum_stops, LINEAR_THUMBNAIL_MAX_SIZE)?;
-    profile_stage(profile, "scene_derivation");
+    profile.mark("scene_derivation");
     let display_thumbnail = linear_thumbnail_raster(&scene_rasters)?;
     let (width, height, data) = xdremux_codec::undo_heif_rgb16(
         &display_thumbnail.data,
@@ -379,12 +368,14 @@ fn assemble_on_base(
         &linear_thumbnail_raster,
         LINEAR_THUMBNAIL_QUALITY,
     )?;
-    profile_stage(profile, "thumbnail_encode");
+    profile.mark("thumbnail_encode");
 
     let style_data = source_derived_style_data(&scene_rasters)?;
-    profile_stage(profile, "key1_fit");
+    profile.mark("key1_fit");
+    let mut details = StageProfile::new("styles_metadata", "XDREMUX_STYLES_PROFILE");
     let global_tone_curve = scene_rasters.global_tone_curve.data.clone();
     let statistics = style_scene_statistics(&scene_rasters, &semantic_masks)?;
+    details.mark("image_statistics");
     let storage_orientation = u8::try_from(storage_orientation).map_err(|_| {
         RuntimeError::new(
             "Photographic Styles light map",
@@ -408,7 +399,9 @@ fn assemble_on_base(
         storage_orientation,
     })
     .map_err(|error| RuntimeError::external("Photographic Styles linear light map", error))?;
+    details.mark("light_maps");
     let scene_scores = adapter.vision_scene_scores(&base_path)?;
+    details.mark("vision_scene");
     let scene_decision = resolve_apple_style_scene_type(scene_scores)
         .map_err(|error| RuntimeError::external("Photographic Styles scene policy", error))?;
     let person = semantic_masks.get(&xdremux_engine::AppleSemanticRole::Person);
@@ -443,13 +436,14 @@ fn assemble_on_base(
         face_exposure_boost,
     })
     .map_err(|error| RuntimeError::external("Photographic Styles metadata", error))?;
-    profile_stage(profile, "style_metadata");
+    details.mark("property_list");
+    profile.mark("style_metadata");
 
     // Validate the exact Rust-owned key-1 resource at the private consumer
     // boundary before assembling the final file. The adapter cannot choose
     // style data or alter the property-list policy.
     adapter.semantic_style_properties_facts(&style_properties, &style_data)?;
-    profile_stage(profile, "native_style_properties");
+    profile.mark("native_style_properties");
 
     let (style_delta_payload, style_delta_hvcc) = verified_neutral_style_delta()?;
 
@@ -475,9 +469,9 @@ fn assemble_on_base(
     let styles_path = staging.join("styles-for-texture.heic");
     fs::write(&styles_path, &assembled)
         .map_err(|error| RuntimeError::external("Texture source staging", error))?;
-    profile_stage(profile, "style_assembly");
+    profile.mark("style_assembly");
     let assembled = crate::apple_texture::generate(adapter, &styles_path, &assembled, staging)?;
-    profile_stage(profile, "texture_generation");
+    profile.mark("texture_generation");
     xdremux_heif::validate_gain_map_structure(&assembled).map_err(|error| {
         RuntimeError::external("Photographic Styles HDR structural validation", error)
     })?;
@@ -753,7 +747,7 @@ fn derive_style_scene(
         RasterPixelFormat::Mono8 => 1,
         RasterPixelFormat::Rgb8 => 3,
     };
-    let mut reconstruction_profile = profile_start();
+    let mut reconstruction_profile = StageProfile::new("styles", "XDREMUX_STYLES_PROFILE");
     let full_hdr = reconstruct_scene_linear_hdr(
         &full_sdr,
         GainMapCodes {
@@ -773,7 +767,7 @@ fn derive_style_scene(
         &application,
     )
     .map_err(|error| RuntimeError::external("Photographic Styles source Gain Map", error))?;
-    profile_stage(&mut reconstruction_profile, "scene_hdr_reconstruction");
+    reconstruction_profile.mark("scene_hdr_reconstruction");
     let gain_map_maximum_stops = scale
         .per_channel_gain_map_max
         .iter()
@@ -949,7 +943,7 @@ pub(crate) fn scene_linear_pair(
     staging: &Path,
     maximum_edge: u32,
 ) -> Result<SceneLinearPair> {
-    let mut reconstruction_profile = profile_start();
+    let mut reconstruction_profile = StageProfile::new("styles", "XDREMUX_STYLES_PROFILE");
     let geometry = xdremux_heif::primary_coded_geometry(source)
         .map_err(|error| RuntimeError::external("scene color management", error))?;
     let (width, height) = if geometry.quarter_turns_ccw & 1 == 1 {
@@ -982,7 +976,7 @@ pub(crate) fn scene_linear_pair(
             ));
         }
     }
-    profile_stage(&mut reconstruction_profile, "scene_hdr_reconstruction");
+    reconstruction_profile.mark("scene_hdr_reconstruction");
     let read = |name: &str| -> Result<SceneLinearRgb> {
         let bytes = fs::read(work.path().join(name))
             .map_err(|error| RuntimeError::external("scene color management pixels", error))?;
@@ -992,7 +986,7 @@ pub(crate) fn scene_linear_pair(
     };
     let sdr = read("published_sdr.f32")?;
     let hdr = read("published_hdr.f32")?;
-    profile_stage(&mut reconstruction_profile, "scene_linear_area_reduction");
+    reconstruction_profile.mark("scene_linear_area_reduction");
     Ok(SceneLinearPair {
         width: sdr.width,
         height: sdr.height,

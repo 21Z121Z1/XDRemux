@@ -27,6 +27,7 @@ pub(super) fn generate(
     source: &[u8],
     staging: &Path,
 ) -> Result<Vec<u8>> {
+    let mut timing = crate::apple_profile::StageProfile::new("texture", "XDREMUX_STYLES_PROFILE");
     let root = staging.join("texture");
     fs::create_dir(&root).map_err(|e| RuntimeError::external("Texture staging", e))?;
     let prepared = adapter.texture_prepare(TexturePrepareRequest {
@@ -35,9 +36,11 @@ pub(super) fn generate(
         directory: &root,
         max_dimension: APPLE_TEXTURE_ANALYSIS_MAX_DIMENSION,
     })?;
+    timing.mark("prepare");
     let inference = adapter.texture_infer(TextureInferRequest {
         prepared: &prepared,
     })?;
+    timing.mark("infer");
     let mut people = Vec::new();
     let mut keys = BTreeSet::new();
     let mut roles = BTreeSet::new();
@@ -76,6 +79,7 @@ pub(super) fn generate(
         person.bind_instance(&observation.instance_key);
         people.push(person);
     }
+    timing.mark("statistics");
     let masks = inference.masks()?;
     let masks: Vec<_> = masks
         .iter()
@@ -91,12 +95,14 @@ pub(super) fn generate(
     let final_path = root.join("final.heic");
     fs::write(&final_path, &assembled)
         .map_err(|e| RuntimeError::external("Texture final staging", e))?;
+    timing.mark("assembly");
     adapter.texture_readback(TextureReadbackRequest {
         input: &final_path,
         contents: &assembled,
         directory: &root,
         expected_people: &people,
     })?;
+    timing.mark("readback");
     Ok(assembled)
 }
 

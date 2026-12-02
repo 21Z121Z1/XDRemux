@@ -416,10 +416,13 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
     input: &[u8],
     semantic_profile: ApplePortraitSemanticProfile,
 ) -> Result<ApplePortraitSourcePreflight> {
+    let mut timing =
+        crate::apple_profile::StageProfile::new("portrait_preflight", "XDREMUX_PORTRAIT_PROFILE");
     let source = extract_oppo_portrait_source(input)
         .map_err(|error| RuntimeError::external("OPPO Portrait source extraction", error))?;
     let split = split_portrait_source_image(&source.source_image)?;
     let depth = decode_oppo_portrait_depth(&source.compressed_depth)?;
+    timing.mark("source_extract");
 
     let mut source_image_file = tempfile::Builder::new()
         .prefix("xdremux-portrait-src-")
@@ -476,6 +479,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
             ),
         ));
     }
+    timing.mark("source_properties");
 
     let physical_focal_length_mm = positive(
         input_properties.focal_length_mm,
@@ -546,6 +550,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
         depth.header.disparity_exponentiation,
     )
     .map_err(|error| RuntimeError::external("Apple Portrait disparity", error))?;
+    timing.mark("focus_disparity");
 
     let target_width = split.base_width / 2;
     let target_height = split.base_height / 2;
@@ -598,6 +603,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
     } else {
         None
     };
+    timing.mark("prior_upsampling");
 
     let (
         portrait_effects_matte,
@@ -616,6 +622,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
                 &APPLE_PORTRAIT_SEMANTIC_ROLES,
                 Some(u32::from(base_orientation)),
             )?;
+            timing.mark("vision_mattes");
             let native_person =
                 vision_masks
                     .remove(&AppleSemanticRole::Person)
@@ -651,6 +658,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
             let rendered_hair = render_role(AppleSemanticRole::Hair)?;
             let rendered_teeth = render_role(AppleSemanticRole::Teeth)?;
             let rendered_glasses = render_role(AppleSemanticRole::Glasses)?;
+            timing.mark("matte_render");
 
             let person_fusion =
                 fuse_apple_portrait_person_mask(&rendered_person, subject_prior.as_ref()).map_err(
@@ -689,6 +697,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
         input_properties.f_number,
         base_properties.f_number,
     );
+    timing.mark("mask_fusion_and_metadata");
 
     Ok(ApplePortraitSourcePreflight {
         base_jpeg: split.base_jpeg,
