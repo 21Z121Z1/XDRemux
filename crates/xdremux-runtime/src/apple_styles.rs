@@ -130,6 +130,7 @@ pub(crate) fn convert_file(
             source,
             &prepared,
             xdremux_engine::ConversionRequest::default(),
+            true,
             |_| {},
         )?
         .bytes;
