@@ -1,7 +1,10 @@
-"""Score an upright L8 observation against an aligned Vision reference PNG."""
+"""Score an upright L8 observation against an aligned Vision reference PNG or the Apple adapter."""
 
 import argparse
+import hashlib
 import json
+import subprocess
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +26,10 @@ def read_l8(path: Path, grid: tuple[int, int] | None = None) -> np.ndarray:
 def compare(candidate: Path, reference: Path) -> dict:
     observed = read_l8(candidate)
     expected = read_l8(reference, observed.shape[::-1])
+    return score(observed, expected)
+
+
+def score(observed: np.ndarray, expected: np.ndarray) -> dict:
     predicted_foreground = observed >= 128
     reference_foreground = expected >= 128
     union = np.count_nonzero(predicted_foreground | reference_foreground)
@@ -41,12 +48,78 @@ def compare(candidate: Path, reference: Path) -> dict:
     }
 
 
+def compare_with_adapter(bundle: Path, preview: Path, adapter: Path) -> dict:
+    manifest = json.loads((bundle / "observations.json").read_text(encoding="utf-8"))
+    encoded = preview.read_bytes()
+    digest = hashlib.sha256(encoded).hexdigest()
+    if manifest.get("schema_version") != 1 or digest != manifest.get("preview_sha256"):
+        raise ValueError("bundle schema or preview hash does not match")
+    observations = manifest["observations"]
+    roles = [role for role in ("person", "sky", "skin", "hair") if role in observations]
+    if not {"person", "sky"}.issubset(roles):
+        raise ValueError("bundle must include person and sky")
+    with tempfile.TemporaryDirectory(prefix="xdremux-vision-") as staging:
+        directory = Path(staging)
+        staged_preview = directory / ("preview" + preview.suffix)
+        staged_preview.write_bytes(encoded)
+        output = directory / "masks"
+        request = {
+            "schema_version": 2,
+            "operation": "vision-semantic-mattes",
+            "input_path": str(staged_preview),
+            "output_path": str(output),
+            "roles": roles,
+        }
+        completed = subprocess.run(
+            [str(adapter.resolve())], input=json.dumps(request), text=True,
+            stdout=subprocess.PIPE, check=True, timeout=180,
+        )
+        response = json.loads(completed.stdout)
+        masks = response["semantic_masks"]
+        if (response.get("schema_version") != 2 or len(masks) != len(roles)
+                or {mask["role"] for mask in masks} != set(roles)):
+            raise ValueError("adapter response schema or role set does not match")
+        scores = {}
+        for mask in masks:
+            role = mask["role"]
+            width, height = mask["width"], mask["height"]
+            if (type(width) is not int or type(height) is not int
+                    or min(width, height) <= 0 or width * height > 128 * 1024 * 1024
+                    or mask["pixel_format"] != int.from_bytes(b"L008", "big")):
+                raise ValueError(f"invalid Vision L8 geometry or format for {role}")
+            raw = output / f"{role}.l8"
+            if raw.stat().st_size != width * height:
+                raise ValueError(f"wrong Vision L8 byte count for {role}")
+            reference = directory / f"{role}.png"
+            Image.frombytes("L", (width, height), raw.read_bytes()).save(reference)
+            candidate = bundle / f"{role}.png"
+            if hashlib.sha256(candidate.read_bytes()).hexdigest() != observations[role]["sha256"]:
+                raise ValueError(f"candidate hash does not match for {role}")
+            scores[role] = {
+                "vision_request_class": mask["request_class"],
+                "vision_revision": mask["revision"],
+                "vision_width": width,
+                "vision_height": height,
+                "metrics": compare(candidate, reference),
+            }
+    return {
+        "preview_sha256": digest,
+        "model_sha256": manifest["model_sha256"],
+        "roles": scores,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("candidate", type=Path)
-    parser.add_argument("reference", type=Path)
+    parser.add_argument("candidate", type=Path, help="candidate PNG or observation bundle")
+    parser.add_argument("reference", type=Path, help="reference PNG or original preview")
+    parser.add_argument("--apple-adapter", type=Path)
     args = parser.parse_args()
-    print(json.dumps(compare(args.candidate, args.reference), indent=2))
+    if args.apple_adapter:
+        report = compare_with_adapter(args.candidate, args.reference, args.apple_adapter)
+    else:
+        report = compare(args.candidate, args.reference)
+    print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":

@@ -38,12 +38,15 @@ The OPPO preview was generated with ImageMagick using the first image, `-auto-or
 
 ## Compare with Apple
 
-On an arm64 macOS 27 host, run the existing Apple adapter's `vision-semantic-mattes` operation on the **same RGB preview**, requesting `person` and `sky`, plus `skin` and `hair` when comparing the optional pass. The one-shot adapter takes a schema-2 JSON request on stdin with `operation`, `input_path`, `output_path`, and `roles`. Save the response and use its per-role width and height to reshape each packed L8 file into a single-channel PNG. Use full-frame, display-upright references with corresponding image corners.
+On an arm64 macOS 27 host, give the comparator the observation bundle, the original RGB preview, and the compiled Apple adapter. The comparator checks the preview hash and asks Vision for the same roles represented in the bundle. It validates each packed L8 response and reports the Vision request class, revision and geometry alongside the scores.
 
 ```sh
 python -m research.portable_photo.compare \
-  /tmp/samsung-observations/person.png /path/to/vision/person.png
+  /tmp/samsung-observations fixtures/motion-photo/samsung/jpeg-ultrahdr-01.jpg \
+  --apple-adapter /path/to/xdremux-apple-adapter
 ```
+
+To score an existing full-frame upright Vision PNG, give the comparator the candidate PNG and the reference PNG as positional arguments.
 
 The comparison reports soft absolute error and IoU at 128. Two empty foregrounds have undefined IoU. A promotion decision also needs edge accuracy around hair and gaps, small and multiple people, difficult skies, all orientation cases, and comparison of the rendered Portrait blur and Styles edits in Photos. Compare relative depth ordering before fitting any calibration, and keep calibrated-source depth as a separate baseline.
 
