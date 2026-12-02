@@ -596,21 +596,16 @@ impl PortableRuntime {
         timing.mark("input_staging");
 
         let adapter = apple_adapter::AppleAdapterClient::new(executable.as_ref().to_path_buf());
-        let preflight =
-            oppo_portrait::prepare_apple_portrait_source_with_profile(&adapter, source, profile)?;
+        let source_image_path = staging.path().join("source-image.jpg");
+        let preflight = oppo_portrait::prepare_staged_apple_portrait_source(
+            &adapter,
+            source,
+            &input_path,
+            &source_image_path,
+            profile,
+        )?;
         timing.mark("source_preflight");
         let expected_gain_map = preflight.gain_map;
-        let mut source_image = preflight.base_jpeg.clone();
-        source_image.extend_from_slice(&preflight.gain_map_jpeg);
-        if source_image.is_empty() {
-            return Err(RuntimeError::new(
-                "Apple Portrait source",
-                "extracted adjacent base/Gain Map JPEG source is empty",
-            ));
-        }
-        let source_image_path = staging.path().join("source-image.jpg");
-        fs::write(&source_image_path, source_image)
-            .map_err(|error| RuntimeError::external("Apple Portrait source staging", error))?;
         timing.mark("carrier_input");
 
         let carrier_path = staging.path().join("carrier.heic");
@@ -710,15 +705,28 @@ impl PortableRuntime {
         Observe: FnMut(ExecutionStage),
     {
         let prepared = self.analyze_proxdr(source)?;
+        self.convert_prepared_proxdr_bytes(source, &prepared, request, observe)
+    }
+
+    fn convert_prepared_proxdr_bytes<Observe>(
+        &self,
+        source: &[u8],
+        prepared: &PreparedProXdr,
+        request: ConversionRequest,
+        observe: Observe,
+    ) -> Result<ByteConversionReceipt>
+    where
+        Observe: FnMut(ExecutionStage),
+    {
         let capabilities = self.capability_inventory()?;
         let mut builder = ProXdrArtifactBuilder {
             source,
-            prepared: &prepared,
+            prepared,
             jpeg: &self.jpeg,
             heif: &self.heif,
         };
         let mut validator = IsoGainMapValidator {
-            expected_gain_map: Some(planned_gain_map_metadata(&prepared)?),
+            expected_gain_map: Some(planned_gain_map_metadata(prepared)?),
         };
         let mut publisher = MemoryPublisher;
         let receipt = execute_conversion(

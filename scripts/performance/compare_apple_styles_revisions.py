@@ -25,6 +25,9 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from scripts.diagnostics.inspect_oppo_heif import inspect
+
 FIXTURE = Path("fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic")
 TIME = Path("/usr/bin/time")
 WARMUP = 1
@@ -253,7 +256,7 @@ def measure(arm: dict, fixture: Path, output: Path, logs: Path, *,
 
 
 def collect(arms: dict, fixture: Path, owned: Path, directory: Path, report: dict, *,
-            feature: str = "apple-styles") -> None:
+            feature: str = "apple-styles") -> dict[str, Path]:
     outputs = []
     styles = feature == "apple-styles"
     validation = "--apple-styles" if styles else "--semantic"
@@ -294,10 +297,11 @@ def collect(arms: dict, fixture: Path, owned: Path, directory: Path, report: dic
             raise
         row["status"] = "validated"
         write_report(directory, report)
+    return {row["output_sha256"]: output for _, output, _, row in outputs}
 
 
 def profile_revision(arm: dict, fixture: Path, owned: Path, directory: Path, report: dict, *,
-                     feature: str = "apple-styles", role: str = "candidate") -> None:
+                     feature: str = "apple-styles", role: str = "candidate") -> Path:
     logs = directory / f"{role}-profile"
     work = owned / f"{role}-profile-output"
     logs.mkdir(); work.mkdir()
@@ -336,6 +340,7 @@ def profile_revision(arm: dict, fixture: Path, owned: Path, directory: Path, rep
         raise
     row["status"] = "validated"
     write_report(directory, report)
+    return output
 
 
 def summarize(report: dict) -> dict:
@@ -362,6 +367,32 @@ def compare_output_hashes(samples: list[dict]) -> dict:
     return {"sha256": hashes, "all_outputs_byte_identical": (
         len(hashes["baseline"]) == 1 and hashes["baseline"] == hashes["candidate"]
     )}
+
+
+def output_resource_manifest(outputs: dict[str, Path]) -> dict:
+    manifests = {}
+    for checksum, path in sorted(outputs.items()):
+        try:
+            data = inspect(path)
+        except (ValueError, IndexError, OSError) as error:
+            manifests[checksum] = {"inspection_error": type(error).__name__}
+            continue
+        # Only describe resource relationships, sizes, and digests. The inspector
+        # also extracts payload prefixes, which must stay off the artifact.
+        manifests[checksum] = {
+            "size": data["file"]["size"],
+            "primary_item": data["primary_item"],
+            "top_level": data["top_level"],
+            "meta_children": data["meta_children"],
+            "items": [{key: item[key] for key in ("id", "type", "payload_length", "payload_sha256")}
+                      for item in data["items"]],
+            "properties": [{key: prop[key] for key in ("index", "type", "size", "sha256")}
+                           for prop in data["properties"]],
+            "references": data["references"],
+            "associations": data["associations"],
+            "extension_tail": {key: data["extension_tail"][key] for key in ("offset", "length", "sha256")},
+        }
+    return manifests
 
 
 def require_identical_outputs(report: dict, feature: str) -> None:
@@ -436,30 +467,33 @@ def main() -> int:
                 if baseline["fixture_sha256"] != report["fixture_sha256"]:
                     raise RuntimeError("reference and candidate fixture identities differ")
                 print(json.dumps({"arms": report["arms"]}, indent=2), flush=True)
-                collect(report["arms"], ROOT / FIXTURE, owned, directory, report)
-                report["summary"] = summarize(report)
-                report["output_comparison"] = compare_output_hashes(report["samples"])
-                profile_revision(candidate, ROOT / FIXTURE, owned, directory, report)
-                if args.profile_reference:
-                    profile_revision(baseline, ROOT / FIXTURE, owned, directory, report, role="baseline")
-                if args.require_byte_identical:
-                    require_identical_outputs(report, "Styles")
+                workloads = [("apple-styles", "Styles", owned, directory, report)]
                 if args.include_portrait:
                     logs, work = directory / "portrait", owned / "portrait"
                     logs.mkdir()
                     work.mkdir()
                     portrait = report["portrait_comparison"] = {"samples": []}
-                    collect(report["arms"], ROOT / FIXTURE, work, logs, portrait,
-                            feature="apple-portrait")
-                    portrait["summary"] = summarize(portrait)
-                    portrait["output_comparison"] = compare_output_hashes(portrait["samples"])
-                    write_report(logs, portrait)
-                    profile_revision(candidate, ROOT / FIXTURE, work, logs, portrait, feature="apple-portrait")
-                    if args.profile_reference:
-                        profile_revision(baseline, ROOT / FIXTURE, work, logs, portrait,
-                                         feature="apple-portrait", role="baseline")
+                    workloads.append(("apple-portrait", "Portrait", work, logs, portrait))
+                identity_failures = []
+                for feature, label, work, logs, workload in workloads:
+                    outputs = collect(report["arms"], ROOT / FIXTURE, work, logs, workload, feature=feature)
+                    workload["summary"] = summarize(workload)
+                    workload["output_comparison"] = compare_output_hashes(workload["samples"])
+                    roles = ("candidate", "baseline") if args.profile_reference else ("candidate",)
+                    for role in roles:
+                        output = profile_revision(report["arms"][role], ROOT / FIXTURE, work, logs, workload,
+                                                  feature=feature, role=role)
+                        if args.require_byte_identical:
+                            outputs[workload[f"{role}_profile"]["output_sha256"]] = output
                     if args.require_byte_identical:
-                        require_identical_outputs(portrait, "Portrait")
+                        try:
+                            require_identical_outputs(workload, label)
+                        except RuntimeError as error:
+                            identity_failures.append(str(error))
+                            workload["output_resource_manifest"] = output_resource_manifest(outputs)
+                    write_report(logs, workload)
+                if identity_failures:
+                    raise RuntimeError(". ".join(identity_failures))
         report["status"] = "completed"
         result = {key: report[key] for key in ("distinct_revisions", "diagnostic_only", "summary",
                                               "output_comparison", "candidate_profile")}

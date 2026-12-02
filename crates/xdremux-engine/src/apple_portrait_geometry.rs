@@ -597,11 +597,16 @@ pub fn build_apple_portrait_disparity(
     let far = 0.0_f32;
     let span = 255.0_f32 * rank_disparity_scale;
     let near = far + span;
-    let mut pixels_le_f16 = Vec::with_capacity(expected.saturating_mul(2));
-    for rank in ranks {
-        let normalized_rank = (f32::from(*rank) / 255.0).powf(f32::from(exponentiation));
+    // The input has only 256 possible ranks. Quantize the original expression
+    // once for each code, then copy its exact little-endian half-float bytes.
+    let disparity_codes: [[u8; 2]; 256] = std::array::from_fn(|rank| {
+        let normalized_rank = (f32::from(rank as u8) / 255.0).powf(f32::from(exponentiation));
         let value = near - normalized_rank * span;
-        pixels_le_f16.extend_from_slice(&f16::from_f32(value).to_le_bytes());
+        f16::from_f32(value).to_le_bytes()
+    });
+    let mut pixels_le_f16 = Vec::with_capacity(expected.saturating_mul(2));
+    for &rank in ranks {
+        pixels_le_f16.extend_from_slice(&disparity_codes[usize::from(rank)]);
     }
 
     Ok(ApplePortraitDisparity {
@@ -850,6 +855,26 @@ mod tests {
         assert_eq!(near, f16::from_f32(2.55).to_f32());
         assert_eq!(far, 0.0);
         assert_eq!(disparity.bytes_per_row(), 4);
+    }
+
+    #[test]
+    fn disparity_lookup_preserves_every_half_float_code() {
+        let ranks: Vec<u8> = (0..=255).chain((0..=255).rev()).collect();
+        for scale in [0.003_450_42, 0.01, 1.0] {
+            for exponent in [1, 2] {
+                let disparity =
+                    build_apple_portrait_disparity(&ranks, 256, 2, scale, exponent).unwrap();
+                let span = 255.0_f32 * scale;
+                let expected: Vec<u8> = ranks
+                    .iter()
+                    .flat_map(|rank| {
+                        let relative = (f32::from(*rank) / 255.0).powf(f32::from(exponent));
+                        f16::from_f32((0.0 + span) - relative * span).to_le_bytes()
+                    })
+                    .collect();
+                assert_eq!(disparity.pixels_le_f16, expected);
+            }
+        }
     }
 
     #[test]

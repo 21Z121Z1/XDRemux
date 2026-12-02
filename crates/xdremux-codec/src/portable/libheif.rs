@@ -5,6 +5,7 @@ use libheif_rs::{
     EncoderQuality, HeifContext, Image, ImageHandle, LibHeif, MatrixCoefficients, RgbChroma,
     TransferCharacteristics,
 };
+use rayon::prelude::*;
 use xdremux_engine::{
     CapabilityInventory, GainMapChannels, GainMapCodec, GainMapCodecLayout,
     GainMapEncoderCapabilities, GainMapTileEncoder, OperationCapability, RasterDecoder,
@@ -213,42 +214,43 @@ impl LibHeifProvider {
         validate_encode_request(request)?;
         let columns = ceil_div(request.raster.width, request.tile_size)?;
         let rows = ceil_div(request.raster.height, request.tile_size)?;
-        let count = usize::try_from(
-            rows.checked_mul(columns)
-                .ok_or_else(|| CodecError::invalid("tile count overflows u32"))?,
-        )
-        .map_err(|_| CodecError::invalid("tile count exceeds usize"))?;
+        let tile_count = rows
+            .checked_mul(columns)
+            .ok_or_else(|| CodecError::invalid("tile count overflows u32"))?;
+        let count = usize::try_from(tile_count)
+            .map_err(|_| CodecError::invalid("tile count exceeds usize"))?;
+        let encode = |index| encode_tile_item(request, index % columns, index / columns);
+        // Tiles are independent HEVC images. An indexed collection preserves
+        // raster order and the first reported error even when encoders finish
+        // in a different order. The shared pool also bounds batch conversions.
+        let encoded: Vec<_> = if count >= 4 {
+            (0..tile_count)
+                .into_par_iter()
+                .with_min_len(2)
+                .map(encode)
+                .collect()
+        } else {
+            (0..tile_count).map(encode).collect()
+        };
         let mut tiles = Vec::with_capacity(count);
         let mut common_hvcc: Option<Vec<u8>> = None;
 
-        for row in 0..rows {
-            for column in 0..columns {
-                let origin_x = column
-                    .checked_mul(request.tile_size)
-                    .ok_or_else(|| CodecError::invalid("tile x offset overflows"))?;
-                let origin_y = row
-                    .checked_mul(request.tile_size)
-                    .ok_or_else(|| CodecError::invalid("tile y offset overflows"))?;
-                let encoded = encode_tile_container(request, origin_x, origin_y)?;
-                let item = extract_primary_hevc_item(&encoded)?;
-                validate_encoded_profile(&item.hvcc, request.target.layout)?;
-
-                if let Some(expected) = &common_hvcc {
-                    if expected != &item.hvcc {
-                        return Err(CodecError::InconsistentEncoderConfiguration(
-                            "libheif emitted different hvcC records for fixed-size tiles"
-                                .to_owned(),
-                        ));
-                    }
-                } else {
-                    common_hvcc = Some(item.hvcc.clone());
+        for item in encoded {
+            let item = item?;
+            if let Some(expected) = &common_hvcc {
+                if expected != &item.hvcc {
+                    return Err(CodecError::InconsistentEncoderConfiguration(
+                        "libheif emitted different hvcC records for fixed-size tiles".to_owned(),
+                    ));
                 }
-                tiles.push(EncodedHevcTile {
-                    payload: item.payload,
-                    width: request.tile_size,
-                    height: request.tile_size,
-                });
+            } else {
+                common_hvcc = Some(item.hvcc);
             }
+            tiles.push(EncodedHevcTile {
+                payload: item.payload,
+                width: request.tile_size,
+                height: request.tile_size,
+            });
         }
 
         Ok(EncodedGainMapTiles {
@@ -537,6 +539,19 @@ fn validate_encode_request(request: &GainMapTileEncodeRequest) -> Result<()> {
             "raster semantics do not match the requested Gain Map encode profile",
         )),
     }
+}
+
+fn encode_tile_item(request: &GainMapTileEncodeRequest, column: u32, row: u32) -> Result<HevcItem> {
+    let origin_x = column
+        .checked_mul(request.tile_size)
+        .ok_or_else(|| CodecError::invalid("tile x offset overflows"))?;
+    let origin_y = row
+        .checked_mul(request.tile_size)
+        .ok_or_else(|| CodecError::invalid("tile y offset overflows"))?;
+    let encoded = encode_tile_container(request, origin_x, origin_y)?;
+    let item = extract_primary_hevc_item(&encoded)?;
+    validate_encoded_profile(&item.hvcc, request.target.layout)?;
+    Ok(item)
 }
 
 fn encode_tile_container(
@@ -1250,6 +1265,11 @@ mod tests {
             .tiles
             .iter()
             .all(|tile| (tile.width, tile.height) == (256, 256)));
+        for (index, tile) in encoded.tiles.iter().enumerate() {
+            let reference = encode_tile_item(&request, index as u32 % 2, index as u32 / 2).unwrap();
+            assert_eq!(tile.payload, reference.payload);
+            assert_eq!(encoded.hvcc, reference.hvcc);
+        }
     }
 
     #[test]

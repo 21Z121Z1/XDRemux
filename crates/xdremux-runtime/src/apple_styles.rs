@@ -126,7 +126,12 @@ pub(crate) fn convert_file(
     // cannot publish an intermediate file. The request is intentionally
     // feature-neutral: this operation owns the Styles graph separately.
     let product_base = runtime
-        .convert_proxdr_bytes(source, xdremux_engine::ConversionRequest::default(), |_| {})?
+        .convert_prepared_proxdr_bytes(
+            source,
+            &prepared,
+            xdremux_engine::ConversionRequest::default(),
+            |_| {},
+        )?
         .bytes;
     let mut system_encoded = if crate::system_heif_hdr::requested()? {
         Some(crate::system_heif_hdr::encode_system_base(

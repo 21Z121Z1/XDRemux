@@ -21,7 +21,7 @@ use xdremux_container::{extract_oppo_portrait_source, parse_oppo_portrait_depth}
 use xdremux_format::{jpeg_image_end, probe_jpeg_frame_profile};
 
 #[cfg(target_os = "macos")]
-use std::io::Write;
+use std::{fs, path::Path};
 #[cfg(target_os = "macos")]
 #[cfg(target_os = "macos")]
 use xdremux_engine::{
@@ -416,6 +416,30 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
     input: &[u8],
     semantic_profile: ApplePortraitSemanticProfile,
 ) -> Result<ApplePortraitSourcePreflight> {
+    let staging = tempfile::Builder::new()
+        .prefix("xdremux-portrait-preflight-")
+        .tempdir()
+        .map_err(|error| RuntimeError::external("Portrait input temporary directory", error))?;
+    let input_path = staging.path().join("input.heic");
+    fs::write(&input_path, input)
+        .map_err(|error| RuntimeError::external("Portrait input temporary write", error))?;
+    prepare_staged_apple_portrait_source(
+        adapter,
+        input,
+        &input_path,
+        &staging.path().join("source-image.jpg"),
+        semantic_profile,
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn prepare_staged_apple_portrait_source(
+    adapter: &AppleAdapterClient,
+    input: &[u8],
+    input_path: &Path,
+    source_image_path: &Path,
+    semantic_profile: ApplePortraitSemanticProfile,
+) -> Result<ApplePortraitSourcePreflight> {
     let mut timing =
         crate::apple_profile::StageProfile::new("portrait_preflight", "XDREMUX_PORTRAIT_PROFILE");
     let source = extract_oppo_portrait_source(input)
@@ -424,31 +448,11 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
     let depth = decode_oppo_portrait_depth(&source.compressed_depth)?;
     timing.mark("source_extract");
 
-    let mut source_image_file = tempfile::Builder::new()
-        .prefix("xdremux-portrait-src-")
-        .suffix(".jpg")
-        .tempfile()
-        .map_err(|error| RuntimeError::external("Portrait src.image temporary file", error))?;
-    source_image_file
-        .write_all(&source.source_image)
+    // The split slices cover the entire resource, including any bytes after
+    // the Gain Map JPEG. ImageIO can use this same file for the carrier.
+    fs::write(source_image_path, &source.source_image)
         .map_err(|error| RuntimeError::external("Portrait src.image temporary write", error))?;
-    source_image_file
-        .flush()
-        .map_err(|error| RuntimeError::external("Portrait src.image temporary flush", error))?;
-
-    let mut input_file = tempfile::Builder::new()
-        .prefix("xdremux-portrait-input-")
-        .suffix(".heic")
-        .tempfile()
-        .map_err(|error| RuntimeError::external("Portrait input temporary file", error))?;
-    input_file
-        .write_all(input)
-        .map_err(|error| RuntimeError::external("Portrait input temporary write", error))?;
-    input_file
-        .flush()
-        .map_err(|error| RuntimeError::external("Portrait input temporary flush", error))?;
-
-    let gain_map = adapter.imageio_gain_map_facts(source_image_file.path())?;
+    let gain_map = adapter.imageio_gain_map_facts(source_image_path)?;
     if !gain_map.supports_portrait_source() {
         return Err(RuntimeError::new(
             "Apple Portrait source",
@@ -468,8 +472,8 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
         ));
     }
 
-    let input_properties = adapter.imageio_image_properties(input_file.path())?;
-    let base_properties = adapter.imageio_image_properties(source_image_file.path())?;
+    let input_properties = adapter.imageio_image_properties(input_path)?;
+    let base_properties = adapter.imageio_image_properties(source_image_path)?;
     if base_properties.width != split.base_width || base_properties.height != split.base_height {
         return Err(RuntimeError::new(
             "Apple Portrait source",
@@ -574,7 +578,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
         )
         .map_err(|error| RuntimeError::external("OPPO Portrait subject prior", error))?;
         Some(adapter.coreimage_edge_preserve_upsample_l8(
-            source_image_file.path(),
+            source_image_path,
             &small_mask,
             target_width,
             target_height,
@@ -593,7 +597,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
             AppleL8Mask::new(depth.header.width, depth.header.height, hair_plane.clone())
                 .map_err(|error| RuntimeError::external("OPPO Portrait hair prior", error))?;
         Some(adapter.coreimage_edge_preserve_upsample_l8(
-            source_image_file.path(),
+            source_image_path,
             &small_mask,
             target_width,
             target_height,
@@ -618,7 +622,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
             // Vision reports native semantic observations only for the complete
             // profile. Rust retains all product policy and OPPO-prior fusion.
             let mut vision_masks = adapter.vision_semantic_mattes(
-                source_image_file.path(),
+                source_image_path,
                 &APPLE_PORTRAIT_SEMANTIC_ROLES,
                 Some(u32::from(base_orientation)),
             )?;
@@ -750,6 +754,10 @@ mod tests {
         assert!(split.gain_map_height > 0);
         assert_eq!(split.base_jpeg.get(..2), Some(&[0xff, 0xd8][..]));
         assert_eq!(split.gain_map_jpeg.get(..2), Some(&[0xff, 0xd8][..]));
+        assert_eq!(
+            [split.base_jpeg.as_slice(), split.gain_map_jpeg.as_slice()].concat(),
+            source.source_image
+        );
     }
 
     #[test]

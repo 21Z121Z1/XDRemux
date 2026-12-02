@@ -394,14 +394,16 @@ class StylesRevisionComparisonTests(unittest.TestCase):
         sha = "a" * 40
         arm = {"sha": sha, "tracked_status": "", "fixture_sha256": "fixture",
                "cli": {"path": "/cli"}, "adapter": {"path": "/adapter"}}
-        def collect(arms, fixture, owned, directory, report):
+        def collect(arms, fixture, owned, directory, report, *, feature):
+            self.assertEqual(feature, "apple-styles")
             report["samples"] = [
                 {"arm": name, "warmup": warmup, "status": "validated", "wall_seconds": 1,
                  "user_seconds": 0.5, "sys_seconds": 0.1, "peak_rss_bytes": 10,
                  "output_sha256": "same"}
                 for warmup, _, name in comparison.sample_order()
             ]
-        def profile(arm, fixture, owned, directory, report):
+        def profile(arm, fixture, owned, directory, report, *, feature, role):
+            self.assertEqual((feature, role), ("apple-styles", "candidate"))
             self.assertEqual(len(report["samples"]), 12)
             self.assertTrue(all(row["status"] == "validated" for row in report["samples"]))
             self.assertIn("candidate_over_baseline_median", report["summary"])
@@ -429,6 +431,55 @@ class StylesRevisionComparisonTests(unittest.TestCase):
             self.assertTrue(report["absolute_budget_unchanged"])
             self.assertTrue(any("same revision" in limit for limit in report["comparison_limits"]))
             self.assertTrue(report["output_comparison"]["all_outputs_byte_identical"])
+
+    def test_strict_hash_failure_keeps_both_workloads_and_hash_only_diagnostics(self):
+        sha = "b" * 40
+        arm = {"sha": sha, "tracked_status": "", "fixture_sha256": "fixture",
+               "cli": {"path": "/cli"}, "adapter": {"path": "/adapter"}}
+        fixture = comparison.ROOT / comparison.FIXTURE
+        def collect(arms, source, owned, directory, report, *, feature):
+            checksums = {"baseline": "base", "candidate": "changed"}
+            report["samples"] = [
+                {"arm": name, "warmup": warmup, "status": "validated", "wall_seconds": 1,
+                 "user_seconds": 0.5, "sys_seconds": 0.1, "peak_rss_bytes": 10,
+                 "output_sha256": checksums[name]}
+                for warmup, _, name in comparison.sample_order()
+            ]
+            return {checksum: fixture for checksum in checksums.values()}
+        def profile(arm, source, owned, directory, report, *, feature, role):
+            report[f"{role}_profile"] = {"status": "validated", "output_sha256": "profile"}
+            return fixture
+        with tempfile.TemporaryDirectory() as raw:
+            output = Path(raw) / "report"
+            arguments = ["compare", "--cli", "/cli", "--apple-adapter", "/adapter",
+                         "--baseline-ref", sha, "--expected-head", sha, "--output-dir", str(output),
+                         "--include-portrait", "--profile-reference", "--require-byte-identical"]
+            with mock.patch.object(sys, "argv", arguments), \
+                 mock.patch.object(comparison.platform, "system", return_value="Darwin"), \
+                 mock.patch.object(comparison, "commit", return_value=sha), \
+                 mock.patch.object(comparison, "git", return_value=""), \
+                 mock.patch.object(comparison, "checked_fixture", return_value="fixture"), \
+                 mock.patch.object(comparison, "binary", return_value={"path": "/binary"}), \
+                 mock.patch.object(comparison, "reference_build", return_value=nullcontext(arm)), \
+                 mock.patch.object(comparison, "collect", side_effect=collect), \
+                 mock.patch.object(comparison, "feature_graph", return_value={"sha256": "features"}), \
+                 mock.patch.object(comparison, "profile_revision", side_effect=profile), \
+                 mock.patch.object(comparison.subprocess, "check_output", return_value="toolchain"), \
+                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(comparison.main(), 1)
+            report = json.loads((output / "report.json").read_text())
+            self.assertIn("Styles candidate output differs", report["error"])
+            self.assertIn("Portrait candidate output differs", report["error"])
+            for workload in (report, report["portrait_comparison"]):
+                self.assertEqual(len(workload["samples"]), 12)
+                self.assertEqual(workload["baseline_profile"]["status"], "validated")
+                manifests = workload["output_resource_manifest"]
+                self.assertEqual(set(manifests), {"base", "changed", "profile"})
+                self.assertTrue(manifests["changed"]["items"])
+                for item in manifests["changed"]["items"]:
+                    self.assertEqual(set(item), {"id", "type", "payload_length", "payload_sha256"})
+                self.assertNotIn("payload_prefix", json.dumps(manifests))
+                self.assertNotIn(str(fixture), json.dumps(manifests))
 
     def test_workflow_keeps_absolute_failure_and_records_the_actual_base(self):
         workflow = (comparison.ROOT / ".github/workflows/performance.yml").read_text()
