@@ -1,12 +1,14 @@
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 
 use serde::Deserialize;
-use xdremux_codec::{LibHeifProvider, Raster8, RasterPixelFormat};
+use xdremux_codec::{EncodedHevcResource, LibHeifProvider, Raster8, RasterPixelFormat};
+use xdremux_engine::{AppleL8Mask, AppleSemanticRole, AppleStyleSceneScores};
 use xdremux_heif::{
     attach_portable_semantic_mattes, validate_gain_map_semantics, AppleSemanticMatteRole,
 };
@@ -24,6 +26,15 @@ fn publish_new(path: &Path, contents: &[u8]) -> Result<()> {
 
 fn preview(source: &[u8], output: &Path) -> Result<()> {
     let raster = LibHeifProvider::new().decode_sdr_display_rgb8(source)?;
+    let geometry = xdremux_heif::primary_coded_geometry(source)?;
+    let expected = if geometry.quarter_turns_ccw & 1 == 1 {
+        (geometry.height, geometry.width)
+    } else {
+        (geometry.width, geometry.height)
+    };
+    if (raster.width, raster.height) != expected {
+        return Err("decoded preview does not cover the full primary extent".into());
+    }
     let row_bytes = raster.width as usize * 3;
     let mut ppm = format!("P6\n{} {}\n255\n", raster.width, raster.height).into_bytes();
     for row in raster.data.chunks_exact(raster.bytes_per_row) {
@@ -37,6 +48,35 @@ struct MattePlan {
     width: u32,
     height: u32,
     roles: Vec<MatteRole>,
+    scene_logits: Option<SceneLogits>,
+}
+
+#[derive(Deserialize)]
+struct SceneLogits {
+    food: f64,
+    sunset: f64,
+    indoor: f64,
+    outdoor: f64,
+}
+
+impl SceneLogits {
+    fn relative_scores(self) -> Result<AppleStyleSceneScores> {
+        let logits = [self.food, self.sunset, self.indoor, self.outdoor];
+        if logits.iter().any(|x| !x.is_finite()) {
+            return Err("scene logits must be finite".into());
+        }
+        // Candidate cross-prompt scores are used only in this experiment.
+        let peak = logits.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        let weights = logits.map(|value| (value - peak).exp());
+        let sum = weights.iter().sum::<f64>();
+        let [food, sunset, indoor, outdoor] = weights.map(|value| value / sum);
+        Ok(AppleStyleSceneScores {
+            food,
+            sunset,
+            indoor,
+            outdoor,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -62,9 +102,20 @@ impl MatteRole {
             Self::Sky => (Role::Sky, "sky.l8"),
         }
     }
+
+    fn semantic_role(self) -> AppleSemanticRole {
+        match self {
+            Self::Person => AppleSemanticRole::Person,
+            Self::Sky => AppleSemanticRole::Sky,
+            Self::Skin => AppleSemanticRole::Skin,
+            Self::Hair => AppleSemanticRole::Hair,
+            Self::Teeth => AppleSemanticRole::Teeth,
+            Self::Glasses => AppleSemanticRole::Glasses,
+        }
+    }
 }
 
-fn assemble(source: &[u8], directory: &Path, output: &Path) -> Result<()> {
+fn load_mattes(directory: &Path) -> Result<(MattePlan, Vec<(MatteRole, Raster8)>)> {
     let plan: MattePlan = serde_json::from_slice(&fs::read(directory.join("mattes.json"))?)?;
     if !(1..=6).contains(&plan.roles.len())
         || plan.width == 0
@@ -73,11 +124,9 @@ fn assemble(source: &[u8], directory: &Path, output: &Path) -> Result<()> {
     {
         return Err("invalid inference matte set or grid".into());
     }
-    let semantic_hdr = validate_gain_map_semantics(source)?;
-    let provider = LibHeifProvider::new();
     let mut mattes = Vec::with_capacity(plan.roles.len());
-    for role in plan.roles {
-        let (role, file) = role.resource();
+    for &role in &plan.roles {
+        let (_, file) = role.resource();
         let path = directory.join(file);
         if path.metadata()?.len() != u64::from(plan.width) * u64::from(plan.height) {
             return Err(format!("matte byte count does not match its grid: {file}").into());
@@ -89,9 +138,22 @@ fn assemble(source: &[u8], directory: &Path, output: &Path) -> Result<()> {
             RasterPixelFormat::Mono8,
             fs::read(path)?,
         )?;
-        let encoded = provider.encode_lossless_matte_heif(&raster)?;
-        mattes.push((role, raster, encoded));
+        mattes.push((role, raster));
     }
+    Ok((plan, mattes))
+}
+
+fn assemble(source: &[u8], directory: &Path, output: &Path) -> Result<()> {
+    let (_, mattes) = load_mattes(directory)?;
+    let semantic_hdr = validate_gain_map_semantics(source)?;
+    let provider = LibHeifProvider::new();
+    let mattes = mattes
+        .into_iter()
+        .map(|(role, raster)| {
+            let encoded = provider.encode_lossless_matte_heif(&raster)?;
+            Ok((role.resource().0, raster, encoded))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let encoded = mattes
         .iter()
         .map(|(role, _, carrier)| (*role, carrier.as_slice()))
@@ -111,6 +173,76 @@ fn assemble(source: &[u8], directory: &Path, output: &Path) -> Result<()> {
     publish_new(output, &assembly.bytes)
 }
 
+fn styles_state(source: &[u8], directory: &Path, output: &Path) -> Result<()> {
+    let (plan, mattes) = load_mattes(directory)?;
+    let scores = plan
+        .scene_logits
+        .ok_or("styles state requires per-photo scene logits")?
+        .relative_scores()?;
+    let mut masks = BTreeMap::new();
+    for (role, raster) in mattes {
+        let matte = AppleL8Mask::new(raster.width, raster.height, raster.data)?;
+        if masks.insert(role.semantic_role(), matte).is_some() {
+            return Err("duplicate Styles semantic observation".into());
+        }
+    }
+    let state = xdremux_runtime::derive_portable_styles_state(source, &masks, scores)?;
+    publish_new(&output.join("styles.bplist"), &state.property_list)?;
+    publish_new(
+        &output.join("linear-thumbnail.rgb16le"),
+        &state.thumbnail_codes,
+    )?;
+    println!(
+        "{}",
+        serde_json::json!({
+            "thumbnail_width": state.thumbnail_width,
+            "thumbnail_height": state.thumbnail_height,
+            "scene_scores": {"food": scores.food, "sunset": scores.sunset, "indoor": scores.indoor, "outdoor": scores.outdoor},
+        })
+    );
+    Ok(())
+}
+
+fn assemble_styles(source: &[u8], directory: &Path, output: &Path) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Size {
+        width: u32,
+        height: u32,
+    }
+    let encoded = directory.join("main10");
+    let size: Size = serde_json::from_slice(&fs::read(encoded.join("encoding.json"))?)?;
+    let thumbnail = EncodedHevcResource {
+        payload: fs::read(encoded.join("thumbnail.hvc1"))?,
+        hvcc: fs::read(encoded.join("thumbnail.hvcc"))?,
+        width: size.width,
+        height: size.height,
+    };
+    let bytes = xdremux_runtime::assemble_portable_styles_candidate(
+        source,
+        &fs::read(directory.join("styles.bplist"))?,
+        &thumbnail,
+    )?;
+    publish_new(output, &bytes)
+}
+
+fn portrait_reference(source: &[u8], directory: &Path) -> Result<()> {
+    let reference = xdremux_runtime::prepare_oppo_portrait_reference(source)?;
+    let disparity = reference.disparity;
+    publish_new(&directory.join("source.jpg"), &reference.base_jpeg)?;
+    publish_new(&directory.join("disparity.f16"), &disparity.pixels_le_f16)?;
+    publish_new(&directory.join("focus.xmp"), &reference.focus_xmp)?;
+    println!(
+        "{}",
+        serde_json::json!({
+            "width": disparity.width,
+            "height": disparity.height,
+            "span": disparity.near - disparity.far,
+            "focus_disparity": reference.focus_disparity,
+        })
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
@@ -120,9 +252,21 @@ fn main() -> Result<()> {
         [command, input, directory, output] if command == "assemble" => {
             assemble(&fs::read(input)?, Path::new(directory), Path::new(output))
         }
-        _ => Err(
-            "usage: portable_photo_mattes preview INPUT OUTPUT | assemble INPUT MATTES_DIR OUTPUT"
-                .into(),
-        ),
+        [command, input, directory, output] if command == "styles-state" => {
+            styles_state(&fs::read(input)?, Path::new(directory), Path::new(output))
+        }
+        [command, input, directory, output] if command == "assemble-styles" => {
+            assemble_styles(&fs::read(input)?, Path::new(directory), Path::new(output))
+        }
+        [command, input, directory] if command == "portrait-reference" => {
+            portrait_reference(&fs::read(input)?, Path::new(directory))
+        }
+        _ => Err(concat!(
+            "usage: portable_photo_mattes preview INPUT OUTPUT | assemble INPUT MATTES_DIR OUTPUT",
+            " | styles-state INPUT MATTES_DIR WORK_DIR",
+            " | assemble-styles SEMANTIC_HEIF STATE_DIR OUTPUT",
+            " | portrait-reference OPPO_PORTRAIT WORK_DIR",
+        )
+        .into()),
     }
 }

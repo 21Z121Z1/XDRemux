@@ -13,6 +13,7 @@ same-file = "=1.0.6"
 sha2 = "=0.11.2"
 tempfile = "=3.27.0"
 quick-xml = "=0.42.0"
+ruzstd = "=0.9.1"
 uuid = { version = "=1.29.3", features = ["v4"] }
 xdremux-classification = { path = "../xdremux-classification" }
 xdremux-codec = { path = "../xdremux-codec" }
@@ -25,14 +26,8 @@ xdremux-metadata = { path = "../xdremux-metadata" }
 xdremux-motion-photo = { path = "../xdremux-motion-photo" }
 xdremux-source = { path = "../xdremux-source" }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-ruzstd = "=0.9.1"
-
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "=1.1.6", features = ["event", "fs", "process"] }
-
-[dev-dependencies]
-ruzstd = "=0.9.1"
 
 [lints]
 workspace = true

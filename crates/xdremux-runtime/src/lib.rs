@@ -5,7 +5,6 @@ mod android_motion_photo;
 mod apple_adapter;
 #[cfg(target_os = "macos")]
 mod apple_live_styles;
-#[cfg(target_os = "macos")]
 mod apple_styles;
 #[cfg(target_os = "macos")]
 mod apple_texture;
@@ -31,6 +30,9 @@ mod system_heif_hdr;
 mod validation;
 mod vendor_motion_metadata;
 mod vivo_combined;
+pub use apple_styles::{
+    assemble_portable_styles_candidate, derive_portable_styles_state, PortableStyleState,
+};
 #[cfg(target_os = "macos")]
 pub use style_reconstruction::{reconstruct_styles_hdr, reconstruct_styles_hdr_with_display};
 
@@ -69,7 +71,10 @@ pub use hdr_look::{
 pub use live_photo::LivePhotoFileReceipt;
 pub use live_photo_package::validate_still_output_path;
 pub use live_photo_package::LivePhotoPackagePublicationError;
-pub use oppo_portrait::{ApplePortraitSemanticProfile, ApplePortraitSourcePreflight};
+pub use oppo_portrait::{
+    prepare_oppo_portrait_reference, ApplePortraitSemanticProfile, ApplePortraitSourcePreflight,
+    OppoPortraitReference,
+};
 #[cfg(target_os = "macos")]
 pub use system_heif_hdr::SystemHeifHdrReport;
 pub use validation::{

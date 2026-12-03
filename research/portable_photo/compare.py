@@ -55,7 +55,7 @@ def compare_with_adapter(bundle: Path, preview: Path, adapter: Path) -> dict:
     if manifest.get("schema_version") != 1 or digest != manifest.get("preview_sha256"):
         raise ValueError("bundle schema or preview hash does not match")
     observations = manifest["observations"]
-    roles = [role for role in ("person", "sky", "skin", "hair") if role in observations]
+    roles = [role for role in ("person", "sky", "skin", "hair", "teeth", "glasses") if role in observations]
     if not {"person", "sky"}.issubset(roles):
         raise ValueError("bundle must include person and sky")
     with tempfile.TemporaryDirectory(prefix="xdremux-vision-") as staging:

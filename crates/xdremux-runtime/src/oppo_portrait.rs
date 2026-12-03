@@ -1,40 +1,33 @@
 use crate::{Result, RuntimeError};
-#[cfg(target_os = "macos")]
-use xdremux_container::select_oppo_portrait_focus;
 use xdremux_container::{
+    extract_oppo_portrait_source, parse_oppo_portrait_depth, select_oppo_portrait_focus,
     OppoPortraitConfig, OppoPortraitDepth, OppoPortraitFocusRegion, OppoPortraitFocusSelection,
 };
 use xdremux_engine::{
-    build_apple_portrait_disparity_payload, build_apple_portrait_effects_matte_payload,
-    build_apple_portrait_rendering_parameters, build_apple_semantic_matte_payload,
-    AppleAuxiliaryPayload, AppleGainMapFacts, AppleL8Mask, ApplePortraitCameraCalibration,
-    ApplePortraitDisparity, AppleSemanticRole,
+    build_apple_portrait_disparity, build_apple_portrait_disparity_payload,
+    build_apple_portrait_effects_matte_payload, build_apple_portrait_rendering_parameters,
+    build_apple_semantic_matte_payload, AppleAuxiliaryPayload, AppleGainMapFacts, AppleL8Mask,
+    ApplePortraitCameraCalibration, ApplePortraitDisparity, AppleSemanticRole,
 };
 
-#[cfg(any(target_os = "macos", test))]
 use ruzstd::decoding::StreamingDecoder;
-#[cfg(any(target_os = "macos", test))]
 use std::io::Read;
-#[cfg(any(target_os = "macos", test))]
-use xdremux_container::{extract_oppo_portrait_source, parse_oppo_portrait_depth};
-#[cfg(any(target_os = "macos", test))]
 use xdremux_format::{jpeg_image_end, probe_jpeg_frame_profile};
+use xdremux_metadata::make_apple_portrait_focus_xmp;
 
 #[cfg(target_os = "macos")]
 use std::io::Write;
 #[cfg(target_os = "macos")]
 #[cfg(target_os = "macos")]
 use xdremux_engine::{
-    build_apple_portrait_disparity, derive_apple_portrait_camera_calibration,
-    fuse_apple_portrait_hair_mask, fuse_apple_portrait_person_mask,
-    resolve_apple_portrait_base_orientation, ApplePortraitCaptureFacts, ApplePortraitImageGeometry,
-    APPLE_PORTRAIT_SEMANTIC_ROLES,
+    derive_apple_portrait_camera_calibration, fuse_apple_portrait_hair_mask,
+    fuse_apple_portrait_person_mask, resolve_apple_portrait_base_orientation,
+    ApplePortraitCaptureFacts, ApplePortraitImageGeometry, APPLE_PORTRAIT_SEMANTIC_ROLES,
 };
 
 #[cfg(target_os = "macos")]
 use crate::apple_adapter::{AppleAdapterClient, AppleImageProperties};
 
-#[cfg(any(target_os = "macos", test))]
 const MAX_DECODED_PORTRAIT_DEPTH_BYTES: u64 = 256 * 1024 * 1024;
 const PRIVATE_GAIN_MAP_INFO_BYTES: usize = 20 * std::mem::size_of::<f32>();
 const PRIVATE_GAIN_MAP_ALTERNATE_HEADROOM_INDEX: usize = 17;
@@ -188,7 +181,6 @@ impl ApplePortraitSourcePreflight {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn producer_focus_region(
     config: &OppoPortraitConfig,
     base_width: u32,
@@ -272,7 +264,6 @@ fn private_gain_map_headroom(private_info: Option<&[u8]>) -> Result<f64> {
     Ok(headroom)
 }
 
-#[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SplitPortraitSourceImage {
     base_jpeg: Vec<u8>,
@@ -283,7 +274,6 @@ struct SplitPortraitSourceImage {
     gain_map_height: u32,
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn split_portrait_source_image(source_image: &[u8]) -> Result<SplitPortraitSourceImage> {
     let base_end = jpeg_image_end(source_image, 0)
         .map_err(|error| RuntimeError::external("Portrait src.image base JPEG", error))?;
@@ -324,7 +314,6 @@ fn split_portrait_source_image(source_image: &[u8]) -> Result<SplitPortraitSourc
     })
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn decode_oppo_portrait_depth(compressed: &[u8]) -> Result<OppoPortraitDepth> {
     if compressed.is_empty() {
         return Err(RuntimeError::new(
@@ -352,6 +341,66 @@ fn decode_oppo_portrait_depth(compressed: &[u8]) -> Result<OppoPortraitDepth> {
 
     parse_oppo_portrait_depth(&decoded)
         .map_err(|error| RuntimeError::external("OPPO Portrait depth parse", error))
+}
+
+fn producer_focus_and_disparity(
+    config: &OppoPortraitConfig,
+    depth: &OppoPortraitDepth,
+    width: u32,
+    height: u32,
+) -> Result<(
+    OppoPortraitFocusRegion,
+    OppoPortraitFocusSelection,
+    ApplePortraitDisparity,
+)> {
+    let region = producer_focus_region(config, width, height)?;
+    let focus = select_oppo_portrait_focus(depth, config, width, height, region)
+        .map_err(|error| RuntimeError::external("Apple Portrait focus selection", error))?;
+    let disparity = build_apple_portrait_disparity(
+        &depth.ranks,
+        depth.header.width,
+        depth.header.height,
+        depth.header.rank_disparity_scale,
+        depth.header.disparity_exponentiation,
+    )
+    .map_err(|error| RuntimeError::external("Apple Portrait disparity", error))?;
+    Ok((region, focus, disparity))
+}
+
+/// Producer-backed reference planes and focus metadata in coded coordinates.
+#[derive(Debug)]
+pub struct OppoPortraitReference {
+    pub base_jpeg: Vec<u8>,
+    pub disparity: ApplePortraitDisparity,
+    pub focus_disparity: f64,
+    pub focus_xmp: Vec<u8>,
+}
+
+pub fn prepare_oppo_portrait_reference(input: &[u8]) -> Result<OppoPortraitReference> {
+    let source = extract_oppo_portrait_source(input)
+        .map_err(|error| RuntimeError::external("OPPO Portrait source extraction", error))?;
+    let split = split_portrait_source_image(&source.source_image)?;
+    let depth = decode_oppo_portrait_depth(&source.compressed_depth)?;
+    let (region, focus, disparity) =
+        producer_focus_and_disparity(&source.config, &depth, split.base_width, split.base_height)?;
+    let focus_disparity = disparity
+        .focus_disparity(focus.selected_rank, depth.header.disparity_exponentiation)
+        .map_err(|error| RuntimeError::external("Apple Portrait focus disparity", error))?;
+    let focus_xmp = make_apple_portrait_focus_xmp(
+        split.base_width,
+        split.base_height,
+        region.x,
+        region.y,
+        region.width,
+        region.height,
+    )
+    .map_err(|error| RuntimeError::external("Apple Portrait Focus XMP", error))?;
+    Ok(OppoPortraitReference {
+        base_jpeg: split.base_jpeg,
+        disparity,
+        focus_disparity,
+        focus_xmp,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -528,24 +577,8 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
     )
     .map_err(|error| RuntimeError::external("Apple Portrait orientation", error))?;
 
-    let focus_region = producer_focus_region(&source.config, split.base_width, split.base_height)?;
-    let focus = select_oppo_portrait_focus(
-        &depth,
-        &source.config,
-        split.base_width,
-        split.base_height,
-        focus_region,
-    )
-    .map_err(|error| RuntimeError::external("Apple Portrait focus selection", error))?;
-
-    let disparity = build_apple_portrait_disparity(
-        &depth.ranks,
-        depth.header.width,
-        depth.header.height,
-        depth.header.rank_disparity_scale,
-        depth.header.disparity_exponentiation,
-    )
-    .map_err(|error| RuntimeError::external("Apple Portrait disparity", error))?;
+    let (focus_region, focus, disparity) =
+        producer_focus_and_disparity(&source.config, &depth, split.base_width, split.base_height)?;
 
     let target_width = split.base_width / 2;
     let target_height = split.base_height / 2;

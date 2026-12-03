@@ -2,7 +2,8 @@
 use std::collections::BTreeSet;
 use xdremux_format::isobmff::{
     make_box, make_full_box, make_iinf_box, make_iloc_box, make_infe_box, make_ipma_box,
-    make_iref_box, make_pitm_box, parse_boxes, parse_meta_box, IlocEntry, IlocExtent, ParsedMeta,
+    make_iref_box, make_pitm_box, parse_boxes, parse_meta_box, scan_top_level_boxes, IlocEntry,
+    IlocExtent, ParsedMeta,
 };
 use xdremux_format::FourCC;
 
@@ -41,7 +42,7 @@ fn exact_auxiliary_uri(source: &[u8], range: std::ops::Range<usize>, uri: &[u8])
 pub fn extract_style_display_mattes(
     source: &[u8],
 ) -> Result<(Option<StyleDisplayMatte>, Option<StyleDisplayMatte>)> {
-    let roots = parse_boxes(source, 0..source.len())?;
+    let roots = scan_top_level_boxes(source)?.boxes;
     let mut metas = roots.iter().filter(|b| b.kind == FourCC::new(*b"meta"));
     let root = metas
         .next()
@@ -253,7 +254,7 @@ fn standalone_auxiliary(source: &[u8], meta: &ParsedMeta, id: u32, hdlr: &[u8]) 
 /// Source-independent byte representation of the compressed SDR image tree and
 /// its properties. Location offsets and association flags do not affect pixels.
 pub fn primary_image_signature(source: &[u8]) -> Result<Vec<u8>> {
-    let roots = xdremux_format::isobmff::scan_top_level_boxes(source)?.boxes;
+    let roots = scan_top_level_boxes(source)?.boxes;
     let root = roots
         .iter()
         .find(|r| r.kind == FourCC::new(*b"meta"))
@@ -288,7 +289,7 @@ pub fn primary_image_signature(source: &[u8]) -> Result<Vec<u8>> {
 pub fn extract_style_reconstruction_resources(
     source: &[u8],
 ) -> Result<StyleReconstructionResources> {
-    let roots = parse_boxes(source, 0..source.len())?;
+    let roots = scan_top_level_boxes(source)?.boxes;
     let mut metas = roots.iter().filter(|b| b.kind == FourCC::new(*b"meta"));
     let root = metas
         .next()
@@ -482,6 +483,25 @@ mod tests {
         // A broken box before media is not an opaque tail.
         source[..4].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(primary_image_signature(&source).is_err());
+    }
+
+    #[test]
+    fn extracts_styles_from_heif_with_an_opaque_tail() {
+        let mut source = fixture();
+        source.extend(make_box(FourCC::new(*b"mdat"), b"coded media").unwrap());
+        let expected = extract_style_reconstruction_resources(&source).unwrap();
+        source.extend_from_slice(b"\0\0\0\x01vendor opaque tail");
+        let observed = extract_style_reconstruction_resources(&source).unwrap();
+        assert_eq!(observed.metadata, expected.metadata);
+        assert_eq!(
+            observed.linear_thumbnail_heif,
+            expected.linear_thumbnail_heif
+        );
+        assert_eq!(observed.delta_map_heif, expected.delta_map_heif);
+        assert!(extract_style_display_mattes(&source).is_ok());
+        // Malformed boxes before the media container must still be rejected.
+        source[..4].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(extract_style_reconstruction_resources(&source).is_err());
     }
     #[test]
     fn reconstruction_auxiliary_uri_rejects_prefixed_roles() {

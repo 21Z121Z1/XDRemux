@@ -24,13 +24,17 @@ class RustArtifactLifecycleTests(unittest.TestCase):
         # Still and Live Photo conversion share the assembly and final
         # validation. Follow the caller's data flow across that boundary.
         conversion = source.split("pub(crate) fn convert_file(", 1)[1].split("\nstruct StyleCarrier", 1)[0]
-        assembly = source.split("\nfn assemble_on_base(", 1)[1].split("\npub(super) fn validate_maker_apple_properties(", 1)[0]
+        assembly = source.split("\nfn assemble_on_base(", 1)[1].split(
+            '\n#[cfg(target_os = "macos")]\npub(super) fn validate_maker_apple_properties(', 1
+        )[0]
+        graph = source.split("\nfn assemble_styles_graph(", 1)[1].split("\n/// Assemble a research Styles", 1)[0]
         for marker in (
             "tempdir_in(parent)",
             "AtomicFilePublisher::new(output.to_path_buf())",
         ):
             self.assertIn(marker, conversion)
-        self.assertIn("assemble_photographic_styles_heif", assembly)
+        self.assertIn("assemble_styles_graph(", assembly)
+        self.assertIn("assemble_photographic_styles_heif(", graph)
 
         returned = re.search(r"Ok\((?P<artifact>\w+)\)\s*}\s*$", assembly)
         self.assertIsNotNone(returned, "Styles assembly must return the validated file")

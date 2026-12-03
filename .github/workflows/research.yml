@@ -76,7 +76,7 @@ jobs:
       - name: Build the Apple adapter and install probe dependencies
         run: |
           swift build --product xdremux-apple-adapter
-          python -m pip install 'numpy==2.5.5' 'pillow==13.0.0' 'onnxruntime==1.32.0' 'mediapipe==1.2.3'
+          python -m pip install 'numpy==2.5.5' 'pillow==13.0.0' 'onnxruntime==1.32.0' 'mediapipe==1.2.3' 'tokenizers==0.23.3'
       - name: Download pinned ONNX graphs
         run: |
           mkdir -p "$RUNNER_TEMP/portable-photo-models"
@@ -90,8 +90,20 @@ jobs:
             'https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx' \
             -o "$RUNNER_TEMP/portable-photo-models/person_rvm.onnx"
           curl --fail --location --retry 3 --max-time 240 \
+            'https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/human_segmentation_pphumanseg/human_segmentation_pphumanseg_2023mar.onnx' \
+            -o "$RUNNER_TEMP/portable-photo-models/person-pphumanseg.onnx"
+          curl --fail --location --retry 3 --max-time 240 \
+            'https://huggingface.co/sadzip/EasyPortrait-ONNX/resolve/19e22b9d1bfd87e67b82e4b2749405686aeecba2/segformer_b0_fp_1024.onnx' \
+            -o "$RUNNER_TEMP/portable-photo-models/face-teeth.onnx"
+          curl --fail --location --retry 3 --max-time 240 \
             'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite' \
             -o "$RUNNER_TEMP/portable-photo-models/selfie_multiclass.tflite"
+          curl --fail --location --retry 3 --max-time 240 \
+            'https://huggingface.co/onnx-community/siglip-base-patch16-224-ONNX/resolve/9f0328bdd0eb4f62d0f6c10625f43d882b32102b/onnx/model_int8.onnx' \
+            -o "$RUNNER_TEMP/portable-photo-models/siglip.onnx"
+          curl --fail --location --retry 3 --max-time 240 \
+            'https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239/tokenizer.json' \
+            -o "$RUNNER_TEMP/portable-photo-models/siglip-tokenizer.json"
       - name: Compare person and sky on public fixtures
         run: |
           adapter="$(swift build --show-bin-path)/xdremux-apple-adapter"
@@ -99,7 +111,7 @@ jobs:
           for sample in samsung/jpeg-ultrahdr-01 xiaomi/android-v1-ultrahdr-01; do
             photo="fixtures/motion-photo/$sample.jpg"
             name="${sample%%/*}"
-            for model in segformer rvm; do
+            for model in segformer rvm pphumanseg; do
               bundle="$RUNNER_TEMP/portable-photo-$name-$model"
               python -m research.portable_photo.probe "$photo" \
                 --models "$RUNNER_TEMP/portable-photo-models" --output "$bundle" \
@@ -110,11 +122,24 @@ jobs:
               mv "$RUNNER_TEMP/portable-photo-$name-$model.json" "$RUNNER_TEMP/portable-photo-reports/$name-$model.json"
             done
           done
+      - name: Compare hair, skin, and teeth on a public portrait
+        run: |
+          photo="$RUNNER_TEMP/astronaut.png"
+          curl --fail --location --retry 3 --max-time 60 \
+            'https://raw.githubusercontent.com/scikit-image/scikit-image/e8a42ba85aaf5fd9322ef9ca51bc21063b22fcae/skimage/data/astronaut.png' \
+            -o "$photo"
+          bundle="$RUNNER_TEMP/portable-photo-astronaut"
+          python -m research.portable_photo.probe "$photo" \
+            --models "$RUNNER_TEMP/portable-photo-models" --output "$bundle" --human-attributes --teeth
+          adapter="$(swift build --show-bin-path)/xdremux-apple-adapter"
+          report="$RUNNER_TEMP/portable-photo-reports/astronaut.json"
+          python -m research.portable_photo.compare "$bundle" "$photo" --apple-adapter "$adapter" > "$report"
+          cat "$report"
       - uses: actions-rust-lang/setup-rust-toolchain@v2
-      - name: Test ImageIO readback of inferred HEIF auxiliaries
+      - name: Test Apple readback of inferred HEIF mattes and Styles metadata
         shell: bash
         run: |
-          brew install libheif
+          brew install libheif ffmpeg
           export PKG_CONFIG_PATH="$(brew --prefix libheif)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
           cargo build --locked -p xdremux-cli
           cargo build --locked -p xdremux-runtime --example portable_photo_mattes
@@ -123,15 +148,28 @@ jobs:
           target/debug/xdremux convert --input fixtures/proxdr/oppo/find-x7-ultra/lhdr-v2-02.heic --output "$base"
           python -m research.portable_photo.probe "$base" \
             --models "$RUNNER_TEMP/portable-photo-models" --output "$bundle" \
-            --heif-writer target/debug/examples/portable_photo_mattes --human-attributes
+            --heif-writer target/debug/examples/portable_photo_mattes --styles-candidate --teeth
           adapter="$(swift build --show-bin-path)/xdremux-apple-adapter"
-          report="$RUNNER_TEMP/portable-photo-reports/heif-imageio.json"
-          jq -nc --arg path "$bundle/semantic-candidate.heic" \
-            '{schema_version:2,operation:"imageio-auxiliary-facts",input_path:$path}' \
-            | "$adapter" > "$report"
-          cat "$report"
-          jq -e '.schema_version == 2 and (.auxiliary |
-            .iso_gain_map and .portrait_effects_matte and .sky_matte and .skin_matte and .hair_matte)' "$report"
+          report_dir="$RUNNER_TEMP/portable-photo-reports"
+          for name in semantic-candidate styles-candidate; do
+            report="$report_dir/$name-imageio.json"
+            jq -nc --arg path "$bundle/$name.heic" \
+              '{schema_version:2,operation:"imageio-auxiliary-facts",input_path:$path}' \
+              | "$adapter" > "$report"
+            cat "$report"
+            jq -e '.schema_version == 2 and (.auxiliary |
+              .iso_gain_map and .portrait_effects_matte and .sky_matte and .skin_matte and .hair_matte and .teeth_matte)' "$report"
+          done
+          properties="$bundle/styles.bplist"
+          readback="$RUNNER_TEMP/portable-styles-key1.bin"
+          jq -nc --arg input "$properties" --arg output "$readback" \
+            '{schema_version:2,operation:"semantic-style-properties-facts",input_path:$input,output_path:$output}' \
+            | "$adapter" > "$report_dir/styles-properties.json"
+          cat "$report_dir/styles-properties.json"
+          jq -e '.schema_version == 2 and (.style_properties |
+            .framework_loaded and .class_available and .parse_succeeded and .readback_written)' "$report_dir/styles-properties.json"
+          python -c 'import plistlib, sys; from pathlib import Path; assert plistlib.loads(Path(sys.argv[1]).read_bytes())["1"] == Path(sys.argv[2]).read_bytes()' \
+            "$properties" "$readback"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

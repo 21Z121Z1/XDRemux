@@ -22,6 +22,14 @@ To try skin and hair, install `mediapipe`, save the [pinned Selfie Multiclass mo
 
 The optional `--person-model rvm` pass tests Robust Video Matting's MobileNetV3 FP32 alpha prediction with fresh recurrent state for each photo. Save its [v1.0.0 release graph](https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx) as `person_rvm.onnx`. The default person and sky producer remains the tested SegFormer checkpoint. See the [RVM model, inference contract, and GPL-3.0 license](https://github.com/PeterL1n/RobustVideoMatting/tree/v1.0.0).
 
+Use `--person-model pphumanseg` with the [pinned Apache-2.0 OpenCV Zoo graph](https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/human_segmentation_pphumanseg/human_segmentation_pphumanseg_2023mar.onnx) as `person-pphumanseg.onnx` to compare PP-HumanSeg. It marked 4.398% of the Samsung photo and 35.149% of the plush-octopus preview as person foreground. Keep its weights outside the repository. [OpenCV Zoo model card](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/human_segmentation_pphumanseg)
+
+To evaluate scene classification, install `tokenizers` and use `--scene-classifier`. Save the [pinned SigLIP int8 graph](https://huggingface.co/onnx-community/siglip-base-patch16-224-ONNX/resolve/9f0328bdd0eb4f62d0f6c10625f43d882b32102b/onnx/model_int8.onnx) and [pinned tokenizer](https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239/tokenizer.json) as `siglip.onnx` and `siglip-tokenizer.json`. The manifest records logits for food, sunset, indoor and outdoor prompts. The highest logits matched the known indoor Samsung and outdoor Xiaomi scenes. Their sigmoid scores were below 0.0001, outside the range of the current Vision cutoffs. Scene confidence calibration requires paired observations.
+
+The optional `--eyeglasses` experiment uses a BlazeFace [short-range detector](https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite) as `face-detector.tflite` and the [pinned face parsing model](https://huggingface.co/jonathandinu/face-parsing/resolve/a99b26503a09c8cc0de4aad7057d39ac9224979e/onnx/model_quantized.onnx) as `face-parsing.onnx`. It projects each face crop's eyeglasses probabilities into the photo's display grid. The parser's terms limit it to non-commercial research and education. [Parser terms](https://huggingface.co/jonathandinu/face-parsing/blob/a99b26503a09c8cc0de4aad7057d39ac9224979e/README.md)
+
+Use `--teeth` with the [pinned EasyPortrait face parsing export](https://huggingface.co/sadzip/EasyPortrait-ONNX/resolve/19e22b9d1bfd87e67b82e4b2749405686aeecba2/segformer_b0_fp_1024.onnx) as `face-teeth.onnx`. It predicts a dedicated teeth class across the photo. The export describes Apache-2.0 terms. Review the upstream EasyPortrait terms before redistributing the model. [Upstream project and terms](https://github.com/hukenovs/easyportrait#license)
+
 Use an RGB SDR preview of the full source photo. Pillow applies EXIF orientation and converts embedded ICC profiles to sRGB. The probe assumes sRGB for untagged previews.
 
 ## Write a semantic HEIF candidate
@@ -40,7 +48,22 @@ python -m research.portable_photo.probe /tmp/oppo-hdr.heic \
 target/debug/xdremux validate /tmp/oppo-semantic-candidate/semantic-candidate.heic --semantic
 ```
 
-The candidate carries semantic mattes and the original HDR resources. Complete Apple Portrait also needs disparity and focus metadata. Photographic Styles also needs the style property list, Linear Thumbnail, and Style Delta Map. The bundle keeps the float32 relative inverse depth as a separate observation.
+The candidate carries semantic mattes and the original HDR resources. Complete Apple Portrait also needs disparity and focus metadata. The bundle keeps the float32 relative inverse depth as a separate observation.
+
+## Generate a Standard Styles candidate
+
+Use `--styles-candidate` with the same HDR HEIF command. The option enables the MediaPipe and SigLIP models. It also needs `ffmpeg` and `ffprobe` on PATH with libx265 Main 10 support.
+
+```sh
+python -m research.portable_photo.probe /tmp/oppo-hdr.heic \
+  --models /path/to/models --output /tmp/oppo-styles-candidate \
+  --heif-writer target/debug/examples/portable_photo_mattes --styles-candidate
+target/debug/xdremux validate /tmp/oppo-styles-candidate/styles-candidate.heic --semantic
+```
+
+For a supported base-space HDR gain map, Rust reconstructs the scene at its component precision in linear light. It computes the property list and Apple Log Linear Thumbnail with the shared Standard Styles policy. The experiment uses softmax across four SigLIP prompts as provisional scene scores. FFmpeg converts the RGB16 codes to limited-range 10-bit YCbCr and x265 encodes the thumbnail. The decoder must reproduce the YCbCr samples exactly. The writer attaches the thumbnail, properties, and the existing neutral Standard Style Delta Map. It verifies the compressed primary and Gain Map, their HDR semantics, and the written property list and thumbnail before publication.
+
+Linux produced valid candidates for OPPO `lhdr-v2-01.heic` and `lhdr-v2-02.heic`, with different property list and thumbnail hashes. The respective thumbnails were 1024 × 878 and 694 × 1024. The manifest contains the hashes, provisional scene scores, and software codec facts. The native check also passes the written property list to the Apple framework for key-1 readback. Photos editing requires device evidence.
 
 ## Linux observations
 
@@ -54,9 +77,29 @@ ONNX Runtime 1.32.0 CPU produced all three resources for each of these public fi
 
 The OPPO Portrait photo shows a plush octopus, so the person response is a false detection. RVM marked 43.209% of that preview as person foreground. MediaPipe 1.2.3 also produced a small skin response on it (0.082% at 128). Use a human portrait with annotated regions to evaluate skin and hair quality. On the Samsung photo, SegFormer marked 4.160% as person and RVM marked 4.237%. On the Xiaomi photo with several distant people, the figures were 0.193% and 0.039% respectively.
 
+EasyPortrait marked 135 pixels at 128 or higher in the smiling astronaut's mouth on the pinned 512 × 512 photo. The closed-mouth and plush-octopus controls had no teeth pixels at that threshold. These checks cover a visible smile and two negative cases. [Public portrait fixture](https://github.com/scikit-image/scikit-image/blob/e8a42ba85aaf5fd9322ef9ca51bc21063b22fcae/skimage/data/astronaut.png)
+
 The OPPO preview was generated with ImageMagick using the first image, `-auto-orient -colorspace sRGB -strip -resize '1536x1536>'`. This preview is suitable for an inference smoke test. HDR and Apple readback need independent verification using the original input.
 
 The end-to-end HEIF command used the public OPPO `lhdr-v2-02.heic` fixture. The HDR output retained its validated gain-map semantics. The decoded person, sky, skin and hair mattes exactly matched their generated 694 × 1024 L8 rasters. The sky foreground fraction was 14.119%.
+
+## Compare with recorded OPPO disparity
+
+The comparison decodes the original, unblurred OPPO JPEG and the producer's depth plane in coded coordinates. It uses XDRemux's existing rank-to-disparity and focus calculations as the reference. The report also records the selected focus disparity and the digest of the generated focus XMP. A positive Spearman coefficient measures depth ordering. The affine fit uses alternating 64-pixel blocks on the same photo and reports the error on the other blocks.
+
+```sh
+python -m research.portable_photo.compare_depth \
+  fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic \
+  --heif-writer target/debug/examples/portable_photo_mattes \
+  --depth-model /path/to/models/depth.onnx
+```
+
+| Public OPPO Portrait fixture | Spearman | Fitted slope | Held-out MAE as fraction of disparity span |
+| --- | ---: | ---: | ---: |
+| `uhdr-portrait-01.heic` | 0.921 | 0.227 | 7.30% |
+| `uhdr-portrait-02.heic` | 0.965 | 0.144 | 5.19% |
+
+The per-photo fits use the recorded disparity to compute scale and offset. A source without producer calibration requires independent evidence before exporting disparity or focus from the model.
 
 ## Compare with Apple
 
@@ -70,10 +113,10 @@ python -m research.portable_photo.compare \
 
 To score an existing full-frame upright Vision PNG, give the comparator the candidate PNG and the reference PNG as positional arguments.
 
-The comparison reports mean absolute L8 error and IoU at 128. For the Samsung sample on macOS, SegFormer person scored 0.764 IoU and 3.90 mean absolute error (0–255). Both sky foregrounds were empty, giving undefined IoU and a mean absolute error of 0.006. The job preserved the native Vision grid dimensions. The ImageIO check tests whether the final HEIF exposes the auxiliary items. Comparing Portrait blur and Styles edits still requires Photos. Compare relative depth ordering before fitting calibration and preserve calibrated source depth where present.
+The comparison reports mean absolute L8 error and IoU at 128. For the Samsung sample on macOS, SegFormer person scored 0.764 IoU and RVM scored 0.861. Both sky foregrounds were empty. The Xiaomi sky IoU was 0.887 and its mean absolute L8 error was 8.89. Vision detected no person foreground at 128 on the Xiaomi sample. The ImageIO check recognized the HDR gain map and all four matte types on the semantic candidate. The comparison reports the native grid dimensions so resampling is visible in the evidence.
 
 ## Product boundary
 
-- **Portrait.** The existing pipeline takes producer disparity, focus, calibration, and optional subject and hair priors from OPPO Portrait. Keep those source facts. A single-photo depth model is a possible input for images without producer depth. That path still requires focus and calibration policy supported by evidence. Complete Portrait also needs person, skin, hair, teeth, and glasses mattes. SegFormer ADE20K supplies person and sky only. Selfie Multiclass adds skin and hair. An ATR-trained human parser such as SCHP is a candidate for sunglasses, with separate evaluation needed for clear glasses and checkpoint and training-data terms. Teeth need a dedicated mouth-region model and a review of false positives for closed mouths.
-- **Photographic Styles.** The [research repository's generated auxiliary experiment](https://github.com/21Z121Z1/Photographic_Style_Research/blob/ce25aa3/docs/generated_aux_construction_plan.md) fits thumbnails from the source scene and documents a neutral Standard residual. Its [HDR graft study](https://github.com/21Z121Z1/Photographic_Style_Research/blob/ce25aa3/docs/preserve_base_hdr_style_graft_2026-06-01.md) distinguishes an HDR gain contribution from a style residual. The research command supplies the three Styles roles through per-photo inference and a Rust HEIF writer. Product integration still needs native checks on the exact descriptors and codec, scene classification, the Main10 Linear Thumbnail encoder, and the final editing contract. An inferred non-Standard StyleDeltaMap needs a validated scene-dependent model.
+- **Portrait.** Preserve producer disparity, focus, calibration, and optional subject and hair priors. Exporting a Portrait from one ordinary photo requires evidence for depth scale and focus. Complete Portrait still needs HEIF disparity and focus readback, validation of teeth and clear-glasses quality, a distributable glasses producer, and a Photos blur comparison.
+- **Photographic Styles.** The generated auxiliary study explains the source-scene thumbnail and neutral Standard residual. The HDR graft study explains the distinct roles of gain and Style Delta. Product use still requires a comparison of scene scores and thumbnail color against native output, the MakerNote and Texture editing state, and Photos editing tests. Other styles need evidence for generating their scene-dependent residuals. [Generated auxiliaries](https://github.com/21Z121Z1/Photographic_Style_Research/blob/ce25aa3/docs/generated_aux_construction_plan.md) · [HDR graft study](https://github.com/21Z121Z1/Photographic_Style_Research/blob/ce25aa3/docs/preserve_base_hdr_style_graft_2026-06-01.md)
 - **Texture Styles.** Instance masks, finer categories, and processor facts have their own contract. See the [Texture research](../texture_styles/README.en.md) for evidence on partial and aliased resources.
