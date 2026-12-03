@@ -90,17 +90,20 @@ def compare_with_adapter(bundle: Path, preview: Path, adapter: Path) -> dict:
             raw = output / f"{role}.l8"
             if raw.stat().st_size != width * height:
                 raise ValueError(f"wrong Vision L8 byte count for {role}")
-            reference = directory / f"{role}.png"
-            Image.frombytes("L", (width, height), raw.read_bytes()).save(reference)
             candidate = bundle / f"{role}.png"
             if hashlib.sha256(candidate.read_bytes()).hexdigest() != observations[role]["sha256"]:
                 raise ValueError(f"candidate hash does not match for {role}")
+            observed = read_l8(candidate)
+            # The adapter applies the preview orientation. Vision samples the
+            # full extent on a grid whose aspect ratio may differ slightly.
+            reference = Image.frombytes("L", (width, height), raw.read_bytes())
+            expected = np.asarray(reference.resize(observed.shape[::-1], Image.Resampling.BILINEAR))
             scores[role] = {
                 "vision_request_class": mask["request_class"],
                 "vision_revision": mask["revision"],
                 "vision_width": width,
                 "vision_height": height,
-                "metrics": compare(candidate, reference),
+                "metrics": score(observed, expected),
             }
     return {
         "preview_sha256": digest,
