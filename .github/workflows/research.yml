@@ -18,6 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       portable-evidence: ${{ steps.select.outputs.portable-evidence }}
+      portable-photo-vision: ${{ steps.select.outputs.portable-photo-vision }}
       video-carrier: ${{ steps.select.outputs.video-carrier }}
       coreml-candidate: ${{ steps.select.outputs.coreml-candidate }}
       texture-probe-build: ${{ steps.select.outputs.texture-probe-build }}
@@ -58,6 +59,232 @@ jobs:
         run: python -m pip install ".[training]"
       - name: Run all portable regression tests
         run: python -m unittest discover -s tests -t . -p 'test_*.py' -v
+
+  portable-photo-vision:
+    needs: changes
+    if: needs.changes.outputs.portable-photo-vision == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build the Apple adapter
+        run: swift build --product xdremux-apple-adapter
+      - name: Install probe dependencies
+        shell: bash
+        run: &portable-photo-python |
+          python -m pip install 'numpy==2.5.5' 'pillow==13.0.0' 'onnxruntime==1.32.0' 'mediapipe==1.2.3' 'tokenizers==0.23.3'
+      - name: Download pinned ONNX graphs
+        shell: bash
+        run: &portable-photo-models |
+          mkdir -p "$RUNNER_TEMP/portable-photo-models"
+          curl --fail --location --retry 3 --max-time 240 \
+            'https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx?download=true' \
+            -o "$RUNNER_TEMP/portable-photo-models/depth.onnx"
+          curl --fail --location --retry 3 --max-time 240 \
+            'https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512/resolve/d3e5499fa8701ff0453ca940a8dfeae39b2f1504/onnx/model.onnx?download=true' \
+            -o "$RUNNER_TEMP/portable-photo-models/segmentation.onnx"
+          curl --fail --location --retry 3 --max-time 240 \
+            'https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx' \
+            -o "$RUNNER_TEMP/portable-photo-models/person_rvm.onnx"
+          curl --fail --location --retry 3 --max-time 240 \
+            'https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/human_segmentation_pphumanseg/human_segmentation_pphumanseg_2023mar.onnx' \
+            -o "$RUNNER_TEMP/portable-photo-models/person-pphumanseg.onnx"
+          curl --fail --location --retry 3 --max-time 240 \
+            'https://huggingface.co/sadzip/EasyPortrait-ONNX/resolve/19e22b9d1bfd87e67b82e4b2749405686aeecba2/segformer_b0_fp_1024.onnx' \
+            -o "$RUNNER_TEMP/portable-photo-models/face-teeth.onnx"
+          curl --fail --location --retry 3 --max-time 240 \
+            'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite' \
+            -o "$RUNNER_TEMP/portable-photo-models/selfie_multiclass.tflite"
+          curl --fail --location --retry 3 --max-time 240 \
+            'https://huggingface.co/onnx-community/siglip-base-patch16-224-ONNX/resolve/9f0328bdd0eb4f62d0f6c10625f43d882b32102b/onnx/model_int8.onnx' \
+            -o "$RUNNER_TEMP/portable-photo-models/siglip.onnx"
+          curl --fail --location --retry 3 --max-time 240 \
+            'https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239/tokenizer.json' \
+            -o "$RUNNER_TEMP/portable-photo-models/siglip-tokenizer.json"
+      - name: Compare person and sky on public fixtures
+        run: |
+          curl --fail --location --retry 3 --max-time 240 \
+            'https://huggingface.co/JianyuanWang/skyseg/resolve/3ba8c6df1d9ba9ff26f637c7ba9568ac11a9aa7f/skyseg.onnx' \
+            -o "$RUNNER_TEMP/portable-photo-models/sky-u2net.onnx"
+          adapter="$(swift build --show-bin-path)/xdremux-apple-adapter"
+          mkdir -p "$RUNNER_TEMP/portable-photo-reports"
+          for sample in samsung/jpeg-ultrahdr-01 xiaomi/android-v1-ultrahdr-01; do
+            photo="fixtures/motion-photo/$sample.jpg"
+            name="${sample%%/*}"
+            for model in segformer rvm pphumanseg; do
+              bundle="$RUNNER_TEMP/portable-photo-$name-$model"
+              probe_args=("$photo" --models "$RUNNER_TEMP/portable-photo-models"
+                --output "$bundle" --person-model "$model")
+              if [[ "$model" == segformer ]]; then
+                probe_args+=(--scene-classifier)
+              fi
+              python -m research.portable_photo.probe "${probe_args[@]}"
+              python -m research.portable_photo.compare "$bundle" "$photo" --apple-adapter "$adapter" \
+                > "$RUNNER_TEMP/portable-photo-$name-$model.json"
+              cat "$RUNNER_TEMP/portable-photo-$name-$model.json"
+              mv "$RUNNER_TEMP/portable-photo-$name-$model.json" "$RUNNER_TEMP/portable-photo-reports/$name-$model.json"
+            done
+            bundle="$RUNNER_TEMP/portable-photo-$name-u2net"
+            python -m research.portable_photo.probe "$photo" \
+              --models "$RUNNER_TEMP/portable-photo-models" --output "$bundle" --sky-model u2net
+            python -m research.portable_photo.compare "$bundle" "$photo" --apple-adapter "$adapter" \
+              > "$RUNNER_TEMP/portable-photo-reports/$name-u2net.json"
+          done
+      - name: Compare hair, skin, and teeth on a public portrait
+        run: |
+          photo="$RUNNER_TEMP/astronaut.png"
+          curl --fail --location --retry 3 --max-time 60 \
+            'https://raw.githubusercontent.com/scikit-image/scikit-image/e8a42ba85aaf5fd9322ef9ca51bc21063b22fcae/skimage/data/astronaut.png' \
+            -o "$photo"
+          bundle="$RUNNER_TEMP/portable-photo-astronaut"
+          python -m research.portable_photo.probe "$photo" \
+            --models "$RUNNER_TEMP/portable-photo-models" --output "$bundle" --human-attributes --teeth
+          adapter="$(swift build --show-bin-path)/xdremux-apple-adapter"
+          report="$RUNNER_TEMP/portable-photo-reports/astronaut.json"
+          python -m research.portable_photo.compare "$bundle" "$photo" --apple-adapter "$adapter" > "$report"
+          cat "$report"
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - name: Build the Rust CLI and portable writer
+        id: build-portable-photo
+        shell: bash
+        run: |
+          brew install libheif ffmpeg
+          export PKG_CONFIG_PATH="$(brew --prefix libheif)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          cargo build --locked -p xdremux-cli
+          cargo build --locked -p xdremux-runtime --example portable_photo_mattes
+      - name: Test Apple readback of inferred HEIF mattes and Styles metadata
+        shell: bash
+        run: |
+          base="$RUNNER_TEMP/portable-photo-base.heic"
+          bundle="$RUNNER_TEMP/portable-photo-heif"
+          target/debug/xdremux convert --input fixtures/proxdr/oppo/find-x7-ultra/lhdr-v2-02.heic --output "$base"
+          python -m research.portable_photo.probe "$base" \
+            --models "$RUNNER_TEMP/portable-photo-models" --output "$bundle" \
+            --heif-writer target/debug/examples/portable_photo_mattes --styles-candidate --teeth
+          adapter="$(swift build --show-bin-path)/xdremux-apple-adapter"
+          report_dir="$RUNNER_TEMP/portable-photo-reports"
+          for name in semantic-candidate styles-candidate; do
+            report="$report_dir/$name-imageio.json"
+            jq -nc --arg path "$bundle/$name.heic" \
+              '{schema_version:2,operation:"imageio-auxiliary-facts",input_path:$path}' \
+              | "$adapter" > "$report"
+            cat "$report"
+            jq -e '.schema_version == 2 and (.auxiliary |
+              .iso_gain_map and .portrait_effects_matte and .sky_matte and .skin_matte and .hair_matte and .teeth_matte)' "$report"
+          done
+          properties="$bundle/styles.bplist"
+          readback="$RUNNER_TEMP/portable-styles-key1.bin"
+          jq -nc --arg input "$properties" --arg output "$readback" \
+            '{schema_version:2,operation:"semantic-style-properties-facts",input_path:$input,output_path:$output}' \
+            | "$adapter" > "$report_dir/styles-properties.json"
+          cat "$report_dir/styles-properties.json"
+          jq -e '.schema_version == 2 and (.style_properties |
+            .framework_loaded and .class_available and .parse_succeeded and .readback_written)' "$report_dir/styles-properties.json"
+          python -c 'import plistlib, sys; from pathlib import Path; assert plistlib.loads(Path(sys.argv[1]).read_bytes())["1"] == Path(sys.argv[2]).read_bytes()' \
+            "$properties" "$readback"
+      - name: Compare portable and native OPPO Portrait disparity readback
+        if: ${{ !cancelled() && steps.build-portable-photo.outcome == 'success' }}
+        shell: bash
+        run: |
+          adapter="$(swift build --show-bin-path)/xdremux-apple-adapter"
+          source="fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic"
+          native="$RUNNER_TEMP/portable-portrait-native.heic"
+          bundle="$RUNNER_TEMP/portable-portrait-candidate"
+          XDREMUX_APPLE_ADAPTER="$adapter" target/debug/xdremux convert \
+            --input "$source" --output "$native" --apple-portrait-oppo
+          python -m research.portable_photo.probe "$source" \
+            --models "$RUNNER_TEMP/portable-photo-models" --output "$bundle" \
+            --heif-writer target/debug/examples/portable_photo_mattes --portrait-candidate
+          candidate="$bundle/portrait-candidate.heic"
+          report_dir="$RUNNER_TEMP/portable-photo-reports"
+          target/debug/xdremux validate "$candidate" --semantic
+          jq -nc --arg path "$candidate" \
+            '{schema_version:2,operation:"imageio-auxiliary-facts",input_path:$path}' \
+            | "$adapter" > "$report_dir/portrait-imageio.json"
+          cat "$report_dir/portrait-imageio.json"
+          jq -e '.schema_version == 2 and (.auxiliary |
+            .iso_gain_map and .disparity and .focus_metadata and .portrait_effects_matte and .skin_matte and .hair_matte and .teeth_matte)' \
+            "$report_dir/portrait-imageio.json"
+          reference="$RUNNER_TEMP/portable-portrait-reference"
+          mkdir -p "$reference"
+          target/debug/examples/portable_photo_mattes portrait-reference "$source" "$reference"
+          swift scripts/apple/compare_portable_portrait.swift "$native" "$candidate" "$reference/disparity.f16" \
+            | tee "$report_dir/portrait-depth.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: portable-photo-vision-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/portable-photo-reports/*.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  portable-photo-windows:
+    needs: changes
+    if: needs.changes.outputs.portable-photo-vision == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - name: Install libheif and FFmpeg
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $triplet = "x64-windows-static-md"
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "libheif[hevc]:$triplet"
+          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VCPKG_DEFAULT_TRIPLET=$triplet" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "$env:VCPKG_INSTALLATION_ROOT\installed\$triplet\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $ffmpeg = Get-Command ffmpeg -ErrorAction SilentlyContinue
+          if (-not $ffmpeg -or -not ((ffmpeg -hide_banner -encoders | Out-String) -match "\blibx265\b")) {
+            choco install ffmpeg -y --no-progress
+          }
+      - name: Install probe dependencies
+        shell: bash
+        run: *portable-photo-python
+      - name: Download pinned ONNX graphs
+        shell: bash
+        run: *portable-photo-models
+      - name: Generate and validate both HEIF candidates
+        shell: bash
+        run: |
+          cargo build --locked -p xdremux-cli
+          cargo build --locked -p xdremux-runtime --example portable_photo_mattes
+          cli=target/debug/xdremux.exe
+          writer=target/debug/examples/portable_photo_mattes.exe
+          models="$RUNNER_TEMP/portable-photo-models"
+          styles="$RUNNER_TEMP/portable-styles"
+          portrait="$RUNNER_TEMP/portable-portrait"
+          base="$RUNNER_TEMP/portable-hdr.heic"
+          "$cli" convert --input fixtures/proxdr/oppo/find-x7-ultra/lhdr-v2-02.heic --output "$base"
+          python -m research.portable_photo.probe "$base" --models "$models" --output "$styles" \
+            --heif-writer "$writer" --styles-candidate --teeth
+          python -m research.portable_photo.probe fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic \
+            --models "$models" --output "$portrait" --heif-writer "$writer" --portrait-candidate
+          "$cli" validate "$styles/styles-candidate.heic" --semantic
+          "$cli" validate "$portrait/portrait-candidate.heic" --semantic
+          mkdir -p "$RUNNER_TEMP/portable-photo-reports"
+          cp "$styles/observations.json" "$RUNNER_TEMP/portable-photo-reports/styles.json"
+          cp "$portrait/observations.json" "$RUNNER_TEMP/portable-photo-reports/portrait.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: portable-photo-windows-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/portable-photo-reports/*.json
+          if-no-files-found: warn
+          retention-days: 7
 
   video-carrier:
     needs: changes

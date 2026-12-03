@@ -447,15 +447,10 @@ fn semantic_items(
                 .find(|property| property.index == u32::from(index))
                 .ok_or_else(|| invalid("semantic auxiliary property is missing"))?;
             let (uri, _) = auxiliary_type_bytes(data, property)?;
-            if !matches!(
-                uri,
-                b"urn:com:apple:photo:2018:aux:portraiteffectsmatte"
-                    | b"urn:com:apple:photo:2019:aux:semanticskinmatte"
-                    | b"urn:com:apple:photo:2019:aux:semantichairmatte"
-                    | b"urn:com:apple:photo:2019:aux:semanticteethmatte"
-                    | b"urn:com:apple:photo:2020:aux:semanticglassesmatte"
-                    | b"urn:com:apple:photo:2020:aux:semanticskymatte"
-            ) {
+            if !AppleSemanticMatteRole::ALL
+                .iter()
+                .any(|role| role.auxiliary_type().as_bytes() == uri)
+            {
                 return Err(invalid(
                     "semantic scaffold has an unsupported auxiliary role",
                 ));
@@ -1525,6 +1520,548 @@ fn preserve_apple_hdr_exif(
     Ok(payload)
 }
 
+// ImageIO reads the HDR graph with semantic auxiliaries when the primary Exif
+// descriptor names both the primary and the tone-map item.
+fn link_exif_to_tmap(meta: &ParsedMeta, references: &mut [IrefEntry], tmap: u32) {
+    for reference in references {
+        if reference.kind == CDSC
+            && item_is_type(meta, reference.from_item_id, EXIF)
+            && reference.to_item_ids.contains(&meta.primary_item_id)
+            && !reference.to_item_ids.contains(&tmap)
+        {
+            reference.to_item_ids.push(tmap);
+        }
+    }
+}
+
+/// The HEIF auxiliary type of an Apple still-image semantic matte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AppleSemanticMatteRole {
+    PortraitEffects,
+    Skin,
+    Hair,
+    Teeth,
+    Glasses,
+    Sky,
+}
+
+impl AppleSemanticMatteRole {
+    const ALL: [Self; 6] = [
+        Self::PortraitEffects,
+        Self::Skin,
+        Self::Hair,
+        Self::Teeth,
+        Self::Glasses,
+        Self::Sky,
+    ];
+
+    pub const fn auxiliary_type(self) -> &'static str {
+        match self {
+            Self::PortraitEffects => "urn:com:apple:photo:2018:aux:portraiteffectsmatte",
+            Self::Skin => "urn:com:apple:photo:2019:aux:semanticskinmatte",
+            Self::Hair => "urn:com:apple:photo:2019:aux:semantichairmatte",
+            Self::Teeth => "urn:com:apple:photo:2019:aux:semanticteethmatte",
+            Self::Glasses => "urn:com:apple:photo:2020:aux:semanticglassesmatte",
+            Self::Sky => "urn:com:apple:photo:2020:aux:semanticskymatte",
+        }
+    }
+
+    fn descriptor(self) -> Vec<u8> {
+        let (namespace, property, version) = match self {
+            Self::PortraitEffects => ("portraitEffectsMatte", "PortraitEffectsMatteVersion", 65537),
+            _ => (
+                "semanticSegmentationMatte",
+                "SemanticSegmentationMatteVersion",
+                65536,
+            ),
+        };
+        format!(concat!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+            r#"<rdf:Description rdf:about="" xmlns:{ns}="http://ns.apple.com/{ns}/1.0/">"#,
+            "<{ns}:{prop}>{ver}</{ns}:{prop}>",
+            "</rdf:Description></rdf:RDF></x:xmpmeta>",
+        ), ns = namespace, prop = property, ver = version)
+        .into_bytes()
+    }
+}
+
+/// The encoded HEIF and the item ID of each newly attached matte.
+#[derive(Debug)]
+pub struct PortableSemanticAssembly {
+    pub bytes: Vec<u8>,
+    pub matte_ids: BTreeMap<AppleSemanticMatteRole, u32>,
+}
+
+const DISPARITY_AUXILIARY_TYPE: &str = "urn:mpeg:hevc:2015:auxid:2";
+
+fn disparity_auxiliary_subtype(bounds: [f32; 2]) -> Result<[u8; 21]> {
+    if !bounds.iter().all(|value| value.is_finite()) || bounds[0] >= bounds[1] {
+        return Err(invalid("portable disparity bounds are invalid"));
+    }
+    // HEVC depth_representation_info. The flags select d_min and d_max,
+    // followed by uniform disparity and reference view zero.
+    let mut payload = 0x35_u128;
+    for value in bounds {
+        let bits = value.to_bits();
+        let exponent = if value == 0.0 {
+            0
+        } else {
+            ((bits >> 23) & 0xff) as i16 - 127 + 31
+        };
+        let fraction = bits & 0x7f_ffff;
+        if (value != 0.0 && !(1..127).contains(&exponent)) || fraction & 0x7f != 0 {
+            return Err(invalid(
+                "portable disparity bounds exceed subtype precision",
+            ));
+        }
+        // Sign (1), biased exponent (7), mantissa length minus one (5),
+        // and the exact Float16 fraction in a 16-bit mantissa field.
+        let element =
+            ((bits >> 31) << 28) | ((exponent as u32) << 21) | (15 << 16) | (fraction >> 7);
+        payload = (payload << 29) | u128::from(element);
+    }
+    // Align the payload after its stop bit. The auxC subtype is an array
+    // containing one length-prefixed prefix SEI NAL unit.
+    let payload = ((payload << 6) | 0b100000).to_be_bytes();
+    let mut subtype = [0_u8; 21];
+    subtype[..4].copy_from_slice(&17_u32.to_be_bytes());
+    subtype[4..8].copy_from_slice(&13_u32.to_be_bytes());
+    subtype[8..12].copy_from_slice(&[0x4e, 1, 177, 9]);
+    subtype[12..].copy_from_slice(&payload[7..]);
+    Ok(subtype)
+}
+
+fn portable_matte_properties(
+    matte: &[u8],
+    codec: &Graph,
+    properties: &mut Vec<Vec<u8>>,
+    auxiliary_type: &str,
+    subtype: &[u8],
+    transforms: &[Vec<u8>],
+) -> Result<Vec<IpmaAssociation>> {
+    use xdremux_format::{parse_hvcc_profile, ChromaSampling};
+
+    let associations = associated_properties(&codec.meta, codec.meta.primary_item_id)?;
+    let mut kinds = BTreeSet::new();
+    let mut output = Vec::with_capacity(associations.len() + 1);
+    let mut add = |property: &[u8], essential| -> Result<()> {
+        let index = properties
+            .iter()
+            .position(|raw| raw == property)
+            .unwrap_or_else(|| {
+                properties.push(property.to_vec());
+                properties.len() - 1
+            });
+        output.push(IpmaAssociation {
+            property_index: u16::try_from(index + 1)
+                .map_err(|_| invalid("matte property count overflows"))?,
+            essential,
+        });
+        Ok(())
+    };
+    for association in associations {
+        let property = codec
+            .meta
+            .properties
+            .iter()
+            .find(|property| property.index == u32::from(association.property_index))
+            .ok_or_else(|| invalid("matte codec property is missing"))?;
+        if !matches!(property.kind, HVCC | ISPE | PIXI | COLR | CLAP)
+            || !kinds.insert(property.kind)
+        {
+            return Err(invalid("unexpected or duplicate matte codec property"));
+        }
+        let raw = raw_property(matte, property)?;
+        match property.kind {
+            PIXI => {
+                let boxes = parse_boxes(raw, 0..raw.len())?;
+                let [pixi] = boxes.as_slice() else {
+                    return Err(invalid("matte codec has malformed pixi"));
+                };
+                if raw.get(pixi.data_start + 4..pixi.data_end) != Some(&[1, 8]) {
+                    return Err(invalid("matte codec must be single-channel 8-bit"));
+                }
+            }
+            HVCC => {
+                let boxes = parse_boxes(raw, 0..raw.len())?;
+                let [hvcc] = boxes.as_slice() else {
+                    return Err(invalid("matte codec has malformed hvcC"));
+                };
+                let profile = parse_hvcc_profile(&raw[hvcc.payload_range()])?;
+                if profile.luma_bit_depth != 8 || profile.chroma_sampling != ChromaSampling::Mono400
+                {
+                    return Err(invalid("matte HEVC must use 8-bit monochrome"));
+                }
+            }
+            _ => {}
+        }
+        add(raw, association.essential)?;
+    }
+    if ![HVCC, ISPE, PIXI].iter().all(|kind| kinds.contains(kind)) {
+        return Err(invalid(
+            "matte codec is missing image, pixel, or HEVC properties",
+        ));
+    }
+    for transform in transforms {
+        add(transform, true)?;
+    }
+    let uri = [auxiliary_type.as_bytes(), b"\0", subtype].concat();
+    add(
+        &xdremux_format::isobmff::make_full_box(AUXC, 0, 0, &uri)?,
+        true,
+    )?;
+    Ok(output)
+}
+
+/// Attach independently encoded L8 mattes in one HDR HEIF assembly. Each input
+/// carrier must have one direct HEVC primary image. Rust retains the source
+/// items, descriptors, and HDR graph. The caller supplies display-oriented
+/// mattes and is responsible for checking native consumer acceptance.
+pub fn attach_portable_semantic_mattes(
+    source_data: &[u8],
+    mattes: &[(AppleSemanticMatteRole, &[u8])],
+) -> Result<PortableSemanticAssembly> {
+    attach_portable_auxiliaries(source_data, mattes, None).map(|(assembly, _)| assembly)
+}
+
+/// Attach an encoded L8 disparity plane and its Apple XMP descriptor. The
+/// plane shares the coded aspect and display transform of the primary image.
+pub fn attach_portable_portrait_disparity(
+    source_data: &[u8],
+    disparity_heif: &[u8],
+    disparity_xmp: &[u8],
+    bounds: [f32; 2],
+) -> Result<(Vec<u8>, u32)> {
+    if disparity_xmp.is_empty() {
+        return Err(invalid("portable disparity requires an XMP descriptor"));
+    }
+    let subtype = disparity_auxiliary_subtype(bounds)?;
+    let (assembly, disparity_id) = attach_portable_auxiliaries(
+        source_data,
+        &[],
+        Some((disparity_heif, disparity_xmp, &subtype)),
+    )?;
+    let disparity_id = disparity_id.ok_or_else(|| invalid("portable disparity item is missing"))?;
+    Ok((assembly.bytes, disparity_id))
+}
+
+fn attach_portable_auxiliaries(
+    source_data: &[u8],
+    mattes: &[(AppleSemanticMatteRole, &[u8])],
+    disparity: Option<(&[u8], &[u8], &[u8])>,
+) -> Result<(PortableSemanticAssembly, Option<u32>)> {
+    use xdremux_format::isobmff::{make_full_box, make_infe_box};
+
+    if mattes.len() > AppleSemanticMatteRole::ALL.len()
+        || (mattes.is_empty() && disparity.is_none())
+    {
+        return Err(invalid(
+            "portable semantic matte count is outside the supported range",
+        ));
+    }
+    let source = parse_graph(source_data, "source HDR")?;
+    let tmap = find_tmap(&source.meta, "source HDR")?;
+    hdr_image_items(&source.meta, "source HDR")?;
+    let primary = source.meta.primary_item_id;
+    let existing_roles = source
+        .meta
+        .properties
+        .iter()
+        .filter(|p| p.kind == AUXC)
+        .map(|p| auxiliary_type_bytes(source_data, p).map(|(uri, _)| uri))
+        .collect::<Result<BTreeSet<_>>>()?;
+
+    let source_iprp = child(&source.meta_children, IPRP, "source HDR")?;
+    let property_boxes = parse_boxes(source_data, source_iprp.payload_range())?;
+    if property_boxes.len() != 2
+        || ![IPCO, IPMA]
+            .iter()
+            .all(|kind| property_boxes.iter().any(|b| b.kind == *kind))
+    {
+        return Err(invalid("source HDR has unsupported item property boxes"));
+    }
+    let mut properties = Vec::new();
+    for (index, property) in source.meta.properties.iter().enumerate() {
+        if property.index as usize != index + 1 {
+            return Err(invalid("source HDR has noncontiguous property indices"));
+        }
+        properties.push(raw_property(source_data, property)?.to_vec());
+    }
+    let mut owners = source.meta.ipma.entries.clone();
+    let mut infos = source
+        .meta
+        .iinf
+        .entries
+        .iter()
+        .map(|item| source_data[item.box_range.clone()].to_vec())
+        .collect::<Vec<_>>();
+    let mut refs = source
+        .meta
+        .iref
+        .as_ref()
+        .map_or_else(Vec::new, |iref| iref.entries.clone());
+    link_exif_to_tmap(&source.meta, &mut refs, tmap);
+    let mut idat_payload = source
+        .meta
+        .idat
+        .as_ref()
+        .map_or_else(Vec::new, |box_header| {
+            source_data[box_header.payload_range()].to_vec()
+        });
+    let mut mdat_payload = source_data[source.mdat.payload_range()].to_vec();
+    let mut matte_ids = BTreeMap::new();
+    let mut disparity_ids = None;
+    let mut locations = Vec::with_capacity((mattes.len() + usize::from(disparity.is_some())) * 2);
+    let mut last_id = source_maximum_item_id(&source.meta)?.max(
+        crate::styles::entity_group_ids(source_data, &source.meta_children)?
+            .into_iter()
+            .max()
+            .unwrap_or(0),
+    );
+
+    let resources =
+        mattes
+            .iter()
+            .map(|&(role, carrier)| (Some(role), carrier, role.descriptor(), &[][..]))
+            .chain(disparity.map(|(carrier, descriptor, subtype)| {
+                (None, carrier, descriptor.to_vec(), subtype)
+            }));
+    for (role, matte, descriptor, subtype) in resources {
+        let auxiliary_type = role.map_or(DISPARITY_AUXILIARY_TYPE, |role| role.auxiliary_type());
+        if role.is_some_and(|role| matte_ids.contains_key(&role))
+            || existing_roles.contains(auxiliary_type.as_bytes())
+        {
+            return Err(invalid(format!("duplicate semantic matte role {role:?}")));
+        }
+        let codec = parse_graph(matte, "matte codec")?;
+        let id = codec.meta.primary_item_id;
+        if item_info(&codec.meta, id, "matte codec")?.item_type != Some(HVC1)
+            || codec.meta.iinf.entries.len() != 1
+            || codec
+                .meta
+                .iref
+                .as_ref()
+                .is_some_and(|iref| !iref.entries.is_empty())
+        {
+            return Err(invalid("matte codec must contain one direct HEVC image"));
+        }
+        let image = item_payload(matte, &codec, id, "matte codec")?;
+        let matte_id = last_id
+            .checked_add(1)
+            .ok_or_else(|| invalid("matte ID overflows"))?;
+        let descriptor_id = matte_id
+            .checked_add(1)
+            .ok_or_else(|| invalid("matte descriptor ID overflows"))?;
+        last_id = descriptor_id;
+        let transforms = if let Some(role) = role {
+            matte_ids.insert(role, matte_id);
+            Vec::new()
+        } else {
+            let base = crate::orientation::coded_geometry(source_data, &source.meta)?;
+            let depth = crate::orientation::coded_geometry(matte, &codec.meta)?;
+            crate::orientation::require_coded_aspect(
+                base.width,
+                base.height,
+                depth.width,
+                depth.height,
+                "portable disparity",
+            )?;
+            disparity_ids = Some((matte_id, descriptor_id));
+            associated_properties(&source.meta, primary)?
+                .iter()
+                .filter_map(|association| {
+                    source.meta.properties.iter().find(|property| {
+                        property.index == u32::from(association.property_index)
+                            && matches!(property.kind.as_bytes(), b"irot" | b"imir")
+                    })
+                })
+                .map(|property| raw_property(source_data, property).map(<[u8]>::to_vec))
+                .collect::<Result<Vec<_>>>()?
+        };
+        owners.push(IpmaEntry {
+            item_id: matte_id,
+            associations: portable_matte_properties(
+                matte,
+                &codec,
+                &mut properties,
+                auxiliary_type,
+                subtype,
+                &transforms,
+            )?,
+        });
+        infos.push(make_infe_box(matte_id, HVC1, 1)?);
+        let mime_info = [
+            descriptor_id.to_be_bytes().as_slice(),
+            b"\0\0mime\0application/rdf+xml\0\0",
+        ]
+        .concat();
+        infos.push(make_full_box(INFE, 3, 1, &mime_info)?);
+        refs.extend([
+            IrefEntry {
+                kind: AUXL,
+                from_item_id: matte_id,
+                to_item_ids: if role.is_some() {
+                    vec![primary, tmap]
+                } else {
+                    vec![primary]
+                },
+            },
+            IrefEntry {
+                kind: CDSC,
+                from_item_id: descriptor_id,
+                to_item_ids: vec![matte_id],
+            },
+        ]);
+        for (item_id, construction_method, storage, bytes) in [
+            (matte_id, 0, &mut mdat_payload, image),
+            (descriptor_id, 1, &mut idat_payload, descriptor),
+        ] {
+            locations.push(IlocEntry {
+                item_id,
+                construction_method,
+                data_reference_index: 0,
+                base_offset: 0,
+                extents: vec![IlocExtent {
+                    index: None,
+                    offset: storage.len() as u64,
+                    length: bytes.len() as u64,
+                }],
+            });
+            storage.extend(bytes);
+        }
+    }
+    let iprp = make_box(
+        IPRP,
+        &[
+            make_box(IPCO, &properties.concat())?,
+            make_ipma_box(1, 1, &owners)?,
+        ]
+        .concat(),
+    )?;
+    let iinf = make_iinf_box(1, &infos)?;
+    let iref = make_iref_box(1, &refs)?;
+    let idat = make_box(IDAT, &idat_payload)?;
+    let mdat = make_box(MDAT, &mdat_payload)?;
+
+    let build_meta = |mdat_start: u64| -> Result<Vec<u8>> {
+        let mut output = source
+            .meta
+            .iloc
+            .entries
+            .iter()
+            .map(|entry| normalized_source_final_location(source_data, &source, entry, mdat_start))
+            .collect::<Result<Vec<_>>>()?;
+        for location in &locations {
+            let mut location = location.clone();
+            if location.construction_method == 0 {
+                let extent = &mut location.extents[0];
+                extent.offset = extent
+                    .offset
+                    .checked_add(mdat_start)
+                    .ok_or_else(|| invalid("portable matte extent offset overflows"))?;
+            }
+            output.push(location);
+        }
+        let iloc = make_iloc_box(2, 8, 8, 0, 0, &output)?;
+        make_meta(source_data, &source, &iinf, &iloc, &iprp, &iref, &idat)
+    };
+    let preliminary = build_meta(0)?;
+    let offset = source
+        .top
+        .boxes
+        .iter()
+        .take_while(|header| header.kind != MDAT)
+        .try_fold(mdat.len() - mdat_payload.len(), |offset, header| {
+            let size = if header.kind == META {
+                preliminary.len()
+            } else {
+                header.size
+            };
+            offset
+                .checked_add(size)
+                .ok_or_else(|| invalid("output mdat offset overflows"))
+        })?;
+    let meta = build_meta(offset as u64)?;
+    if meta.len() != preliminary.len() {
+        return Err(invalid("semantic matte rewrite changed meta size"));
+    }
+
+    let mut bytes = Vec::new();
+    for header in &source.top.boxes {
+        bytes.extend_from_slice(match header.kind {
+            META => &meta,
+            MDAT => &mdat,
+            _ => raw_box(source_data, header, "source top-level box")?,
+        });
+    }
+    bytes.extend_from_slice(&source_data[source.top.trailing_range.clone()]);
+    let graph = parse_graph(&bytes, "portable semantic output")?;
+    let (images, descriptors) = if let Some((image, descriptor)) = disparity_ids {
+        let refs = &graph
+            .meta
+            .iref
+            .as_ref()
+            .ok_or_else(|| invalid("portable disparity is missing its references"))?
+            .entries;
+        if !refs.iter().any(|reference| {
+            reference.kind == AUXL
+                && reference.from_item_id == image
+                && reference.to_item_ids == [primary]
+        }) || !refs.iter().any(|reference| {
+            reference.kind == CDSC
+                && reference.from_item_id == descriptor
+                && reference.to_item_ids == [image]
+        }) {
+            return Err(invalid("portable disparity references did not round-trip"));
+        }
+        let index = property_index_of_kind(&graph.meta, image, AUXC)
+            .ok_or_else(|| invalid("portable disparity auxiliary type is missing"))?;
+        let property = graph
+            .meta
+            .properties
+            .iter()
+            .find(|property| property.index == u32::from(index))
+            .ok_or_else(|| invalid("portable disparity auxiliary type is invalid"))?;
+        let (uri, subtype) = auxiliary_type_bytes(&bytes, property)?;
+        if uri != DISPARITY_AUXILIARY_TYPE.as_bytes()
+            || disparity.is_none_or(|(_, _, expected)| subtype != expected)
+        {
+            return Err(invalid("portable disparity bounds did not round-trip"));
+        }
+        (vec![image], vec![descriptor])
+    } else {
+        let alpha = primary_alpha_image(&bytes, &graph, "portable semantic output")?;
+        let (_, images, descriptors) = semantic_items(&bytes, &graph, alpha.as_ref())?;
+        (images, descriptors)
+    };
+    for location in &locations {
+        let (ids, storage) = if location.construction_method == 0 {
+            (&images, &mdat_payload)
+        } else {
+            (&descriptors, &idat_payload)
+        };
+        let extent = &location.extents[0];
+        let start = extent.offset as usize;
+        let end = start + extent.length as usize;
+        if !ids.contains(&location.item_id)
+            || item_payload(
+                &bytes,
+                &graph,
+                location.item_id,
+                "attached semantic resource",
+            )? != storage[start..end]
+        {
+            return Err(invalid(
+                "portable semantic matte resource did not round-trip",
+            ));
+        }
+    }
+    Ok((
+        PortableSemanticAssembly { bytes, matte_ids },
+        disparity_ids.map(|(image, _)| image),
+    ))
+}
+
 /// Merge semantic image resources produced by the ImageIO write primitive
 /// into the Rust-owned HDR graph while retaining the source base/Gain Map
 /// payloads byte-for-byte.
@@ -1636,22 +2173,7 @@ pub fn merge_apple_semantic_auxiliary_heif(
         .iref
         .as_ref()
         .map_or_else(Vec::new, |iref| iref.entries.clone());
-    // The Rust native writer historically emitted an Exif descriptor for the
-    // primary grid only, while ImageIO-authored HDR files describe both the
-    // primary and its tone-map item.  Keep the source reference authoritative,
-    // but complete that established HDR descriptor contract before adding
-    // semantic resources.  ImageIO otherwise treats the resulting graph as a
-    // generic HEIF once auxiliary items are present, even though the source
-    // Gain Map payload and graph are unchanged.
-    for reference in &mut output_refs {
-        if reference.kind == CDSC
-            && reference.from_item_id == source_exif
-            && reference.to_item_ids.contains(&source.meta.primary_item_id)
-            && !reference.to_item_ids.contains(&source_tmap)
-        {
-            reference.to_item_ids.push(source_tmap);
-        }
-    }
+    link_exif_to_tmap(&source.meta, &mut output_refs, source_tmap);
     if let Some(iref) = scaffold.meta.iref.as_ref() {
         for reference in &iref.entries {
             if id_map.contains_key(&reference.from_item_id) {
@@ -2916,6 +3438,116 @@ mod tests {
         assert_eq!(
             item_payload(data, &graph, item_id, "test item").unwrap(),
             expected
+        );
+    }
+
+    fn portable_l8_carrier(label: &str, width: u32, height: u32) -> Vec<u8> {
+        use xdremux_format::isobmff::{make_full_box, make_ispe_box};
+
+        let mut carrier = Fixture::new(false, false, label);
+        carrier.items.retain(|(id, _, _)| *id == PRIMARY);
+        carrier.references.clear();
+        let mut hvcc = [0; 23];
+        hvcc[0] = 1;
+        carrier.auxiliary_properties.extend([
+            (PRIMARY, make_box(HVCC, &hvcc).unwrap()),
+            (PRIMARY, make_ispe_box(width, height).unwrap()),
+            (PRIMARY, make_full_box(PIXI, 0, 0, &[1, 8]).unwrap()),
+        ]);
+        carrier.bytes()
+    }
+
+    #[test]
+    fn attaches_independent_semantic_roles_while_retaining_hdr_bytes() {
+        let mut source = Fixture::new(false, false, "source-hdr");
+        source
+            .references
+            .iter_mut()
+            .find(|reference| reference.kind == CDSC)
+            .unwrap()
+            .to_item_ids = vec![PRIMARY];
+        let source = source.bytes();
+        let sky = portable_l8_carrier("sky", 65, 67);
+        let person = portable_l8_carrier("person", 65, 67);
+        let mattes = [
+            (AppleSemanticMatteRole::Sky, sky.as_slice()),
+            (AppleSemanticMatteRole::PortraitEffects, person.as_slice()),
+        ];
+        let assembled = attach_portable_semantic_mattes(&source, &mattes).unwrap();
+        let output = assembled.bytes;
+        let graph = parse_graph(&output, "output").unwrap();
+        let refs = &graph.meta.iref.as_ref().unwrap().entries;
+        assert!(refs.iter().any(|reference| reference.kind == CDSC
+            && reference.from_item_id == EXIF_ID
+            && reference.to_item_ids == [PRIMARY, TONE_MAP]));
+        let (_, images, descriptors) = semantic_items(&output, &graph, None).unwrap();
+        assert_eq!(images.len(), 2);
+        assert_eq!(descriptors.len(), 2);
+        for (role, expected) in [
+            (AppleSemanticMatteRole::Sky, b"sky-primary".as_slice()),
+            (AppleSemanticMatteRole::PortraitEffects, b"person-primary"),
+        ] {
+            let id = assembled.matte_ids[&role];
+            assert_payload(&output, id, expected);
+            let descriptor = refs
+                .iter()
+                .find(|reference| reference.kind == CDSC && reference.to_item_ids == [id])
+                .unwrap()
+                .from_item_id;
+            assert_payload(&output, descriptor, &role.descriptor());
+        }
+        for (id, expected) in [
+            (PRIMARY, b"source-hdr-primary".as_slice()),
+            (GAIN, b"source-hdr-gain"),
+        ] {
+            assert_payload(&output, id, expected);
+        }
+        assert!(attach_portable_semantic_mattes(&output, &mattes).is_err());
+        assert!(attach_portable_semantic_mattes(&source, &[mattes[0], mattes[0]]).is_err());
+    }
+
+    #[test]
+    fn portable_disparity_uses_the_primary_coded_aspect_and_display_transform() {
+        use xdremux_format::isobmff::make_ispe_box;
+
+        let mut source = Fixture::new(false, false, "source");
+        let irot = FourCC::new(*b"irot");
+        source.auxiliary_properties.extend([
+            (PRIMARY, make_ispe_box(64, 48).unwrap()),
+            (PRIMARY, make_box(irot, &[3]).unwrap()),
+        ]);
+        let source = source.bytes();
+        let descriptor = b"<xmp>recorded disparity</xmp>";
+        let coded = portable_l8_carrier("coded", 32, 24);
+        let bounds = [0.5, 1.0];
+        let (output, item) =
+            attach_portable_portrait_disparity(&source, &coded, descriptor, bounds).unwrap();
+        let graph = parse_graph(&output, "portable Portrait").unwrap();
+        let refs = &graph.meta.iref.as_ref().unwrap().entries;
+        assert!(refs.iter().any(|entry| entry.kind == AUXL
+            && entry.from_item_id == item
+            && entry.to_item_ids == [PRIMARY]));
+        let descriptor_id = refs
+            .iter()
+            .find(|entry| entry.kind == CDSC && entry.to_item_ids == [item])
+            .unwrap()
+            .from_item_id;
+        assert_payload(&output, descriptor_id, descriptor);
+        assert_payload(&output, item, b"coded-primary");
+        assert!(property_index_of_kind(&graph.meta, item, irot).is_some());
+        let upright = portable_l8_carrier("upright", 24, 32);
+        assert!(attach_portable_portrait_disparity(&source, &upright, descriptor, bounds).is_err());
+        assert!(attach_portable_portrait_disparity(&output, &coded, descriptor, bounds).is_err());
+    }
+
+    #[test]
+    fn disparity_subtype_matches_a_native_uniform_disparity_range() {
+        assert_eq!(
+            disparity_auxiliary_subtype([1.498_046_9, 4.382_812_5]).unwrap(),
+            [
+                0x00, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x0d, 0x4e, 0x01, 0xb1, 0x09, 0x35, 0x1f,
+                0x7b, 0xfc, 0x01, 0x0b, 0xc6, 0x20, 0x20,
+            ]
         );
     }
 

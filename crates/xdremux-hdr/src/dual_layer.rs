@@ -39,7 +39,8 @@ impl LinearRgbPrimaries {
         }
     }
 
-    fn convert_from_bt2020(self, rgb: [f64; 3]) -> [f64; 3] {
+    /// Convert relative linear BT.2020 samples to this colour space without clipping.
+    pub fn convert_from_bt2020(self, rgb: [f64; 3]) -> [f64; 3] {
         let matrix = match self {
             Self::Bt2020 => return rgb,
             Self::Bt709 => [

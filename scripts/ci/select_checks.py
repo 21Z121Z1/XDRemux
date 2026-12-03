@@ -19,6 +19,7 @@ RESEARCH = {
         "tests/**", "research/**", "scripts/**", "xdremux_py/**",
         "model_adapters/**", "pyproject.toml", ".gitignore",
     ),
+    "portable-photo-vision": ("research/portable_photo/**",),
     "video-carrier": ("research/video_styles/**", "tests/test_video_style*.py"),
     "coreml-candidate": (
         "research/oppo_styles/CoreMLProbe.swift", "research/oppo_styles/models/**",

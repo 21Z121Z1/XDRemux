@@ -189,7 +189,7 @@ fn registered_report(
     }
 }
 
-fn require_supported_mapping(
+pub(crate) fn require_supported_mapping(
     metadata: Option<&xdremux_metadata::RegisteredHdrMetadata>,
 ) -> Result<()> {
     if let Some(extension) = metadata.and_then(|m| m.mapping_extension.as_ref()) {

@@ -71,9 +71,9 @@ struct PreparedStill {
 }
 
 #[derive(Debug)]
-struct ValidatedGainJpeg<'a> {
-    bytes: &'a [u8],
-    metadata: UltraHdrGainMapMetadata,
+pub(crate) struct ValidatedGainJpeg<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) metadata: UltraHdrGainMapMetadata,
 }
 
 fn generate_content_identifier() -> String {
@@ -231,11 +231,12 @@ fn gain_map_target(jpeg: &[u8]) -> Result<(RasterPixelFormat, GainMapEncodeProfi
     ))
 }
 
-fn assemble_jpeg_gain_map(
+pub(crate) fn assemble_jpeg_gain_map(
     jpeg: &ZuneJpegProvider,
     heif: &LibHeifProvider,
     base_heif: &[u8],
     gain: &ValidatedGainJpeg<'_>,
+    map_xmp: impl FnOnce(Vec<u8>) -> Result<Vec<u8>>,
 ) -> Result<Vec<u8>> {
     let alternate_icc = if gain.metadata.uses_iso_colorimetry {
         let profile = jpeg_icc_profile(gain.bytes)
@@ -276,10 +277,11 @@ fn assemble_jpeg_gain_map(
         .metadata
         .to_tmap_payload(use_base_colour_space)
         .map_err(|error| RuntimeError::external("Ultra HDR ISO tmap", error))?;
-    let xmp_payload = gain
-        .metadata
-        .to_hdrgm_xmp()
-        .map_err(|error| RuntimeError::external("Ultra HDR hdrgm XMP", error))?;
+    let xmp_payload = map_xmp(
+        gain.metadata
+            .to_hdrgm_xmp()
+            .map_err(|error| RuntimeError::external("Ultra HDR hdrgm XMP", error))?,
+    )?;
     let tiles = encoded
         .tiles
         .iter()
@@ -323,7 +325,7 @@ fn assemble_jpeg_gain_map(
     Ok(output)
 }
 
-fn primary_jpeg_icc(primary: &[u8], iso_colorimetry: bool) -> Result<Option<Vec<u8>>> {
+pub(crate) fn primary_jpeg_icc(primary: &[u8], iso_colorimetry: bool) -> Result<Option<Vec<u8>>> {
     // ISO 21496-1 C.4.4 gives Exif ColorSpace=1 precedence over an ICC.
     // None selects the encoder's standard sRGB ICC without changing RGB codes.
     if iso_colorimetry
@@ -333,8 +335,7 @@ fn primary_jpeg_icc(primary: &[u8], iso_colorimetry: bool) -> Result<Option<Vec<
     {
         return Ok(None);
     }
-    jpeg_icc_profile(primary)
-        .map_err(|error| RuntimeError::external("Motion Photo primary JPEG ICC", error))
+    jpeg_icc_profile(primary).map_err(|error| RuntimeError::external("primary JPEG ICC", error))
 }
 
 fn prepare_jpeg_still(
@@ -374,7 +375,7 @@ fn prepare_jpeg_still(
 
     match gain {
         Some(gain) => Ok(PreparedStill {
-            bytes: assemble_jpeg_gain_map(jpeg, heif, &encoded_base, &gain)?,
+            bytes: assemble_jpeg_gain_map(jpeg, heif, &encoded_base, &gain, Ok)?,
             had_gain_map: true,
         }),
         None => Ok(PreparedStill {
@@ -776,6 +777,7 @@ mod tests {
                 &LibHeifProvider::new(),
                 &base,
                 &gain,
+                Ok,
             )
             .unwrap();
             let structure = validate_gain_map_structure(&output).unwrap();
