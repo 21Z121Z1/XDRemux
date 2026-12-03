@@ -169,6 +169,7 @@ private struct AuxiliaryFacts: Encodable {
     let hairMatte: Bool
     let teethMatte: Bool
     let glassesMatte: Bool
+    let skyMatte: Bool
     let focusMetadata: Bool
 
     enum CodingKeys: String, CodingKey {
@@ -179,6 +180,7 @@ private struct AuxiliaryFacts: Encodable {
         case hairMatte = "hair_matte"
         case teethMatte = "teeth_matte"
         case glassesMatte = "glasses_matte"
+        case skyMatte = "sky_matte"
         case focusMetadata = "focus_metadata"
     }
 }
@@ -341,6 +343,7 @@ private func imageIOAuxiliaryFacts(inputPath: String) -> AuxiliaryFacts {
         hairMatte: hasAuxiliary(kCGImageAuxiliaryDataTypeSemanticSegmentationHairMatte, source: source),
         teethMatte: hasAuxiliary(kCGImageAuxiliaryDataTypeSemanticSegmentationTeethMatte, source: source),
         glassesMatte: hasAuxiliary(kCGImageAuxiliaryDataTypeSemanticSegmentationGlassesMatte, source: source),
+        skyMatte: hasAuxiliary(kCGImageAuxiliaryDataTypeSemanticSegmentationSkyMatte, source: source),
         focusMetadata: hasFocusMetadata(source: source)
     )
 }

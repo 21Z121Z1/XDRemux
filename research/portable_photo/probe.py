@@ -4,6 +4,8 @@ import argparse
 import hashlib
 import io
 import json
+import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -14,6 +16,7 @@ from PIL import Image, ImageCms, ImageOps
 SEGMENTATION_SHA256 = "3e5c18a4be395f16646438d54c42377ddc202edfa33d5eced0c9506de75c44c2"
 DEPTH_SHA256 = "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c"
 SELFIE_SHA256 = "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0"
+RVM_SHA256 = "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828"
 ADE_ROLES = {"person": 12, "sky": 2}
 
 
@@ -36,13 +39,17 @@ def load_preview(encoded: bytes) -> Image.Image:
         return upright
 
 
-def inference(model: Path, digest: str, preview: Image.Image, size: tuple[int, int],
-              resample: Image.Resampling, output: str, threads: int) -> np.ndarray:
+def onnx_session(model: Path, digest: str, threads: int) -> ort.InferenceSession:
     if sha256(model) != digest:
         raise ValueError(f"unexpected ONNX checkpoint bytes: {model}")
     options = ort.SessionOptions()
     options.intra_op_num_threads = threads
-    session = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
+    return ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
+
+
+def inference(model: Path, digest: str, preview: Image.Image, size: tuple[int, int],
+              resample: Image.Resampling, output: str, threads: int) -> np.ndarray:
+    session = onnx_session(model, digest, threads)
     pixels = np.asarray(preview.resize(size, resample), dtype=np.float32) / 255
     mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
     std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
@@ -51,6 +58,27 @@ def inference(model: Path, digest: str, preview: Image.Image, size: tuple[int, i
     if values.shape[0] != 1 or not np.isfinite(values).all():
         raise ValueError(f"invalid inference output: {output}")
     return values[0]
+
+
+def rvm_person_alpha(model: Path, preview: Image.Image, grid: tuple[int, int],
+                     threads: int) -> np.ndarray:
+    session = onnx_session(model, RVM_SHA256, threads)
+    pixels = np.asarray(preview.resize(grid, Image.Resampling.BILINEAR), dtype=np.float32) / 255
+    frame = np.ascontiguousarray(pixels.transpose(2, 0, 1)[None])
+    # Every photo starts with empty recurrent state. The full-grid refinement
+    # sees the original aspect ratio at a bounded inference size.
+    zero = np.zeros((1, 1, 1, 1), dtype=np.float32)
+    alpha, = session.run(["pha"], {
+        "src": frame,
+        "r1i": zero,
+        "r2i": zero,
+        "r3i": zero,
+        "r4i": zero,
+        "downsample_ratio": np.array([min(1, 512 / max(grid))], dtype=np.float32),
+    })
+    if alpha.shape != (1, 1, grid[1], grid[0]) or not np.isfinite(alpha).all():
+        raise ValueError(f"invalid RVM alpha: {alpha.shape}")
+    return alpha[0, 0]
 
 
 def fitted_size(width: int, height: int, limit: int) -> tuple[int, int]:
@@ -87,7 +115,7 @@ def selfie_probabilities(model: Path, preview: Image.Image,
 
 
 def save_observations(photo: Path, output: Path, models: Path, threads: int,
-                      human_attributes: bool) -> None:
+                      human_attributes: bool, person_model: str = "segformer") -> None:
     if output.exists():
         raise FileExistsError(output)
     encoded = photo.read_bytes()
@@ -103,6 +131,9 @@ def save_observations(photo: Path, output: Path, models: Path, threads: int,
     mass = weights.sum(axis=0)
     probabilities = {role: weights[index] / mass for role, index in ADE_ROLES.items()}
     model_hashes = {"segmentation": SEGMENTATION_SHA256, "depth": DEPTH_SHA256}
+    if person_model == "rvm":
+        probabilities["person"] = rvm_person_alpha(models / "person_rvm.onnx", preview, grid, threads)
+        model_hashes["person"] = RVM_SHA256
     if human_attributes:
         probabilities.update(selfie_probabilities(
             models / "selfie_multiclass.tflite", preview, grid,
@@ -131,7 +162,9 @@ def save_observations(photo: Path, output: Path, models: Path, threads: int,
             Image.fromarray(mask).save(path)
             observations[role] = {
                 "file": path.name, "width": grid[0], "height": grid[1],
-                "encoding": "L8 class probability", "sha256": sha256(path),
+                "encoding": "L8 alpha matte" if role == "person" and person_model == "rvm"
+                else "L8 class probability",
+                "sha256": sha256(path),
             }
         path = directory / "relative_inverse_depth.npy"
         np.save(path, depth.astype("<f4", copy=False), allow_pickle=False)
@@ -156,18 +189,74 @@ def save_observations(photo: Path, output: Path, models: Path, threads: int,
         directory.rename(output)
 
 
+def build_heif_candidate(photo: Path, output: Path, writer: Path, models: Path,
+                         threads: int, human_attributes: bool, person_model: str) -> None:
+    if output.exists():
+        raise FileExistsError(output)
+    with tempfile.TemporaryDirectory(prefix=".photo-mattes-", dir=output.parent) as staging:
+        work = Path(staging)
+        source = work / "source.heic"
+        shutil.copyfile(photo, source)
+        writer = writer.resolve()
+        preview = work / "preview.ppm"
+        subprocess.run([writer, "preview", source, preview], check=True, timeout=180)
+        result = work / "result"
+        save_observations(preview, result, models, threads, human_attributes, person_model)
+
+        manifest_path = result / "observations.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        raw = work / "mattes"
+        raw.mkdir()
+        roles = []
+        grid = None
+        for role in ("person", "sky", "skin", "hair"):
+            observation = manifest["observations"].get(role)
+            if observation is None:
+                continue
+            with Image.open(result / observation["file"]) as mask:
+                if mask.mode != "L" or mask.size != (observation["width"], observation["height"]):
+                    raise ValueError(f"invalid L8 samples for {role}")
+                if grid is not None and mask.size != grid:
+                    raise ValueError("inferred masks use different display grids")
+                grid = mask.size
+                (raw / f"{role}.l8").write_bytes(mask.tobytes())
+            roles.append(role)
+        if grid is None:
+            raise ValueError("no inferred mattes for the HEIF candidate")
+        (raw / "mattes.json").write_text(json.dumps({
+            "width": grid[0], "height": grid[1], "roles": roles,
+        }), encoding="utf-8")
+        candidate = result / "semantic-candidate.heic"
+        subprocess.run([writer, "assemble", source, raw, candidate], check=True, timeout=180)
+        manifest["heif_candidate"] = {
+            "file": candidate.name,
+            "sha256": sha256(candidate),
+            "source_sha256": sha256(source),
+            "mattes": roles,
+        }
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        result.rename(output)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("photo", type=Path, help="RGB SDR JPEG or PNG preview")
+    parser.add_argument("photo", type=Path, help="RGB SDR preview, or HDR HEIF with --heif-writer")
     parser.add_argument("--models", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--heif-writer", type=Path, help="path to the Rust portable_photo_mattes example")
     parser.add_argument("--human-attributes", action="store_true",
                         help="also estimate hair and skin with MediaPipe")
+    parser.add_argument("--person-model", choices=("segformer", "rvm"), default="segformer")
     parser.add_argument("--threads", type=int, default=2)
     args = parser.parse_args()
     if args.threads < 1:
         parser.error("--threads must be positive")
-    save_observations(args.photo, args.output, args.models, args.threads, args.human_attributes)
+    if args.heif_writer:
+        build_heif_candidate(args.photo, args.output, args.heif_writer, args.models, args.threads,
+                             args.human_attributes, args.person_model)
+    else:
+        save_observations(args.photo, args.output, args.models, args.threads, args.human_attributes,
+                          args.person_model)
 
 
 if __name__ == "__main__":
