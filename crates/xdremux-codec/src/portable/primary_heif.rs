@@ -1,7 +1,9 @@
 use libheif_rs::{
     color_profile_types, Channel, ColorProfileRaw, ColorSpace, CompressionFormat,
-    EncoderParameterValue, EncoderQuality, HeifContext, Image, RgbChroma,
+    EncoderParameterValue, EncoderQuality, EncodingOptions, HeifContext, Image, ImageOrientation,
+    RgbChroma,
 };
+use xdremux_format::Orientation;
 
 use super::libheif::checked_libheif;
 use crate::{
@@ -64,6 +66,16 @@ impl LibHeifProvider {
     /// Codec/container details stay in the provider; higher layers only exchange
     /// typed rasters and compressed HEIF bytes.
     pub fn encode_primary_heif(&self, request: &PrimaryHeifEncodeRequest) -> Result<Vec<u8>> {
+        self.encode_oriented_primary_heif(request, Orientation::Normal)
+    }
+
+    /// Record a JPEG source's storage-to-display transform without rotating its
+    /// compressed coordinate system, which can also be used by depth metadata.
+    pub fn encode_oriented_primary_heif(
+        &self,
+        request: &PrimaryHeifEncodeRequest,
+        orientation: Orientation,
+    ) -> Result<Vec<u8>> {
         request.raster.validate()?;
         if request.raster.format != RasterPixelFormat::Rgb8 {
             return Err(CodecError::invalid(
@@ -132,8 +144,25 @@ impl LibHeifProvider {
         }
 
         let mut context = HeifContext::new().map_err(CodecError::libheif)?;
+        let options = if orientation == Orientation::Normal {
+            None
+        } else {
+            let native = match orientation {
+                Orientation::Normal => ImageOrientation::Normal,
+                Orientation::FlipHorizontal => ImageOrientation::FlipHorizontally,
+                Orientation::Rotate180 => ImageOrientation::Rotate180,
+                Orientation::FlipVertical => ImageOrientation::FlipVertically,
+                Orientation::Transpose => ImageOrientation::Rotate90CwThenFlipHorizontally,
+                Orientation::Rotate90Clockwise => ImageOrientation::Rotate90Cw,
+                Orientation::Transverse => ImageOrientation::Rotate90CwThenFlipVertically,
+                Orientation::Rotate90CounterClockwise => ImageOrientation::Rotate270Cw,
+            };
+            let mut options = EncodingOptions::new().map_err(CodecError::libheif)?;
+            options.set_image_orientation(native);
+            Some(options)
+        };
         let handle = context
-            .encode_image(&image, &mut encoder, None)
+            .encode_image(&image, &mut encoder, options)
             .map_err(CodecError::libheif)?;
         if let Some(exif) = request.exif_tiff.as_ref() {
             // HEIF permits an Exif item to start directly at the TIFF header
@@ -150,7 +179,9 @@ impl LibHeifProvider {
                 .map_err(CodecError::libheif)?;
         }
         let encoded = context.write_to_bytes().map_err(CodecError::libheif)?;
-        validate_primary_container(&encoded, request.raster.width, request.raster.height)?;
+        let (width, height) =
+            orientation.output_dimensions(request.raster.width, request.raster.height);
+        validate_primary_container(&encoded, width, height)?;
         Ok(encoded)
     }
 }

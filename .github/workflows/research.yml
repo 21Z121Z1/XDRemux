@@ -113,9 +113,12 @@ jobs:
             name="${sample%%/*}"
             for model in segformer rvm pphumanseg; do
               bundle="$RUNNER_TEMP/portable-photo-$name-$model"
-              python -m research.portable_photo.probe "$photo" \
-                --models "$RUNNER_TEMP/portable-photo-models" --output "$bundle" \
-                --person-model "$model"
+              probe_args=("$photo" --models "$RUNNER_TEMP/portable-photo-models"
+                --output "$bundle" --person-model "$model")
+              if [[ "$model" == segformer ]]; then
+                probe_args+=(--scene-classifier)
+              fi
+              python -m research.portable_photo.probe "${probe_args[@]}"
               python -m research.portable_photo.compare "$bundle" "$photo" --apple-adapter "$adapter" \
                 > "$RUNNER_TEMP/portable-photo-$name-$model.json"
               cat "$RUNNER_TEMP/portable-photo-$name-$model.json"
@@ -136,13 +139,17 @@ jobs:
           python -m research.portable_photo.compare "$bundle" "$photo" --apple-adapter "$adapter" > "$report"
           cat "$report"
       - uses: actions-rust-lang/setup-rust-toolchain@v2
-      - name: Test Apple readback of inferred HEIF mattes and Styles metadata
+      - name: Build the Rust CLI and portable writer
+        id: build-portable-photo
         shell: bash
         run: |
           brew install libheif ffmpeg
           export PKG_CONFIG_PATH="$(brew --prefix libheif)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
           cargo build --locked -p xdremux-cli
           cargo build --locked -p xdremux-runtime --example portable_photo_mattes
+      - name: Test Apple readback of inferred HEIF mattes and Styles metadata
+        shell: bash
+        run: |
           base="$RUNNER_TEMP/portable-photo-base.heic"
           bundle="$RUNNER_TEMP/portable-photo-heif"
           target/debug/xdremux convert --input fixtures/proxdr/oppo/find-x7-ultra/lhdr-v2-02.heic --output "$base"
@@ -170,6 +177,31 @@ jobs:
             .framework_loaded and .class_available and .parse_succeeded and .readback_written)' "$report_dir/styles-properties.json"
           python -c 'import plistlib, sys; from pathlib import Path; assert plistlib.loads(Path(sys.argv[1]).read_bytes())["1"] == Path(sys.argv[2]).read_bytes()' \
             "$properties" "$readback"
+      - name: Compare portable and native OPPO Portrait disparity readback
+        if: ${{ !cancelled() && steps.build-portable-photo.outcome == 'success' }}
+        shell: bash
+        run: |
+          adapter="$(swift build --show-bin-path)/xdremux-apple-adapter"
+          source="fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic"
+          native="$RUNNER_TEMP/portable-portrait-native.heic"
+          bundle="$RUNNER_TEMP/portable-portrait-candidate"
+          XDREMUX_APPLE_ADAPTER="$adapter" target/debug/xdremux convert \
+            --input "$source" --output "$native" --apple-portrait-oppo
+          python -m research.portable_photo.probe "$source" \
+            --models "$RUNNER_TEMP/portable-photo-models" --output "$bundle" \
+            --heif-writer target/debug/examples/portable_photo_mattes --portrait-candidate
+          candidate="$bundle/portrait-candidate.heic"
+          report_dir="$RUNNER_TEMP/portable-photo-reports"
+          target/debug/xdremux validate "$candidate" --semantic
+          jq -nc --arg path "$candidate" \
+            '{schema_version:2,operation:"imageio-auxiliary-facts",input_path:$path}' \
+            | "$adapter" > "$report_dir/portrait-imageio.json"
+          cat "$report_dir/portrait-imageio.json"
+          jq -e '.schema_version == 2 and (.auxiliary |
+            .iso_gain_map and .disparity and .focus_metadata and .portrait_effects_matte and .skin_matte and .hair_matte and .teeth_matte)' \
+            "$report_dir/portrait-imageio.json"
+          swift scripts/apple/compare_portable_portrait.swift "$native" "$candidate" \
+            | tee "$report_dir/portrait-depth.json"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

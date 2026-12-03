@@ -58,6 +58,7 @@ def compare_with_adapter(bundle: Path, preview: Path, adapter: Path) -> dict:
     roles = [role for role in ("person", "sky", "skin", "hair", "teeth", "glasses") if role in observations]
     if not {"person", "sky"}.issubset(roles):
         raise ValueError("bundle must include person and sky")
+    scene_comparison = None
     with tempfile.TemporaryDirectory(prefix="xdremux-vision-") as staging:
         directory = Path(staging)
         staged_preview = directory / ("preview" + preview.suffix)
@@ -105,11 +106,35 @@ def compare_with_adapter(bundle: Path, preview: Path, adapter: Path) -> dict:
                 "vision_height": height,
                 "metrics": score(observed, expected),
             }
-    return {
+        if "scene_logits" in manifest:
+            from .probe import load_preview
+
+            upright = directory / "scene.png"
+            load_preview(encoded).save(upright)
+            scene_request = {
+                "schema_version": 2,
+                "operation": "vision-scene-classification",
+                "input_path": str(upright),
+            }
+            reply = subprocess.run(
+                [str(adapter.resolve())], input=json.dumps(scene_request), text=True,
+                stdout=subprocess.PIPE, check=True, timeout=180,
+            )
+            native_scene = json.loads(reply.stdout)
+            if native_scene.get("schema_version") != 2:
+                raise ValueError("Vision scene response schema does not match")
+            scene_comparison = {
+                "siglip_logits": manifest["scene_logits"],
+                "vision": native_scene["scene_classification"],
+            }
+    report = {
         "preview_sha256": digest,
         "model_sha256": manifest["model_sha256"],
         "roles": scores,
     }
+    if scene_comparison is not None:
+        report["scene"] = scene_comparison
+    return report
 
 
 def main() -> None:

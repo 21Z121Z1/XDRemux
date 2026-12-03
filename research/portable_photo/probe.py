@@ -332,14 +332,23 @@ def save_observations(photo: Path, output: Path, options: InferenceOptions) -> N
 
 
 def build_heif_candidate(photo: Path, output: Path, writer: Path, options: InferenceOptions,
-                         styles_candidate: bool) -> None:
+                         styles_candidate: bool, portrait_candidate: bool) -> None:
     if output.exists():
         raise FileExistsError(output)
     with tempfile.TemporaryDirectory(prefix=".photo-mattes-", dir=output.parent) as staging:
         work = Path(staging)
-        source = work / "source.heic"
-        shutil.copyfile(photo, source)
+        original = work / "source.heic"
+        shutil.copyfile(photo, original)
         writer = writer.resolve()
+        source = original
+        portrait_facts = None
+        if portrait_candidate:
+            portrait = work / "portrait"
+            portrait.mkdir()
+            observed = subprocess.run([writer, "portrait-carrier", original, portrait],
+                                      text=True, stdout=subprocess.PIPE, check=True, timeout=240)
+            portrait_facts = json.loads(observed.stdout)
+            source = portrait / "portrait-carrier.heic"
         preview = work / "preview.ppm"
         subprocess.run([writer, "preview", source, preview], check=True, timeout=180)
         result = work / "result"
@@ -374,7 +383,7 @@ def build_heif_candidate(photo: Path, output: Path, writer: Path, options: Infer
         manifest["heif_candidate"] = {
             "file": candidate.name,
             "sha256": sha256(candidate),
-            "source_sha256": sha256(source),
+            "source_sha256": sha256(original),
             "mattes": roles,
         }
         if styles_candidate:
@@ -401,6 +410,18 @@ def build_heif_candidate(photo: Path, output: Path, writer: Path, options: Infer
                 "linear_thumbnail_sha256": sha256(state / "main10" / "thumbnail.hvc1"),
                 "thumbnail_encoding": encoding,
             }
+        if portrait_facts is not None:
+            portrait_file = result / "portrait-candidate.heic"
+            subprocess.run([writer, "assemble-portrait", candidate, portrait, portrait_file],
+                           check=True, timeout=180)
+            for name in ("focus.xmp", "disparity.xmp"):
+                shutil.copyfile(portrait / name, result / name)
+            manifest["portrait_candidate"] = {
+                **portrait_facts, "file": portrait_file.name, "sha256": sha256(portrait_file),
+                "unblurred_carrier_sha256": sha256(source),
+                "focus_sha256": sha256(result / "focus.xmp"),
+                "disparity_xmp_sha256": sha256(result / "disparity.xmp"),
+            }
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         result.rename(output)
 
@@ -417,19 +438,25 @@ def main() -> None:
     parser.add_argument("--scene-classifier", action="store_true", help="also record SigLIP scene logits")
     parser.add_argument("--eyeglasses", action="store_true", help="enable the research face parser")
     parser.add_argument("--teeth", action="store_true", help="also estimate teeth with EasyPortrait")
-    parser.add_argument("--styles-candidate", action="store_true",
-                        help="also generate a provisional Standard Styles HEIF with software Main 10")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--styles-candidate", action="store_true",
+                       help="also generate a provisional Standard Styles HEIF with software Main 10")
+    modes.add_argument("--portrait-candidate", action="store_true",
+                       help="generate a Portrait experiment from the original OPPO capture data")
     parser.add_argument("--threads", type=int, default=2)
     args = parser.parse_args()
     if args.threads < 1:
         parser.error("--threads must be positive")
-    if args.styles_candidate and args.heif_writer is None:
-        parser.error("--styles-candidate requires --heif-writer")
-    options = InferenceOptions(args.models, args.threads, args.human_attributes or args.styles_candidate,
-                               args.person_model, args.scene_classifier or args.styles_candidate,
-                               args.eyeglasses, args.teeth)
+    if (args.styles_candidate or args.portrait_candidate) and args.heif_writer is None:
+        parser.error("candidate generation requires --heif-writer")
+    options = InferenceOptions(
+        args.models, args.threads, args.human_attributes or args.styles_candidate or args.portrait_candidate,
+        args.person_model, args.scene_classifier or args.styles_candidate,
+        args.eyeglasses, args.teeth or args.portrait_candidate,
+    )
     if args.heif_writer:
-        build_heif_candidate(args.photo, args.output, args.heif_writer, options, args.styles_candidate)
+        build_heif_candidate(args.photo, args.output, args.heif_writer, options, args.styles_candidate,
+                             args.portrait_candidate)
     else:
         save_observations(args.photo, args.output, options)
 

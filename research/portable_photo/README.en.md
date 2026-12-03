@@ -101,6 +101,20 @@ python -m research.portable_photo.compare_depth \
 
 The per-photo fits use the recorded disparity to compute scale and offset. A source without producer calibration requires independent evidence before exporting disparity or focus from the model.
 
+## Generate a Portable OPPO Portrait candidate
+
+On a supported OPPO Portrait input, the experiment uses the original, unblurred JPEG and its accompanying gain JPEG. Rust reads the capture EXIF, projects the recorded ranks to disparity, and derives the focus region, camera calibration, aperture and rendering parameters. The HDR carrier preserves the storage-to-display rotation. The command also runs person, sky, hair, skin and teeth inference on that unblurred carrier. Eyeglasses remain opt-in.
+
+```sh
+python -m research.portable_photo.probe \
+  fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic \
+  --models /path/to/models --output /tmp/oppo-portrait-candidate \
+  --heif-writer target/debug/examples/portable_photo_mattes --portrait-candidate
+target/debug/xdremux validate /tmp/oppo-portrait-candidate/portrait-candidate.heic --semantic
+```
+
+The writer stores L8 disparity under the HEIF depth auxiliary type, with the per-photo Float16 bounds and calibration in its XMP descriptor. It verifies the compressed primary, HDR gain resources and exact decoded L8 plane. For the two public OPPO Portrait samples, the maximum absolute quantization errors were 0.000582 and 0.000417 in the recorded disparity units. The remaining Apple comparison measures the data ImageIO and AVFoundation recover from the file.
+
 ## Compare with Apple
 
 On an arm64 macOS 27 host, give the comparator the observation bundle, the original RGB preview, and the compiled Apple adapter. The comparator checks the preview hash and asks Vision for the same roles represented in the bundle. It validates each packed L8 response and reports the Vision request class, revision and geometry alongside the scores.
@@ -115,8 +129,10 @@ To score an existing full-frame upright Vision PNG, give the comparator the cand
 
 The comparison reports mean absolute L8 error and IoU at 128. For the Samsung sample on macOS, SegFormer person scored 0.764 IoU and RVM scored 0.861. Both sky foregrounds were empty. The Xiaomi sky IoU was 0.887 and its mean absolute L8 error was 8.89. Vision detected no person foreground at 128 on the Xiaomi sample. The ImageIO check recognized the HDR gain map and all four matte types on the semantic candidate. The comparison reports the native grid dimensions so resampling is visible in the evidence.
 
+On the public astronaut portrait, the hair, skin and teeth IoUs were 0.945, 0.838 and 0.716. ImageIO recognized the gain map and all five supplied matte types on the Standard Styles candidate, and the Apple Styles parser returned its exact 51,840-byte key-1 data. With `--scene-classifier`, the same-photo report includes SigLIP logits and Vision classifications from the upright preview.
+
 ## Product boundary
 
-- **Portrait.** Preserve producer disparity, focus, calibration, and optional subject and hair priors. Exporting a Portrait from one ordinary photo requires evidence for depth scale and focus. Complete Portrait still needs HEIF disparity and focus readback, validation of teeth and clear-glasses quality, a distributable glasses producer, and a Photos blur comparison.
+- **Portrait.** The OPPO experiment preserves producer disparity, focus and calibration through the new assembly. Matching the full product also requires evaluating producer matte priors, teeth and clear-glasses quality, and Photos blur. A distributable glasses producer and single-photo depth scale and focus remain open.
 - **Photographic Styles.** The generated auxiliary study explains the source-scene thumbnail and neutral Standard residual. The HDR graft study explains the distinct roles of gain and Style Delta. Product use still requires a comparison of scene scores and thumbnail color against native output, the MakerNote and Texture editing state, and Photos editing tests. Other styles need evidence for generating their scene-dependent residuals. [Generated auxiliaries](https://github.com/21Z121Z1/Photographic_Style_Research/blob/ce25aa3/docs/generated_aux_construction_plan.md) · [HDR graft study](https://github.com/21Z121Z1/Photographic_Style_Research/blob/ce25aa3/docs/preserve_base_hdr_style_graft_2026-06-01.md)
 - **Texture Styles.** Instance masks, finer categories, and processor facts have their own contract. See the [Texture research](../texture_styles/README.en.md) for evidence on partial and aliased resources.

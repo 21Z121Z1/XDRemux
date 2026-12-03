@@ -1086,7 +1086,7 @@ pub fn derive_portable_styles_state(
     })
 }
 
-fn display_exif_orientation(geometry: xdremux_heif::PrimaryCodedGeometry) -> u32 {
+pub(crate) fn display_exif_orientation(geometry: xdremux_heif::PrimaryCodedGeometry) -> u32 {
     let rotation = usize::from(geometry.quarter_turns_ccw);
     let Some(axis) = geometry.mirror_axis else {
         return [1, 8, 3, 6][rotation];

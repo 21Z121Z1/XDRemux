@@ -243,6 +243,56 @@ fn portrait_reference(source: &[u8], directory: &Path) -> Result<()> {
     Ok(())
 }
 
+fn portrait_carrier(source: &[u8], directory: &Path) -> Result<()> {
+    let prepared = xdremux_runtime::prepare_portable_oppo_portrait(source)?;
+    publish_new(&directory.join("portrait-carrier.heic"), &prepared.carrier)?;
+    publish_new(&directory.join("disparity.heic"), &prepared.disparity_heif)?;
+    publish_new(
+        &directory.join("disparity.l8"),
+        &prepared.disparity_samples.data,
+    )?;
+    publish_new(&directory.join("disparity.xmp"), &prepared.disparity_xmp)?;
+    publish_new(&directory.join("focus.xmp"), &prepared.focus_xmp)?;
+    println!(
+        "{}",
+        serde_json::json!({
+            "width": prepared.disparity_samples.width,
+            "height": prepared.disparity_samples.height,
+            "max_disparity_error": prepared.max_disparity_error,
+        })
+    );
+    Ok(())
+}
+
+fn assemble_portrait(source: &[u8], directory: &Path, output: &Path) -> Result<()> {
+    let (bytes, depth_id) = xdremux_heif::attach_portable_portrait_disparity(
+        source,
+        &fs::read(directory.join("disparity.heic"))?,
+        &fs::read(directory.join("disparity.xmp"))?,
+    )?;
+    if validate_gain_map_semantics(source)? != validate_gain_map_semantics(&bytes)?
+        || xdremux_heif::primary_image_signature(source)?
+            != xdremux_heif::primary_image_signature(&bytes)?
+        || xdremux_heif::extract_gain_map_hevc_resources(source)?
+            != xdremux_heif::extract_gain_map_hevc_resources(&bytes)?
+    {
+        return Err("Portrait assembly changed the HDR resources".into());
+    }
+    let expected = fs::read(directory.join("disparity.l8"))?;
+    let observed = LibHeifProvider::new().decode_coded_item_normalized(&bytes, depth_id, 1)?;
+    if observed.bit_depth != 8
+        || observed.samples.len() != expected.len()
+        || !observed
+            .samples
+            .iter()
+            .zip(expected)
+            .all(|(&sample, code)| sample == f32::from(code) / 255.0)
+    {
+        return Err("assembled disparity samples did not round-trip".into());
+    }
+    publish_new(output, &bytes)
+}
+
 fn main() -> Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     match args.as_slice() {
@@ -261,11 +311,19 @@ fn main() -> Result<()> {
         [command, input, directory] if command == "portrait-reference" => {
             portrait_reference(&fs::read(input)?, Path::new(directory))
         }
+        [command, input, directory] if command == "portrait-carrier" => {
+            portrait_carrier(&fs::read(input)?, Path::new(directory))
+        }
+        [command, input, directory, output] if command == "assemble-portrait" => {
+            assemble_portrait(&fs::read(input)?, Path::new(directory), Path::new(output))
+        }
         _ => Err(concat!(
             "usage: portable_photo_mattes preview INPUT OUTPUT | assemble INPUT MATTES_DIR OUTPUT",
             " | styles-state INPUT MATTES_DIR WORK_DIR",
             " | assemble-styles SEMANTIC_HEIF STATE_DIR OUTPUT",
             " | portrait-reference OPPO_PORTRAIT WORK_DIR",
+            " | portrait-carrier OPPO_PORTRAIT WORK_DIR",
+            " | assemble-portrait SEMANTIC_HEIF WORK_DIR OUTPUT",
         )
         .into()),
     }

@@ -72,8 +72,8 @@ pub use live_photo::LivePhotoFileReceipt;
 pub use live_photo_package::validate_still_output_path;
 pub use live_photo_package::LivePhotoPackagePublicationError;
 pub use oppo_portrait::{
-    prepare_oppo_portrait_reference, ApplePortraitSemanticProfile, ApplePortraitSourcePreflight,
-    OppoPortraitReference,
+    prepare_oppo_portrait_reference, prepare_portable_oppo_portrait, ApplePortraitSemanticProfile,
+    ApplePortraitSourcePreflight, OppoPortraitReference, PortableOppoPortrait,
 };
 #[cfg(target_os = "macos")]
 pub use system_heif_hdr::SystemHeifHdrReport;
