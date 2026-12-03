@@ -538,6 +538,42 @@ class StylesRevisionComparisonTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 compare(a, b, feature="Portrait")
 
+    def test_matching_complete_byte_variants_need_no_metadata_normalization(self):
+        # Reproduce the real CI observation: both arms emit both exact hashes.
+        # The raw-byte-only mode and Portrait still demand one unique hash.
+        with tempfile.TemporaryDirectory() as raw:
+            paths = [Path(raw) / f"{i}.heic" for i in range(3)]
+            for i, path in enumerate(paths):
+                path.write_bytes(f"variant-{i}".encode())
+            hashes = [comparison.digest(path) for path in paths]
+            outputs = dict(zip(hashes[:2], paths[:2]))
+            report = {"output_comparison": comparison.compare_output_hashes([
+                {"arm": arm, "output_sha256": checksum}
+                for arm in ("baseline", "candidate")
+                for checksum in hashes[:2]
+            ]), "candidate_profile": {"output_sha256": hashes[0]}}
+            with mock.patch.object(comparison, "styles_equivalence_key",
+                                   side_effect=AssertionError("must not normalize exact matches")):
+                comparison.require_equivalent_outputs(report, "Styles", outputs)
+            self.assertEqual(report["output_comparison"]["equivalence"], "matching-byte-variant-sets")
+            self.assertFalse(report["output_comparison"]["all_outputs_byte_identical"])
+            with self.assertRaises(RuntimeError):
+                comparison.require_identical_outputs(report, "Styles")
+            with self.assertRaises(RuntimeError):
+                comparison.require_equivalent_outputs(report, "Portrait", outputs)
+
+            # A profile-only novel hash is not part of the matching sets.
+            report["candidate_profile"]["output_sha256"] = hashes[2]
+            with self.assertRaisesRegex(RuntimeError, "tag84_diagnostics"):
+                comparison.require_equivalent_outputs(report, "Styles", dict(zip(hashes, paths)))
+            self.assertIn("reason", report["output_comparison"]["tag84_diagnostics"][hashes[2]])
+
+            # Hash equality never excuses changed on-disk bytes.
+            report["candidate_profile"]["output_sha256"] = hashes[0]
+            paths[0].write_bytes(b"changed")
+            with self.assertRaisesRegex(RuntimeError, "identities changed"):
+                comparison.require_equivalent_outputs(report, "Styles", outputs)
+
     def test_makernote_plist_receipt_distinguishes_field_values_from_serialization_order(self):
         def receipt(values):
             binary = plistlib.dumps(values, fmt=plistlib.FMT_BINARY, sort_keys=False)

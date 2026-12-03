@@ -423,14 +423,14 @@ jobs:
         with:
           ref: ${{ env.EXPECTED_HEAD }}
           persist-credentials: false
-      - uses: ./.github/actions/setup-rust-ci
-        with:
-          cache-group: system-hevc-debug
-          save-cache: false
       - name: Install the portable HEVC provider
         run: |
           brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          cache-group: system-hevc-debug
+          save-cache: false
       - name: Verify Rust boot monitor observations against the original parser
         shell: bash
         run: |

@@ -577,14 +577,35 @@ def require_equivalent_outputs(report, feature, outputs):
     if feature != "Styles":
         require_identical_outputs(report, feature)
         return
-    try:
-        keys = [styles_equivalence_key(path) for path in outputs.values()]
-        equivalent = all(key == keys[0] for key in keys)
-    except (ValueError, IndexError, KeyError, TypeError, OSError, struct.error,
-            plistlib.InvalidFileException, OverflowError, RecursionError):
-        equivalent = False
-    if not equivalent:
-        raise RuntimeError("Styles output differs beyond the permitted MakerNote tag 84 serialization")
+    # If both arms produced precisely the same complete-file hash set, every
+    # observed variant already has an exact counterpart. No masking or
+    # interpretation of its metadata is needed. Profile outputs must belong
+    # to their own arm's timed set; otherwise use the strict field-level path.
+    baseline = set(comparison["sha256"]["baseline"])
+    candidate = set(comparison["sha256"]["candidate"])
+    profiles_match = all(profile["output_sha256"] in comparison["sha256"][role]
+                         for role in ("baseline", "candidate")
+                         if (profile := report.get(f"{role}_profile")))
+    if baseline and baseline == candidate and profiles_match:
+        comparison["equivalence"] = "matching-byte-variant-sets"
+        return
+
+    # A novel observed byte variant still requires the narrow Tag 84 proof.
+    # Keep bounded diagnostics per hash; never publish private payload bytes.
+    keys = []
+    diagnostics = comparison["tag84_diagnostics"] = {}
+    for checksum, path in sorted(outputs.items()):
+        try:
+            key = styles_equivalence_key(path)
+        except (ValueError, IndexError, KeyError, TypeError, OSError, struct.error,
+                plistlib.InvalidFileException, OverflowError, RecursionError) as error:
+            diagnostics[checksum] = {"error_type": type(error).__name__, "reason": str(error)}
+        else:
+            keys.append(key)
+            diagnostics[checksum] = {"range": list(key[:2]), "outside_sha256": key[2]}
+    if len(keys) != len(outputs) or not all(key == keys[0] for key in keys):
+        raise RuntimeError("Styles output differs beyond the permitted MakerNote tag 84 serialization; "
+                           "see output_comparison.tag84_diagnostics")
     comparison["equivalence"] = "apple-makernote-tag84-only"
     comparison["tag84_range"] = list(keys[0][:2])
     comparison["outside_tag84_sha256"] = keys[0][2]
