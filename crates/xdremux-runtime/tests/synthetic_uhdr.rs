@@ -1,7 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
 
-use jpeg_encoder::{ColorType, Encoder};
 use xdremux_engine::{ConversionRequest, GainMapChannels};
 use xdremux_format::ChromaSampling;
 use xdremux_heif::validate_gain_map_structure;
@@ -9,28 +8,9 @@ use xdremux_runtime::PortableRuntime;
 
 const JXRS_MARKER: &[u8] = b"\0jxrs";
 
-fn tiny_rgb_jpeg() -> Vec<u8> {
-    // 16x12 keeps the public fixture primary's coded 4:3 aspect. An 8x8 mask
-    // would be rejected once the gain map must match that coded orientation.
-    const WIDTH: u8 = 16;
-    const HEIGHT: u8 = 12;
-    let mut pixels = Vec::with_capacity(usize::from(WIDTH) * usize::from(HEIGHT) * 3);
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            pixels.extend_from_slice(&[
-                x.saturating_mul(16),
-                y.saturating_mul(16),
-                x.saturating_add(y).saturating_mul(8),
-            ]);
-        }
-    }
-
-    let mut jpeg = Vec::new();
-    Encoder::new(&mut jpeg, 100)
-        .encode(&pixels, u16::from(WIDTH), u16::from(HEIGHT), ColorType::Rgb)
-        .expect("synthetic JPEG encoding must succeed");
-    jpeg
-}
+#[path = "../../test_support/synthetic_jpeg.rs"]
+mod synthetic_jpeg;
+use synthetic_jpeg::tiny_rgb_jpeg;
 
 fn canonical_uhdr_info() -> [f32; 20] {
     [
@@ -47,7 +27,8 @@ fn synthetic_uhdr_source(base: &[u8]) -> Vec<u8> {
         source.extend_from_slice(&value.to_le_bytes());
     }
 
-    let jpeg = tiny_rgb_jpeg();
+    // 16x12 keeps the fixture primary's coded 4:3 aspect; an 8x8 mask would be rejected.
+    let jpeg = tiny_rgb_jpeg(16, 12);
     let data_start = source.len();
     source.extend_from_slice(&jpeg);
 

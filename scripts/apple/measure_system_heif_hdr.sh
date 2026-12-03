@@ -41,4 +41,10 @@ python3 "$repo_root/scripts/apple/score_system_hdr_tone.py" \
   "$out_dir/tone" \
   "$out_dir/tone-shape.json"
 
+# CI compares the Rust scorer on these exact native textures before cleanup.
+if [[ -n "${XDREMUX_SYSTEM_HDR_RUST_SCORER:-}" ]]; then
+  python3 "$repo_root/scripts/apple/check_system_hdr_tone_equivalence.py" \
+    "$XDREMUX_SYSTEM_HDR_RUST_SCORER" "$out_dir/tone" "$out_dir/tone-shape.json"
+fi
+
 find "$out_dir/tone" -type f \( -name '*.f32' -o -name '*.bin' -o -name '*.f16' \) -delete

@@ -26,6 +26,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          sparse-checkout: scripts/ci
           persist-credentials: false
       - name: Select checks for the current change
         id: select
@@ -34,7 +35,8 @@ jobs:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          python3 -m scripts.ci.select_checks \
+          CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" \
+          cargo run --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- \
             --base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$EVENT_NAME" >> "$GITHUB_OUTPUT"
 
   exact-head:
@@ -78,10 +80,10 @@ jobs:
           brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: ./.github/actions/setup-rust-ci
         if: needs.changes.outputs.product == 'true'
         with:
-          toolchain: stable
+          cache-group: system-hevc-debug
           components: rustfmt, clippy
 
       - name: Record native runner environment
@@ -103,6 +105,17 @@ jobs:
         run: |
           python3 scripts/ci/agent_completion_gate.py run \
             --base "$XDREMUX_GATE_BASE" --plan "scripts/ci/$PLAN-plan.json"
+          python3 scripts/ci/agent_completion_gate.py verify \
+            ".codex/verification-receipts/$(git rev-parse HEAD).json"
+
+      - name: Cross-check completion receipt with Rust
+        if: needs.changes.outputs.product == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p xdremux-cli --example completion_receipt
+          export XDREMUX_RECEIPT_VERIFY="$GITHUB_WORKSPACE/target/debug/examples/completion_receipt"
+          python3 -m unittest tests.validation.test_agent_completion_gate -v
           python3 scripts/ci/agent_completion_gate.py verify \
             ".codex/verification-receipts/$(git rev-parse HEAD).json"
 

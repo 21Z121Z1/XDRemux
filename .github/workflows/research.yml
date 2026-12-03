@@ -5,6 +5,21 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      job:
+        description: Research check to run
+        type: choice
+        default: all
+        options:
+          - all
+          - portable-evidence
+          - video-carrier
+          - coreml-candidate
+          - texture-probe-build
+          - styles-version-control
+          - style-tone-response
+          - system-heif-hdr-api
+          - pvt-native-import
 
 permissions:
   contents: read
@@ -30,6 +45,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          sparse-checkout: scripts/ci
           persist-credentials: false
       - name: Select checks for the current change
         id: select
@@ -37,9 +53,12 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           EVENT_NAME: ${{ github.event_name }}
+          REQUESTED_JOB: ${{ inputs.job || '' }}
         run: |
-          python3 -m scripts.ci.select_checks \
-            --base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$EVENT_NAME" >> "$GITHUB_OUTPUT"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" \
+          cargo run --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- \
+            --base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$EVENT_NAME" \
+            --research-job "$REQUESTED_JOB" >> "$GITHUB_OUTPUT"
 
   portable-evidence:
     needs: changes
@@ -52,12 +71,40 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v7
+        id: python
         with:
           python-version: "3.12"
+      - name: Restore CPU-only Python downloads
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/xdremux-pip-cpu
+          key: v1-pip-cpu-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml') }}
+      - name: Check out archived model artifacts (immutable source)
+        uses: actions/checkout@v7
+        with:
+          ref: 1ba4159045996d79156f4b6a4509fba2a4d69413
+          path: archive/research-models
+          sparse-checkout: research/oppo_styles/models
+          persist-credentials: false
       - name: Install research test dependencies
-        run: python -m pip install ".[training]"
+        shell: bash
+        env:
+          PIP_CACHE_DIR: ${{ runner.temp }}/xdremux-pip-cpu
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install ".[training]"
+          python -c 'import torch; assert torch.version.cuda is None, "research CI requires the CPU build"'
       - name: Run all portable regression tests
-        run: python -m unittest discover -s tests -t . -p 'test_*.py' -v
+        env:
+          XDREMUX_RESEARCH_MODELS: ${{ github.workspace }}/archive/research-models/research/oppo_styles/models
+          XDREMUX_CI_SELECTOR: ${{ runner.temp }}/xdremux-ci/debug/select-checks
+        run: |
+          cargo fmt --manifest-path scripts/ci/rust/Cargo.toml --all -- --check
+          cargo test --offline --locked --manifest-path scripts/ci/rust/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/xdremux-ci"
+          cargo build --offline --locked --manifest-path scripts/ci/rust/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/xdremux-ci"
+          python -m unittest discover -s tests -t . -p 'test_*.py' -v
 
   video-carrier:
     needs: changes
@@ -99,6 +146,13 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Check out archived model artifacts (immutable source)
+        uses: actions/checkout@v7
+        with:
+          ref: 1ba4159045996d79156f4b6a4509fba2a4d69413
+          path: archive/research-models
+          sparse-checkout: research/oppo_styles/models
+          persist-credentials: false
       - name: Install the pinned public sparse-operator reference
         run: python -m pip install "coremltools==9.0"
       - name: Verify sparse lowering against the public reference, not a native model
@@ -106,7 +160,7 @@ jobs:
       - name: Compile the isolated public Core ML evidence reader
         run: swiftc -swift-version 5 -parse-as-library research/oppo_styles/CoreMLProbe.swift -o "$RUNNER_TEMP/CoreMLProbe"
       - name: Verify preserved model parsing and finite synthetic prediction
-        run: '"$RUNNER_TEMP/CoreMLProbe" research/oppo_styles/models/UniversalPhotographicStyleStateNet.mlpackage > "$RUNNER_TEMP/coreml-candidate-evidence.json"'
+        run: '"$RUNNER_TEMP/CoreMLProbe" archive/research-models/research/oppo_styles/models/UniversalPhotographicStyleStateNet.mlpackage > "$RUNNER_TEMP/coreml-candidate-evidence.json"'
       - uses: actions/upload-artifact@v7
         if: ${{ always() }}
         with:
@@ -157,9 +211,10 @@ jobs:
         run: |
           brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: ./.github/actions/setup-rust-ci
         with:
-          toolchain: stable
+          cache-group: system-hevc-debug
+          save-cache: false
       - name: Compare version-only Styles metadata in Apple native parsers
         env:
           XDREMUX_STYLE_VERSION_PROBE_REPORT: ${{ runner.temp }}/styles-version-native.json
@@ -214,9 +269,10 @@ jobs:
           RESEARCH_ROOT: ${{ github.workspace }}/consumer-research
         run: python3 -m unittest tests.test_style_tone_response -v
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: ./.github/actions/setup-rust-ci
         with:
-          toolchain: stable
+          cache-group: system-hevc-debug
+          save-cache: false
 
       - name: Build the Rust CLI and the Apple adapter
         shell: bash
@@ -280,17 +336,24 @@ jobs:
           "$RUNNER_TEMP/tone-venv/bin/python" -m pip install numpy pillow
           echo "$RUNNER_TEMP/tone-venv/bin" >> "$GITHUB_PATH"
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: ./.github/actions/setup-rust-ci
         with:
-          toolchain: stable
+          cache-group: system-hevc-debug
+          save-cache: false
 
       - name: Build the CLI and the Apple adapter
         shell: bash
         run: |
-          cargo build --locked -p xdremux-cli
+          cargo build --locked -p xdremux-cli --bin xdremux --example score_system_hdr_tone
           swift build --product xdremux-apple-adapter
           test -x target/debug/xdremux
+          test -x target/debug/examples/score_system_hdr_tone
           test -x "$(swift build --show-bin-path)/xdremux-apple-adapter"
+
+      - name: Verify Rust tone scoring against the original NumPy calculation
+        run: |
+          cargo test --locked -p xdremux-cli --example score_system_hdr_tone
+          python3 scripts/apple/check_system_hdr_tone_equivalence.py target/debug/examples/score_system_hdr_tone
 
       - name: Round-trip a synthetic SDR and linear HDR pair
         shell: bash
@@ -321,6 +384,7 @@ jobs:
         run: |
           adapter="$(swift build --show-bin-path)/xdremux-apple-adapter"
           XDREMUX_APPLE_ADAPTER="$adapter" \
+          XDREMUX_SYSTEM_HDR_RUST_SCORER="$GITHUB_WORKSPACE/target/debug/examples/score_system_hdr_tone" \
             bash scripts/apple/measure_system_heif_hdr.sh
 
       - name: Upload SDK HEIF HDR surface
@@ -359,14 +423,23 @@ jobs:
         with:
           ref: ${{ env.EXPECTED_HEAD }}
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          toolchain: stable
       - name: Install the portable HEVC provider
         run: |
           brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          cache-group: system-hevc-debug
+          save-cache: false
+      - name: Verify Rust boot monitor observations against the original parser
+        shell: bash
+        run: |
+          cargo build --locked -p xdremux-cli --example pvt_boot_status
+          XDREMUX_PVT_BOOT_STATUS="$GITHUB_WORKSPACE/target/debug/examples/pvt_boot_status" \
+            python3 -m unittest tests.test_pvt_boot_status -v
       - name: One same-job readiness control then the current-HEAD whole-PVT probe
+        env:
+          XDREMUX_PVT_BOOT_STATUS: ${{ github.workspace }}/target/debug/examples/pvt_boot_status
         run: |
           python3 "$GITHUB_WORKSPACE/scripts/apple/pvt_native_import/readiness_control.py" \
             --repo "$GITHUB_WORKSPACE" \

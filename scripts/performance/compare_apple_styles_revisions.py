@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Diagnose Styles costs with two exact revisions interleaved on one runner.
+"""Compare Apple Styles and optionally Portrait on one runner.
 
 This is separate evidence from the unchanged absolute performance gate. Each
 timed conversion uses the real adapter directly. Native validation runs only
@@ -15,9 +15,11 @@ import math
 import os
 from pathlib import Path
 import platform
+import plistlib
 import re
 import signal
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,12 +27,16 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from scripts.diagnostics.inspect_oppo_heif import TIFF_TYPE_SIZE, boxes, inspect, parse_iinf, parse_iloc
+
 FIXTURE = Path("fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic")
 TIME = Path("/usr/bin/time")
 WARMUP = 1
 ITERATIONS = 5
 CARGO_RELEASE_COMMAND = ["cargo", "build", "--locked", "--workspace", "--all-targets", "--release"]
 PROFILE_ENV = "XDREMUX_STYLES_PROFILE"
+PORTRAIT_PROFILE_ENV = "XDREMUX_PORTRAIT_PROFILE"
 PROFILE_STAGES = (
     "source_analysis", "base_conversion", "semantic_production", "resource_prepare",
     "scene_hdr_reconstruction", "scene_linear_area_reduction", "scene_derivation",
@@ -38,6 +44,22 @@ PROFILE_STAGES = (
     "native_style_properties", "style_assembly", "texture_generation",
     "final_validation", "publication",
 )
+PORTRAIT_PROFILE_STAGES = (
+    "input_staging", "source_preflight", "carrier_input", "carrier_encoding", "carrier_metadata",
+    "carrier_readback", "auxiliary_payloads", "auxiliary_write", "focus_metadata", "final_validation",
+    "publication",
+)
+PROFILE_DETAILS = {
+    "apple-styles": {
+        "styles_detail": ("scaffold_input", "vision_mattes", "matte_payloads", "semantic_scaffold"),
+        "styles_metadata": ("image_statistics", "light_maps", "vision_scene", "property_list"),
+        "texture": ("prepare", "infer", "statistics", "assembly", "readback"),
+    },
+    "apple-portrait": {
+        "portrait_preflight": ("source_extract", "source_properties", "focus_disparity",
+                               "prior_upsampling", "vision_mattes", "matte_render", "mask_fusion_and_metadata"),
+    },
+}
 
 
 def digest(path: Path) -> str:
@@ -175,79 +197,99 @@ def time_facts(stderr: str) -> dict:
             "sys_seconds": float(cpu[3]), "peak_rss_bytes": int(rss[1])}
 
 
-def profile_facts(stderr: str, *, require_complete: bool = True) -> list[dict]:
+def profile_facts(stderr: str, *, require_complete: bool = True, group: str = "styles",
+                  order: tuple[str, ...] = PROFILE_STAGES) -> list[dict]:
     stages = []
+    prefix = f"xdremux_{group}_profile"
     for line in stderr.splitlines():
-        if not line.startswith("xdremux_styles_profile"):
+        if not line.startswith(prefix):
             continue
-        match = re.fullmatch(r"xdremux_styles_profile stage=([a-z0-9_]+) seconds=([0-9]+(?:\.[0-9]+)?)", line)
+        match = re.fullmatch(rf"{prefix} stage=([a-z0-9_]+) seconds=([0-9]+(?:\.[0-9]+)?)", line)
         if not match or not math.isfinite(float(match[2])):
-            raise RuntimeError("malformed Styles profile receipt")
+            raise RuntimeError(f"malformed {group} profile receipt")
         stages.append({"stage": match[1], "wall_seconds": float(match[2])})
-    expected = PROFILE_STAGES if require_complete else PROFILE_STAGES[:len(stages)]
+    expected = order if require_complete else order[:len(stages)]
     if tuple(stage["stage"] for stage in stages) != expected:
-        raise RuntimeError("incomplete, duplicate, or out-of-order Styles profile receipt")
+        raise RuntimeError(f"incomplete, duplicate, or out-of-order {group} profile receipt")
     return stages
 
 
-def conversion_environment(arm: dict, *, profile: bool = False) -> dict:
+def conversion_environment(arm: dict, *, profile: bool = False, feature: str = "apple-styles") -> dict:
     env = {**os.environ, "XDREMUX_APPLE_ADAPTER": arm["adapter"]["path"]}
     env.pop(PROFILE_ENV, None)
+    env.pop(PORTRAIT_PROFILE_ENV, None)
     if profile:
-        env[PROFILE_ENV] = "1"
+        env[PROFILE_ENV if feature == "apple-styles" else PORTRAIT_PROFILE_ENV] = "1"
     return env
 
 
-def measure(arm: dict, fixture: Path, output: Path, logs: Path, *, profile: bool = False) -> dict:
-    env = conversion_environment(arm, profile=profile)
+def workload_profile(stderr: str, feature: str, *, require_complete: bool = True) -> dict:
+    group, stages = ("styles", PROFILE_STAGES) if feature == "apple-styles" else (
+        "portrait", PORTRAIT_PROFILE_STAGES
+    )
+    return {
+        "stages": profile_facts(stderr, require_complete=require_complete, group=group, order=stages),
+        "details": {group: profile_facts(stderr, require_complete=require_complete, group=group, order=order)
+                    for group, order in PROFILE_DETAILS[feature].items()
+                    if f"xdremux_{group}_profile stage=" in stderr},
+    }
+
+
+def measure(arm: dict, fixture: Path, output: Path, logs: Path, *,
+            profile: bool = False, feature: str = "apple-styles") -> dict:
+    env = conversion_environment(arm, profile=profile, feature=feature)
     command = [str(TIME), "-l", arm["cli"]["path"], "convert", "--input", str(fixture),
-               "--output", str(output), "--apple-styles"]
+               "--output", str(output), f"--{feature}"]
+    label = "Styles" if feature == "apple-styles" else "Portrait"
     started = time.perf_counter()
     with (logs / "convert.stdout.log").open("w") as stdout, (logs / "convert.stderr.log").open("w") as stderr:
         status = run_process(command, ROOT, env, stdout, stderr, 1200)
     elapsed = time.perf_counter() - started
     if status:
-        raise RuntimeError(f"Styles conversion exited {status}; see {logs}")
+        raise RuntimeError(f"{label} conversion exited {status}; see {logs}")
     if not output.is_file() or not output.stat().st_size:
-        raise RuntimeError(f"Styles conversion did not produce a nonempty output; see {logs}")
+        raise RuntimeError(f"{label} conversion did not produce a nonempty output; see {logs}")
     stderr = (logs / "convert.stderr.log").read_text()
     result = {"wall_seconds": elapsed, **time_facts(stderr),
               "output_bytes": output.stat().st_size, "output_sha256": digest(output)}
     if profile:
-        result["stages"] = profile_facts(stderr)
+        result.update(workload_profile(stderr, feature))
     return result
 
 
-def collect(arms: dict, fixture: Path, owned: Path, directory: Path, report: dict) -> None:
+def collect(arms: dict, fixture: Path, owned: Path, directory: Path, report: dict, *,
+            feature: str = "apple-styles") -> dict[str, Path]:
     outputs = []
+    styles = feature == "apple-styles"
+    validation = "--apple-styles" if styles else "--semantic"
     for ordinal, (warmup, iteration, name) in enumerate(sample_order()):
         label = f"{ordinal:02d}-{name}-{'warmup' if warmup else iteration}"
         logs = directory / label
         logs.mkdir()
         work = owned / label
         work.mkdir()
-        output = work / "styles.heic"
+        output = work / ("styles.heic" if styles else "portrait.heic")
         row = {"ordinal": ordinal, "arm": name, "warmup": warmup,
                "iteration": iteration, "logs": str(logs.relative_to(directory)), "status": "running"}
         report["samples"].append(row)
         write_report(directory, report)
         try:
-            row.update(measure(arms[name], fixture, output, logs))
+            row.update(measure(arms[name], fixture, output, logs, feature=feature))
         except Exception as error:
             row.update(status="failed", error=str(error))
             write_report(directory, report)
             raise
         row["status"] = "converted"
-        print(json.dumps({"sample": {key: row[key] for key in (
+        print(json.dumps({"workload": feature, "sample": {key: row[key] for key in (
             "ordinal", "arm", "warmup", "iteration", "wall_seconds", "time_real_seconds",
-            "user_seconds", "sys_seconds", "peak_rss_bytes")}}, sort_keys=True), flush=True)
+            "user_seconds", "sys_seconds", "peak_rss_bytes", "output_sha256")}}, sort_keys=True), flush=True)
         outputs.append((arms[name], output, logs, row))
         write_report(directory, report)
     # These are real native validations, deliberately outside all timed samples.
     for arm, output, logs, row in outputs:
         env = conversion_environment(arm)
         try:
-            run_logged([arm["cli"]["path"], "validate", str(output), "--apple-styles"],
+            run_logged([arm["cli"]["path"], "validate", str(output), validation],
                        ROOT, env, logs / "validate.log", 300)
             if digest(output) != row["output_sha256"]:
                 raise RuntimeError("validation changed the measured output bytes")
@@ -257,24 +299,26 @@ def collect(arms: dict, fixture: Path, owned: Path, directory: Path, report: dic
             raise
         row["status"] = "validated"
         write_report(directory, report)
+    return {row["output_sha256"]: output for _, output, _, row in outputs}
 
 
-def profile_candidate(arm: dict, fixture: Path, owned: Path, directory: Path, report: dict) -> None:
-    logs = directory / "candidate-profile"
-    work = owned / "candidate-profile-output"
+def profile_revision(arm: dict, fixture: Path, owned: Path, directory: Path, report: dict, *,
+                     feature: str = "apple-styles", role: str = "candidate") -> Path:
+    logs = directory / f"{role}-profile"
+    work = owned / f"{role}-profile-output"
     logs.mkdir(); work.mkdir()
-    output = work / "styles.heic"
-    row = {"arm": "candidate", "status": "running", "logs": logs.name,
+    styles = feature == "apple-styles"
+    output = work / ("styles.heic" if styles else "portrait.heic")
+    row = {"arm": role, "status": "running", "logs": logs.name,
            "outside_budget_and_comparison_samples": True,
-           "limits": "One candidate-only diagnostic conversion; no baseline stage comparison. "
-                     "The two scene detail spans overlap scene_derivation; do not add them to stage totals."}
-    report["candidate_profile"] = row
+           "limits": "Single diagnostic conversion. Nested spans overlap their parent stages."}
+    report[f"{role}_profile"] = row
     write_report(directory, report)
     try:
-        row.update(measure(arm, fixture, output, logs, profile=True))
+        row.update(measure(arm, fixture, output, logs, profile=True, feature=feature))
         row["status"] = "converted"
         write_report(directory, report)
-        run_logged([arm["cli"]["path"], "validate", str(output), "--apple-styles"],
+        run_logged([arm["cli"]["path"], "validate", str(output), "--apple-styles" if styles else "--semantic"],
                    ROOT, conversion_environment(arm), logs / "validate.log", 300)
         if digest(output) != row["output_sha256"]:
             raise RuntimeError("profile validation changed the measured output bytes")
@@ -284,7 +328,9 @@ def profile_candidate(arm: dict, fixture: Path, owned: Path, directory: Path, re
         if stderr_log.is_file():
             stderr = stderr_log.read_text()
             try:
-                row["partial_stages"] = profile_facts(stderr, require_complete=False)
+                partial = workload_profile(stderr, feature, require_complete=False)
+                row["partial_stages"] = partial["stages"]
+                row["partial_details"] = partial["details"]
             except RuntimeError as receipt_error:
                 row["profile_receipt_error"] = str(receipt_error)
             try:
@@ -292,10 +338,11 @@ def profile_candidate(arm: dict, fixture: Path, owned: Path, directory: Path, re
             except RuntimeError:
                 pass
         write_report(directory, report)
-        print(json.dumps({"candidate_profile": row}, indent=2), flush=True)
+        print(json.dumps({f"{role}_profile": row}, indent=2), flush=True)
         raise
     row["status"] = "validated"
     write_report(directory, report)
+    return output
 
 
 def summarize(report: dict) -> dict:
@@ -316,6 +363,254 @@ def summarize(report: dict) -> dict:
     return summary
 
 
+def compare_output_hashes(samples: list[dict]) -> dict:
+    hashes = {name: sorted({row["output_sha256"] for row in samples if row["arm"] == name})
+              for name in ("baseline", "candidate")}
+    return {"sha256": hashes, "all_outputs_byte_identical": (
+        len(hashes["baseline"]) == 1 and hashes["baseline"] == hashes["candidate"]
+    )}
+
+
+def output_resource_manifest(outputs: dict[str, Path]) -> dict:
+    manifests = {}
+    for checksum, path in sorted(outputs.items()):
+        try:
+            data = inspect(path, include_exif_fields=True)
+        except (ValueError, IndexError, OSError, struct.error) as error:
+            manifests[checksum] = {"inspection_error": type(error).__name__}
+            continue
+        # Only describe resource relationships, sizes, and digests. The inspector
+        # also extracts payload prefixes, which must stay off the artifact.
+        manifests[checksum] = {
+            "size": data["file"]["size"],
+            "primary_item": data["primary_item"],
+            "top_level": data["top_level"],
+            "meta_children": data["meta_children"],
+            "items": [{key: item[key] for key in ("id", "type", "payload_length", "payload_sha256")}
+                      for item in data["items"]],
+            "exif_fields": {item["id"]: item["exif_markers"].get("field_hashes", [])
+                            for item in data["items"] if item["type"] == "Exif"},
+            "properties": [{key: prop[key] for key in ("index", "type", "size", "sha256")}
+                           for prop in data["properties"]],
+            "references": data["references"],
+            "associations": data["associations"],
+            "extension_tail": {key: data["extension_tail"][key] for key in ("offset", "length", "sha256")},
+        }
+    return manifests
+
+
+def require_identical_outputs(report: dict, feature: str) -> None:
+    comparison = report["output_comparison"]
+    if not comparison["all_outputs_byte_identical"]:
+        raise RuntimeError(f"{feature} candidate output differs from the reference bytes")
+    for arm in ("baseline", "candidate"):
+        if (profile := report.get(f"{arm}_profile")) and profile["output_sha256"] not in comparison["sha256"][arm]:
+            raise RuntimeError(f"{feature} {arm} profile differs from the timed output bytes")
+
+
+def unique_entry(entries, kind):
+    matches = [entry for entry in entries if entry["type"] == kind]
+    if len(matches) != 1:
+        raise ValueError(f"expected one {kind} box")
+    return matches[0]
+
+
+def ifd_fields(data, order, offset):
+    if offset < 8 or offset + 2 > len(data):
+        raise ValueError("invalid IFD offset")
+    count, = struct.unpack_from(order + "H", data, offset)
+    end = offset + 6 + count * 12
+    if end > len(data):
+        raise ValueError("truncated IFD")
+    fields = {}
+    for entry in range(offset + 2, end - 4, 12):
+        tag, kind, count, target = struct.unpack_from(order + "HHII", data, entry)
+        if tag in fields or kind not in TIFF_TYPE_SIZE or count == 0:
+            raise ValueError("ambiguous IFD field")
+        size = TIFF_TYPE_SIZE[kind] * count
+        start = entry + 8 if size <= 4 else target
+        if (start < 8 or start + size > len(data)
+                or (size > 4 and start < end and start + size > offset)):
+            raise ValueError("invalid IFD value range")
+        fields[tag] = (kind, count, start, start + size)
+    return fields, end, struct.unpack_from(order + "I", data, end - 4)[0]
+
+
+def byte_order(data):
+    if data[:2] not in (b"II", b"MM"):
+        raise ValueError("invalid TIFF byte order")
+    return "<" if data[:2] == b"II" else ">"
+
+
+def tag84_in_exif(payload):
+    # Accept only the observed Apple two-field MakerNote layout. All offsets,
+    # counts, other fields, container bytes and padding remain byte-exact.
+    tiff_start = 4 + struct.unpack_from(">I", payload)[0]
+    if payload[tiff_start:tiff_start + 6] == b"Exif\x00\x00":
+        tiff_start += 6
+    tiff = payload[tiff_start:]
+    order = byte_order(tiff)
+    magic, first = struct.unpack_from(order + "HI", tiff, 2)
+    if magic != 42:
+        raise ValueError("invalid TIFF header")
+    pending = [(first, "root")]
+    visited = set()
+    ranges = []
+    note = None
+    while pending:
+        offset, role = pending.pop()
+        if offset in visited or len(visited) >= 16:
+            raise ValueError("ambiguous TIFF directory graph")
+        visited.add(offset)
+        fields, end, following = ifd_fields(tiff, order, offset)
+        ranges.append((offset, end))
+        if following:
+            pending.append((following, "other"))
+        for tag, (kind, count, start, stop) in fields.items():
+            if tag == 0x927C:
+                if role != "exif" or kind != 7 or note is not None:
+                    raise ValueError("ambiguous MakerNote")
+                note = (start, stop)
+            else:
+                ranges.append((start, stop))
+            if tag in (0x8769, 0x8825, 0xA005):
+                if kind != 4 or count != 1:
+                    raise ValueError("invalid IFD pointer")
+                child, = struct.unpack_from(order + "I", tiff, start)
+                pending.append((child, "exif" if tag == 0x8769 and role == "root" else "other"))
+            elif tag in (0x014A, 0x0111, 0x0144, 0x0201):
+                # Do not normalize layouts with other indirect image resources.
+                raise ValueError("unsupported indirect TIFF resource")
+    if note is None:
+        raise ValueError("missing MakerNote")
+    start, stop = note
+    if any(left < stop and start < right for left, right in ranges):
+        raise ValueError("MakerNote overlaps another TIFF field")
+    maker = tiff[start:stop]
+    if not maker.startswith(b"Apple iOS\x00\x00\x01"):
+        raise ValueError("not an Apple MakerNote")
+    fields, end, following = ifd_fields(maker, byte_order(maker[12:]), 14)
+    if set(fields) != {25, 84} or following != 0:
+        raise ValueError("unexpected Apple MakerNote layout")
+    kind, count, left, right = fields[84]
+    if kind != 7 or count <= 4 or left < end:
+        raise ValueError("invalid MakerNote tag 84")
+    _, _, other_left, other_right = fields[25]
+    if other_left < right and left < other_right:
+        raise ValueError("overlapping MakerNote fields")
+    return tiff_start + start + left, tiff_start + start + right
+
+
+def styles_tag84_span(data):
+    top = list(boxes(data, 0, len(data)))
+    meta, mdat = unique_entry(top, "meta"), unique_entry(top, "mdat")
+    children = list(boxes(data, meta["payload_start"] + 4, meta["end"]))
+    items = parse_iinf(data, unique_entry(children, "iinf"))
+    locations = parse_iloc(data, unique_entry(children, "iloc"))
+    exif = [item_id for item_id, info in items.items() if info.get("type") == "Exif"]
+    if len(exif) != 1 or -1 in items or set(items) != set(locations):
+        raise ValueError("ambiguous HEIF Exif graph")
+    location = locations[exif[0]]
+    if location["construction_method"] != 0 or location["data_reference"] != 0:
+        raise ValueError("unsupported Exif location")
+    extent, = location["extents"]
+    start, stop = extent["offset"], extent["offset"] + extent["length"]
+    if extent["index"] or not mdat["payload_start"] <= start < stop <= mdat["end"]:
+        raise ValueError("invalid Exif extent")
+    for item_id, other in locations.items():
+        if item_id == exif[0] or other["construction_method"] != 0:
+            continue
+        for part in other["extents"]:
+            left, right = part["offset"], part["offset"] + part["length"]
+            if left < stop and start < right:
+                raise ValueError("Exif aliases another HEIF item")
+    left, right = tag84_in_exif(data[start:stop])
+    return start + left, start + right
+
+
+class UniquePlistDict(dict):
+    def __setitem__(self, key, value):
+        if type(key) is not str or key in self:
+            raise ValueError("invalid or duplicate plist key")
+        super().__setitem__(key, value)
+
+
+def typed_plist(value):
+    # Python equality alone conflates booleans, integers and floats.
+    if isinstance(value, dict):
+        return ("dict", tuple((key, typed_plist(item)) for key, item in sorted(value.items())))
+    if type(value) is list:
+        return ("array", tuple(typed_plist(item) for item in value))
+    if type(value) is float and math.isfinite(value):
+        return ("real", struct.pack(">d", value))
+    if type(value) in (bool, int, str, bytes):
+        return (type(value).__name__, value)
+    raise ValueError("unsupported tag 84 plist value")
+
+
+def styles_equivalence_key(path):
+    data = path.read_bytes()
+    start, stop = styles_tag84_span(data)
+    raw = data[start:stop]
+    if not raw.startswith(b"bplist00"):
+        raise ValueError("tag 84 is not a binary plist")
+    value = plistlib.loads(raw, fmt=plistlib.FMT_BINARY, dict_type=UniquePlistDict)
+    if not isinstance(value, dict):
+        raise ValueError("tag 84 must contain a dictionary")
+    # Bind the exact offset and length as well as every byte outside the field.
+    outside = hashlib.sha256(data[:start] + bytes(stop - start) + data[stop:]).hexdigest()
+    return (start, stop, outside, typed_plist(value))
+
+
+def require_equivalent_outputs(report, feature, outputs):
+    comparison = report["output_comparison"]
+    expected = set().union(*comparison["sha256"].values())
+    expected.update(profile["output_sha256"] for role in ("baseline", "candidate")
+                    if (profile := report.get(f"{role}_profile")))
+    if (not expected or set(outputs) != expected
+            or not all(digest(path) == checksum for checksum, path in outputs.items())):
+        raise RuntimeError(f"{feature} comparison output identities changed")
+    if len(expected) == 1:
+        require_identical_outputs(report, feature)
+        comparison["equivalence"] = "byte-identical"
+        return
+    if feature != "Styles":
+        require_identical_outputs(report, feature)
+        return
+    # If both arms produced precisely the same complete-file hash set, every
+    # observed variant already has an exact counterpart. No masking or
+    # interpretation of its metadata is needed. Profile outputs must belong
+    # to their own arm's timed set; otherwise use the strict field-level path.
+    baseline = set(comparison["sha256"]["baseline"])
+    candidate = set(comparison["sha256"]["candidate"])
+    profiles_match = all(profile["output_sha256"] in comparison["sha256"][role]
+                         for role in ("baseline", "candidate")
+                         if (profile := report.get(f"{role}_profile")))
+    if baseline and baseline == candidate and profiles_match:
+        comparison["equivalence"] = "matching-byte-variant-sets"
+        return
+
+    # A novel observed byte variant still requires the narrow Tag 84 proof.
+    # Keep bounded diagnostics per hash; never publish private payload bytes.
+    keys = []
+    diagnostics = comparison["tag84_diagnostics"] = {}
+    for checksum, path in sorted(outputs.items()):
+        try:
+            key = styles_equivalence_key(path)
+        except (ValueError, IndexError, KeyError, TypeError, OSError, struct.error,
+                plistlib.InvalidFileException, OverflowError, RecursionError) as error:
+            diagnostics[checksum] = {"error_type": type(error).__name__, "reason": str(error)}
+        else:
+            keys.append(key)
+            diagnostics[checksum] = {"range": list(key[:2]), "outside_sha256": key[2]}
+    if len(keys) != len(outputs) or not all(key == keys[0] for key in keys):
+        raise RuntimeError("Styles output differs beyond the permitted MakerNote tag 84 serialization; "
+                           "see output_comparison.tag84_diagnostics")
+    comparison["equivalence"] = "apple-makernote-tag84-only"
+    comparison["tag84_range"] = list(keys[0][:2])
+    comparison["outside_tag84_sha256"] = keys[0][2]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
@@ -323,6 +618,13 @@ def main() -> int:
     parser.add_argument("--baseline-ref", required=True)
     parser.add_argument("--expected-head", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--include-portrait", action="store_true",
+                        help="interleave the Apple Portrait workload using the same two builds")
+    parser.add_argument("--profile-reference", action="store_true")
+    strict = parser.add_mutually_exclusive_group()
+    strict.add_argument("--require-byte-identical", action="store_true")
+    strict.add_argument("--require-equivalent", action="store_true",
+                        help="require exact bytes except typed Apple MakerNote tag 84 serialization")
     args = parser.parse_args()
     directory = args.output_dir.resolve()
     directory.mkdir(parents=True, exist_ok=False)
@@ -375,13 +677,46 @@ def main() -> int:
                 if baseline["fixture_sha256"] != report["fixture_sha256"]:
                     raise RuntimeError("reference and candidate fixture identities differ")
                 print(json.dumps({"arms": report["arms"]}, indent=2), flush=True)
-                collect(report["arms"], ROOT / FIXTURE, owned, directory, report)
-                report["summary"] = summarize(report)
-                profile_candidate(candidate, ROOT / FIXTURE, owned, directory, report)
+                workloads = [("apple-styles", "Styles", owned, directory, report)]
+                if args.include_portrait:
+                    logs, work = directory / "portrait", owned / "portrait"
+                    logs.mkdir()
+                    work.mkdir()
+                    portrait = report["portrait_comparison"] = {"samples": []}
+                    workloads.append(("apple-portrait", "Portrait", work, logs, portrait))
+                identity_failures = []
+                for feature, label, work, logs, workload in workloads:
+                    outputs = collect(report["arms"], ROOT / FIXTURE, work, logs, workload, feature=feature)
+                    workload["summary"] = summarize(workload)
+                    workload["output_comparison"] = compare_output_hashes(workload["samples"])
+                    roles = ("candidate", "baseline") if args.profile_reference else ("candidate",)
+                    for role in roles:
+                        output = profile_revision(report["arms"][role], ROOT / FIXTURE, work, logs, workload,
+                                                  feature=feature, role=role)
+                        if args.require_byte_identical or args.require_equivalent:
+                            outputs[workload[f"{role}_profile"]["output_sha256"]] = output
+                    if args.require_byte_identical or args.require_equivalent:
+                        try:
+                            if args.require_equivalent:
+                                require_equivalent_outputs(workload, label, outputs)
+                            else:
+                                require_identical_outputs(workload, label)
+                        except RuntimeError as error:
+                            identity_failures.append(str(error))
+                            workload["output_resource_manifest"] = output_resource_manifest(outputs)
+                    write_report(logs, workload)
+                if identity_failures:
+                    raise RuntimeError(". ".join(identity_failures))
         report["status"] = "completed"
-        print(json.dumps({"distinct_revisions": report["distinct_revisions"],
-                          "diagnostic_only": True, "summary": report["summary"],
-                          "candidate_profile": report["candidate_profile"]}, indent=2))
+        result = {key: report[key] for key in ("distinct_revisions", "diagnostic_only", "summary",
+                                              "output_comparison", "candidate_profile")}
+        if args.profile_reference:
+            result["baseline_profile"] = report["baseline_profile"]
+        if args.include_portrait:
+            result["portrait_comparison"] = {
+                key: value for key, value in portrait.items() if key != "samples"
+            }
+        print(json.dumps(result, indent=2))
         return 0
     except Exception as error:
         report["status"] = "failed"

@@ -4,29 +4,30 @@ use xdremux_format::isobmff::{
     make_box, make_full_box, make_iinf_box, make_iloc_box, make_infe_box, make_ipma_box,
     make_iref_box, make_irot_box, make_ispe_box, parse_boxes, parse_meta_box, scan_top_level_boxes,
     BoxHeader, IlocEntry, IlocExtent, IpmaAssociation, IpmaEntry, IrefEntry, ItemInfo, ParsedMeta,
-    PropertyInfo, FTYP, IDAT, IINF, ILOC, INFE, IPCO, IPMA, IPRP, IREF, MDAT, META,
+    FTYP, IDAT, IINF, ILOC, INFE, IPCO, IPMA, IPRP, IREF, MDAT, META,
 };
 use xdremux_format::{parse_hvcc_profile, ChromaSampling, Cursor, Endian, FourCC};
 use xdremux_metadata::{HdrStaticMetadata, HdrTransfer};
 
 use crate::direct::{DirectHevcGainMap, GainMapChannels};
-use crate::error::{HeifError, Result};
+use crate::error::Result;
+use crate::graph::{
+    build_tmap_ftyp, ceil_div, child, existing_idat_payload, invalid, normalized_existing_location,
+    one_top_level, property_index_of_kind as associated_property_index, raw_box, raw_property,
+    AUXC, AUXL, CDSC, COLR, DIMG, GRID, HVC1, HVCC, IMIR, IROT, ISPE, IT35, MIME, PIXI, TMAP,
+};
 
-const GRID: FourCC = FourCC::new(*b"grid");
-const HVC1: FourCC = FourCC::new(*b"hvc1");
-const HVCC: FourCC = FourCC::new(*b"hvcC");
-const TMAP: FourCC = FourCC::new(*b"tmap");
-const MIME: FourCC = FourCC::new(*b"mime");
-const IT35: FourCC = FourCC::new(*b"it35");
-const ISPE: FourCC = FourCC::new(*b"ispe");
-const IROT: FourCC = FourCC::new(*b"irot");
-const IMIR: FourCC = FourCC::new(*b"imir");
-const COLR: FourCC = FourCC::new(*b"colr");
-const PIXI: FourCC = FourCC::new(*b"pixi");
-const AUXC: FourCC = FourCC::new(*b"auxC");
-const DIMG: FourCC = FourCC::new(*b"dimg");
-const AUXL: FourCC = FourCC::new(*b"auxl");
-const CDSC: FourCC = FourCC::new(*b"cdsc");
+fn append_property(output: &mut Vec<u8>, next_index: &mut u16, raw: &[u8]) -> Result<u16> {
+    crate::graph::append_property(output, next_index, raw, "native HEIF")
+}
+
+fn make_grid_payload(rows: u32, columns: u32, width: u32, height: u32) -> Result<Vec<u8>> {
+    crate::graph::make_grid_payload(rows, columns, width, height, "native HEIF")
+}
+
+fn ensure_u32(value: u64, context: &str) -> Result<()> {
+    crate::graph::ensure_u32(value, context, "the current 32-bit iloc contract")
+}
 
 const ISO_21496_AUX_TYPE: &[u8] = b"urn:iso:std:iso:ts:21496:-1\0";
 const HDRGM_XMP_ITEM_NAME: &[u8] = b"hdrgm-xmp";
@@ -65,42 +66,9 @@ pub struct HdrGainMapProfile {
 /// HDR metadata carriers to write for the derived HDR image.
 #[derive(Debug, Clone, Copy)]
 pub struct HdrMetadataAssembly<'a> {
+    /// Optional derived-image declarations written into the property container.
     pub static_metadata: &'a HdrStaticMetadata,
     pub registered_metadata: Option<&'a xdremux_metadata::RegisteredHdrMetadata>,
-}
-
-fn invalid(message: impl Into<String>) -> HeifError {
-    HeifError::invalid(message)
-}
-
-fn raw_box<'a>(source: &'a [u8], header: &BoxHeader, context: &str) -> Result<&'a [u8]> {
-    source
-        .get(header.box_range())
-        .ok_or_else(|| invalid(format!("{context} box is outside source")))
-}
-
-fn raw_property<'a>(source: &'a [u8], property: &PropertyInfo) -> Result<&'a [u8]> {
-    source
-        .get(property.box_range.clone())
-        .ok_or_else(|| invalid(format!("property {} is outside source", property.index)))
-}
-
-fn one_top_level<'a>(boxes: &'a [BoxHeader], kind: FourCC, context: &str) -> Result<&'a BoxHeader> {
-    let mut matches = boxes.iter().filter(|header| header.kind == kind);
-    let Some(first) = matches.next() else {
-        return Err(invalid(format!("{context} is missing")));
-    };
-    if matches.next().is_some() {
-        return Err(invalid(format!("{context} appears more than once")));
-    }
-    Ok(first)
-}
-
-fn child<'a>(children: &'a [BoxHeader], kind: FourCC, context: &str) -> Result<&'a BoxHeader> {
-    children
-        .iter()
-        .find(|header| header.kind == kind)
-        .ok_or_else(|| invalid(format!("{context}/{} is missing", kind)))
 }
 
 struct RemovedGainMapGraph {
@@ -269,13 +237,6 @@ fn canonical_gain_map_graph_ids(source: &[u8], meta: &ParsedMeta) -> Result<Remo
     })
 }
 
-fn ceil_div(value: u32, divisor: u32, context: &str) -> Result<u32> {
-    value
-        .checked_add(divisor - 1)
-        .map(|sum| sum / divisor)
-        .ok_or_else(|| invalid(format!("{context} geometry overflows")))
-}
-
 fn validate_assembly(spec: &IsoGainMapAssembly<'_>) -> Result<(u32, u32)> {
     if spec.tmap_payload.is_empty() {
         return Err(invalid(
@@ -381,22 +342,6 @@ fn validate_assembly(spec: &IsoGainMapAssembly<'_>) -> Result<(u32, u32)> {
     Ok((rows, columns))
 }
 
-fn make_grid_payload(rows: u32, columns: u32, width: u32, height: u32) -> Result<Vec<u8>> {
-    if !(1..=256).contains(&rows) || !(1..=256).contains(&columns) || width == 0 || height == 0 {
-        return Err(invalid("invalid native HEIF grid geometry"));
-    }
-    let large = width > u32::from(u16::MAX) || height > u32::from(u16::MAX);
-    let mut payload = vec![0, u8::from(large), (rows - 1) as u8, (columns - 1) as u8];
-    if large {
-        payload.extend_from_slice(&width.to_be_bytes());
-        payload.extend_from_slice(&height.to_be_bytes());
-    } else {
-        payload.extend_from_slice(&(width as u16).to_be_bytes());
-        payload.extend_from_slice(&(height as u16).to_be_bytes());
-    }
-    Ok(payload)
-}
-
 fn make_auxc_box() -> Result<Vec<u8>> {
     Ok(make_full_box(AUXC, 0, 0, ISO_21496_AUX_TYPE)?)
 }
@@ -444,57 +389,6 @@ fn make_mime_infe_box(item_id: u32, flags: u32) -> Result<Vec<u8>> {
     Ok(make_full_box(INFE, version, flags, &payload)?)
 }
 
-fn associated_property_index(meta: &ParsedMeta, item_id: u32, kind: FourCC) -> Option<u16> {
-    let entry = meta
-        .ipma
-        .entries
-        .iter()
-        .find(|entry| entry.item_id == item_id)?;
-    entry.associations.iter().find_map(|association| {
-        meta.properties
-            .iter()
-            .find(|property| property.index == u32::from(association.property_index))
-            .filter(|property| property.kind == kind)
-            .map(|_| association.property_index)
-    })
-}
-
-fn append_property(output: &mut Vec<u8>, next_index: &mut u16, raw: &[u8]) -> Result<u16> {
-    if *next_index == 0 || *next_index > 0x7fff {
-        return Err(invalid("native HEIF property index exceeds 15 bits"));
-    }
-    let index = *next_index;
-    output.extend_from_slice(raw);
-    *next_index = next_index
-        .checked_add(1)
-        .ok_or_else(|| invalid("native HEIF property index overflows"))?;
-    Ok(index)
-}
-
-fn build_ftyp(source: &[u8], ftyp: &BoxHeader) -> Result<Vec<u8>> {
-    let payload = source
-        .get(ftyp.payload_range())
-        .ok_or_else(|| invalid("ftyp payload is outside source"))?;
-    if payload.len() < 8 || (payload.len() - 8) % 4 != 0 {
-        return Err(invalid("ftyp payload has invalid brand layout"));
-    }
-    let mut output_payload = payload[..8].to_vec();
-    let mut brands: Vec<[u8; 4]> =
-        [*b"mif1", *b"tmap", *b"MiHE", *b"miaf", *b"MiHB", *b"heic"].to_vec();
-    let (source_brands, remainder) = payload[8..].as_chunks::<4>();
-    debug_assert!(remainder.is_empty());
-    for brand in source_brands {
-        if !brands.contains(brand) {
-            brands.push(*brand);
-        }
-    }
-    for brand in brands {
-        output_payload.extend_from_slice(&brand);
-    }
-    Ok(make_box(FTYP, &output_payload)?)
-}
-
-/// Optional derived-image declarations written into the property container.
 #[derive(Debug, Clone, Copy, Default)]
 struct IprpOptions<'a> {
     alternate_icc: Option<&'a [u8]>,
@@ -994,65 +888,6 @@ fn build_iref(meta: &ParsedMeta, graph: AssemblyGraph<'_>) -> Result<Vec<u8>> {
     Ok(make_iref_box(version, &entries)?)
 }
 
-fn existing_idat_payload<'a>(source: &'a [u8], meta: &ParsedMeta) -> Result<&'a [u8]> {
-    match meta.idat.as_ref() {
-        Some(idat) => source
-            .get(idat.payload_range())
-            .ok_or_else(|| invalid("source idat payload is outside source")),
-        None => Ok(&[]),
-    }
-}
-
-fn normalized_existing_location(entry: &IlocEntry, placeholder: bool) -> Result<IlocEntry> {
-    if entry.data_reference_index != 0 {
-        return Err(invalid(format!(
-            "item {} uses unsupported data_reference_index {}",
-            entry.item_id, entry.data_reference_index
-        )));
-    }
-    if !matches!(entry.construction_method, 0 | 1) {
-        return Err(invalid(format!(
-            "item {} uses unsupported construction_method {}",
-            entry.item_id, entry.construction_method
-        )));
-    }
-    let mut extents = Vec::with_capacity(entry.extents.len());
-    for extent in &entry.extents {
-        if extent.index.unwrap_or(0) != 0 {
-            return Err(invalid(format!(
-                "item {} uses unsupported non-zero extent_index",
-                entry.item_id
-            )));
-        }
-        let offset = if placeholder && entry.construction_method == 0 {
-            0
-        } else {
-            entry.resolved_extent_offset(extent)?
-        };
-        extents.push(IlocExtent {
-            index: None,
-            offset,
-            length: extent.length,
-        });
-    }
-    Ok(IlocEntry {
-        item_id: entry.item_id,
-        construction_method: entry.construction_method,
-        data_reference_index: 0,
-        base_offset: 0,
-        extents,
-    })
-}
-
-fn ensure_u32(value: u64, context: &str) -> Result<()> {
-    if value > u64::from(u32::MAX) {
-        return Err(invalid(format!(
-            "{context} exceeds the current 32-bit iloc contract"
-        )));
-    }
-    Ok(())
-}
-
 #[derive(Debug, Clone, Copy)]
 struct AssemblyItemIds<'a> {
     tile_ids: &'a [u32],
@@ -1480,7 +1315,7 @@ pub fn assemble_iso_gain_map_heif(
         &idat,
     )?;
 
-    let ftyp_part = build_ftyp(source, ftyp)?;
+    let ftyp_part = build_tmap_ftyp(source, ftyp, true)?;
     let original_mdat_payload = source
         .get(mdat.payload_range())
         .ok_or_else(|| invalid("source mdat payload is outside source"))?;
@@ -1612,7 +1447,7 @@ pub fn assemble_iso_gain_map_heif(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xdremux_format::isobmff::{parse_irot_quarter_turns, parse_ispe_dimensions};
+    use xdremux_format::isobmff::{parse_irot_quarter_turns, parse_ispe_dimensions, PropertyInfo};
 
     #[test]
     fn portrait_tmap_uses_display_dimensions_without_repeating_primary_rotation() {

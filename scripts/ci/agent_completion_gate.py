@@ -329,6 +329,26 @@ def verify_receipt(arguments: argparse.Namespace) -> int:
         and set(builtins) == required_builtins
         and all(value is True for value in builtins.values())
     )
+    if helper := os.environ.get("XDREMUX_RECEIPT_VERIFY"):
+        # JSON can contain Python surrogateescape path strings. Transport those
+        # paths as their exact filesystem bytes instead of lossy Unicode.
+        receipt_paths = receipt.get("changed_files")
+        paths_hex = ([os.fsencode(path).hex() for path in receipt_paths]
+                     if isinstance(receipt_paths, list)
+                     and all(isinstance(path, str) for path in receipt_paths) else None)
+        packet = {key: receipt.get(key) for key in
+                  ("schema_version", "passed", "head_commit", "base_commit", "builtins")}
+        packet["changed_files_hex"] = paths_hex
+        packet["checks"] = ([{"passed": check.get("passed")} for check in checks]
+                            if isinstance(checks, list)
+                            and all(isinstance(check, dict) for check in checks) else None)
+        observed = subprocess.run([helper], cwd=repo, input=json.dumps(packet),
+                                  text=True, capture_output=True, check=False, timeout=60)
+        if observed.returncode != (0 if valid else 1):
+            print("FAIL Rust/Python completion receipt verification disagrees", file=sys.stderr)
+            print(observed.stdout + observed.stderr, file=sys.stderr)
+            return 1
+        print(observed.stdout, end="")
     if not valid:
         print("FAIL receipt is stale, incomplete, failed, or does not match the current clean HEAD")
         return 1

@@ -6,7 +6,8 @@ use xdremux_format::isobmff::{
 };
 use xdremux_format::FourCC;
 
-use crate::error::{HeifError, Result};
+use crate::error::Result;
+use crate::graph::invalid;
 
 const STYLE_URI: &[u8] = b"tag:apple.com,2023:photo:metadata:styles\0";
 const LINEAR_URI: &[u8] = b"tag:apple.com,2023:photo:aux:linearthumbnail\0";
@@ -99,10 +100,6 @@ pub struct StyleReconstructionResources {
     pub metadata_item_id: u32,
     pub linear_thumbnail_item_id: u32,
     pub delta_map_item_id: u32,
-}
-
-fn invalid(message: impl Into<String>) -> HeifError {
-    HeifError::invalid(message)
 }
 
 fn unique(mut ids: impl Iterator<Item = u32>, context: &str) -> Result<u32> {

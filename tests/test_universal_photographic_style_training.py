@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -52,8 +53,11 @@ class UniversalPhotographicStyleTrainingTests(unittest.TestCase):
 
     def test_published_coreml_package_has_recorded_file_identities(self) -> None:
         root = (
-            Path(__file__).resolve().parents[1]
-            / "research" / "oppo_styles" / "models"
+            Path(os.environ.get(
+                "XDREMUX_RESEARCH_MODELS",
+                str(Path(__file__).resolve().parents[1] / "archive" / "research-models"
+                    / "research" / "oppo_styles" / "models"),
+            ))
             / "UniversalPhotographicStyleStateNet.mlpackage"
         )
         expected = {

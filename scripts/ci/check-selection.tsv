@@ -1,0 +1,52 @@
+# A job name and one case-sensitive Git path glob, separated by a tab.
+
+common	.github/workflows/research.yml
+common	.github/actions/setup-rust-ci/**
+common	scripts/ci/select_checks.py
+common	tests/validation/test_ci_selection.py
+common	scripts/ci/check-selection.tsv
+common	scripts/ci/rust/**
+
+portable-evidence	tests/**
+portable-evidence	research/**
+portable-evidence	scripts/**
+portable-evidence	xdremux_py/**
+portable-evidence	model_adapters/**
+portable-evidence	pyproject.toml
+portable-evidence	.gitignore
+
+video-carrier	research/video_styles/**
+video-carrier	tests/test_video_style*.py
+
+coreml-candidate	research/oppo_styles/CoreMLProbe.swift
+coreml-candidate	research/oppo_styles/models/**
+coreml-candidate	research/texture_styles/oracle.py
+coreml-candidate	research/texture_styles/sparse.py
+coreml-candidate	tests/test_texture_sparse_lowering.py
+coreml-candidate	tests/test_texture_evidence_provenance.py
+
+texture-probe-build	research/texture_styles/**
+texture-probe-build	tests/test_texture_research_probe.py
+
+styles-version-control	scripts/apple/check_styles_version_hypothesis.sh
+styles-version-control	research/oppo_styles/tools/probe_style_version.py
+styles-version-control	tests/test_style_version_probe.py
+
+style-tone-response	scripts/apple/run_style_tone_sweep.sh
+style-tone-response	scripts/apple/check_style_tone_response.py
+style-tone-response	scripts/apple/check_rust_style_consumer.sh
+style-tone-response	tests/test_style_tone_response.py
+style-tone-response	research/oppo_styles/tools/measure_style_editor_response.py
+
+system-heif-hdr-api	scripts/apple/probe_system_heif_hdr_api.sh
+system-heif-hdr-api	scripts/apple/measure_system_heif_hdr.sh
+system-heif-hdr-api	scripts/apple/score_system_hdr_tone.py
+system-heif-hdr-api	scripts/apple/check_system_hdr_tone_equivalence.py
+system-heif-hdr-api	crates/xdremux-cli/examples/score_system_hdr_tone.rs
+system-heif-hdr-api	tests/test_style_tone_response.py
+system-heif-hdr-api	crates/xdremux-runtime/tests/system_heif_hdr.rs
+
+pvt-native-import	scripts/apple/pvt_native_import/**
+pvt-native-import	tests/test_pvt*.py
+pvt-native-import	tests/fixtures/pvt_boot_status/**
+pvt-native-import	crates/xdremux-cli/examples/pvt_boot_status.rs

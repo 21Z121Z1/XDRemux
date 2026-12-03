@@ -16,8 +16,11 @@ xdremux-runtime = { path = "../xdremux-runtime" }
 xdremux-source = { path = "../xdremux-source" }
 
 [dev-dependencies]
+half = "=2.7.1"
 jpeg-encoder = "=0.7.1"
+sha2 = "=0.11.2"
 tempfile = "=3.27.0"
+uuid = "=1.29.3"
 xdremux-codec = { path = "../xdremux-codec" }
 xdremux-container = { path = "../xdremux-container" }
 xdremux-format = { path = "../xdremux-format" }
