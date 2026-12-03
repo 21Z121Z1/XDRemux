@@ -19,6 +19,7 @@ DEPTH_SHA256 = "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c
 SELFIE_SHA256 = "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0"
 RVM_SHA256 = "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828"
 PPHUMANSEG_SHA256 = "552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24"
+U2NET_SKY_SHA256 = "ab9c34c64c3d821220a2886a4a06da4642ffa14d5b30e8d5339056a089aa1d39"
 EASYPORTRAIT_SHA256 = "d3d2172f6fd2c97660a1c0c7f5f8480626eafcb902ba3f56f065bd1f5f1d9bdc"
 SIGLIP_SHA256 = "6f4f2d66dac783d6a72204961df627789fc559c98ab76f8ea36c4f6b1ba89058"
 SIGLIP_TOKENIZER_SHA256 = "4a17c975210be5ab4c36b47d8dae4eefb866dbfb1e676e394aad85dc30a3ae08"
@@ -39,6 +40,7 @@ class InferenceOptions:
     threads: int
     human_attributes: bool
     person_model: str
+    sky_model: str
     scene_classifier: bool
     eyeglasses: bool
     teeth: bool
@@ -49,9 +51,9 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def load_preview(encoded: bytes, *, display_upright: bool = True) -> Image.Image:
+def load_preview(encoded: bytes) -> Image.Image:
     with Image.open(io.BytesIO(encoded)) as image:
-        preview = ImageOps.exif_transpose(image) if display_upright else image.copy()
+        preview = ImageOps.exif_transpose(image)
         if preview.mode != "RGB":
             raise ValueError("provide an RGB SDR preview of the source photo")
         profile = preview.info.get("icc_profile")
@@ -186,6 +188,16 @@ def pphumanseg_person(model: Path, preview: Image.Image, threads: int) -> np.nda
     return result[0, 1]
 
 
+def u2net_sky(model: Path, preview: Image.Image, threads: int) -> np.ndarray:
+    session = onnx_session(model, U2NET_SKY_SHA256, threads)
+    tensor = imagenet_tensor(preview, (320, 320), Image.Resampling.BILINEAR)
+    result, = session.run(["1959"], {"input.1": tensor})
+    if (result.shape != (1, 1, 320, 320) or not np.isfinite(result).all()
+            or np.any((result < 0) | (result > 1))):
+        raise ValueError(f"invalid U²-Net sky probabilities: {result.shape}")
+    return result[0, 0]
+
+
 def easyportrait_teeth(model: Path, preview: Image.Image, threads: int) -> np.ndarray:
     resized = preview.resize((1024, 1024), Image.Resampling.BILINEAR)
     bgr = np.asarray(resized, dtype=np.float32)[:, :, ::-1]
@@ -253,22 +265,32 @@ def save_observations(photo: Path, output: Path, options: InferenceOptions) -> N
     preview = load_preview(encoded)
     grid = fitted_size(*preview.size, 1024)
     models, threads = options.models, options.threads
-    logits = inference(
-        models / "segmentation.onnx", SEGMENTATION_SHA256, preview, (512, 512),
-        Image.Resampling.BILINEAR, "logits", threads,
-    )
-    if logits.shape != (150, 128, 128):
-        raise ValueError(f"unexpected ADE20K logits shape: {logits.shape}")
-    weights = np.exp(logits - logits.max(axis=0))
-    mass = weights.sum(axis=0)
-    probabilities = {role: weights[index] / mass for role, index in ADE_ROLES.items()}
-    model_hashes = {"segmentation": SEGMENTATION_SHA256, "depth": DEPTH_SHA256}
+    probabilities = {}
+    model_hashes = {"depth": DEPTH_SHA256}
+    segformer_roles = [
+        role for role, producer in (("person", options.person_model), ("sky", options.sky_model))
+        if producer == "segformer"
+    ]
+    if segformer_roles:
+        logits = inference(
+            models / "segmentation.onnx", SEGMENTATION_SHA256, preview, (512, 512),
+            Image.Resampling.BILINEAR, "logits", threads,
+        )
+        if logits.shape != (150, 128, 128):
+            raise ValueError(f"unexpected ADE20K logits shape: {logits.shape}")
+        weights = np.exp(logits - logits.max(axis=0))
+        mass = weights.sum(axis=0)
+        probabilities.update({role: weights[ADE_ROLES[role]] / mass for role in segformer_roles})
+        model_hashes["segmentation"] = SEGMENTATION_SHA256
     if options.person_model == "rvm":
         probabilities["person"] = rvm_person_alpha(models / "person_rvm.onnx", preview, grid, threads)
         model_hashes["person"] = RVM_SHA256
     elif options.person_model == "pphumanseg":
         probabilities["person"] = pphumanseg_person(models / "person-pphumanseg.onnx", preview, threads)
         model_hashes["person"] = PPHUMANSEG_SHA256
+    if options.sky_model == "u2net":
+        probabilities["sky"] = u2net_sky(models / "sky-u2net.onnx", preview, threads)
+        model_hashes["sky"] = U2NET_SKY_SHA256
     if options.human_attributes:
         probabilities.update(selfie_probabilities(
             models / "selfie_multiclass.tflite", preview, grid,
@@ -435,6 +457,7 @@ def main() -> None:
     parser.add_argument("--human-attributes", action="store_true",
                         help="also estimate hair and skin with MediaPipe")
     parser.add_argument("--person-model", choices=("segformer", "rvm", "pphumanseg"), default="segformer")
+    parser.add_argument("--sky-model", choices=("segformer", "u2net"), default="segformer")
     parser.add_argument("--scene-classifier", action="store_true", help="also record SigLIP scene logits")
     parser.add_argument("--eyeglasses", action="store_true", help="enable the research face parser")
     parser.add_argument("--teeth", action="store_true", help="also estimate teeth with EasyPortrait")
@@ -450,9 +473,14 @@ def main() -> None:
     if (args.styles_candidate or args.portrait_candidate) and args.heif_writer is None:
         parser.error("candidate generation requires --heif-writer")
     options = InferenceOptions(
-        args.models, args.threads, args.human_attributes or args.styles_candidate or args.portrait_candidate,
-        args.person_model, args.scene_classifier or args.styles_candidate,
-        args.eyeglasses, args.teeth or args.portrait_candidate,
+        models=args.models,
+        threads=args.threads,
+        human_attributes=args.human_attributes or args.styles_candidate or args.portrait_candidate,
+        person_model=args.person_model,
+        sky_model=args.sky_model,
+        scene_classifier=args.scene_classifier or args.styles_candidate,
+        eyeglasses=args.eyeglasses,
+        teeth=args.teeth or args.portrait_candidate,
     )
     if args.heif_writer:
         build_heif_candidate(args.photo, args.output, args.heif_writer, options, args.styles_candidate,

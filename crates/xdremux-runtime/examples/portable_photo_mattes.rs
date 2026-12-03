@@ -265,9 +265,11 @@ fn portrait_carrier(source: &[u8], directory: &Path) -> Result<()> {
 }
 
 fn assemble_portrait(source: &[u8], directory: &Path, output: &Path) -> Result<()> {
+    let disparity_heif = fs::read(directory.join("disparity.heic"))?;
+    let geometry = xdremux_heif::primary_coded_geometry(&disparity_heif)?;
     let (bytes, depth_id) = xdremux_heif::attach_portable_portrait_disparity(
         source,
-        &fs::read(directory.join("disparity.heic"))?,
+        &disparity_heif,
         &fs::read(directory.join("disparity.xmp"))?,
     )?;
     if validate_gain_map_semantics(source)? != validate_gain_map_semantics(&bytes)?
@@ -281,6 +283,7 @@ fn assemble_portrait(source: &[u8], directory: &Path, output: &Path) -> Result<(
     let expected = fs::read(directory.join("disparity.l8"))?;
     let observed = LibHeifProvider::new().decode_coded_item_normalized(&bytes, depth_id, 1)?;
     if observed.bit_depth != 8
+        || (observed.width, observed.height) != (geometry.width, geometry.height)
         || observed.samples.len() != expected.len()
         || !observed
             .samples

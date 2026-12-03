@@ -24,6 +24,8 @@ The optional `--person-model rvm` pass tests Robust Video Matting's MobileNetV3 
 
 Use `--person-model pphumanseg` with the [pinned Apache-2.0 OpenCV Zoo graph](https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/human_segmentation_pphumanseg/human_segmentation_pphumanseg_2023mar.onnx) as `person-pphumanseg.onnx` to compare PP-HumanSeg. It marked 4.398% of the Samsung photo and 35.149% of the plush-octopus preview as person foreground. Keep its weights outside the repository. [OpenCV Zoo model card](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/human_segmentation_pphumanseg)
 
+Use `--sky-model u2net` with the [pinned MIT-licensed U²-Net export](https://huggingface.co/JianyuanWang/skyseg/resolve/3ba8c6df1d9ba9ff26f637c7ba9568ac11a9aa7f/skyseg.onnx) as `sky-u2net.onnx`. The probe keeps the graph's foreground probabilities. On the Xiaomi photo, it marked 18.904% of pixels as sky with 0.858 IoU against SegFormer. Both produced no sky foreground on the indoor Samsung control. Selecting both alternate providers uses only their checkpoints for person and sky. [Upstream U²-Net sky project](https://github.com/xiongzhu666/Sky-Segmentation-and-Post-processing)
+
 To evaluate scene classification, install `tokenizers` and use `--scene-classifier`. Save the [pinned SigLIP int8 graph](https://huggingface.co/onnx-community/siglip-base-patch16-224-ONNX/resolve/9f0328bdd0eb4f62d0f6c10625f43d882b32102b/onnx/model_int8.onnx) and [pinned tokenizer](https://huggingface.co/Xenova/siglip-base-patch16-224/resolve/4649052661e53c7000355844105f8a1792088239/tokenizer.json) as `siglip.onnx` and `siglip-tokenizer.json`. The manifest records logits for food, sunset, indoor and outdoor prompts. The highest logits matched the known indoor Samsung and outdoor Xiaomi scenes. Their sigmoid scores were below 0.0001, outside the range of the current Vision cutoffs. Scene confidence calibration requires paired observations.
 
 The optional `--eyeglasses` experiment uses a BlazeFace [short-range detector](https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite) as `face-detector.tflite` and the [pinned face parsing model](https://huggingface.co/jonathandinu/face-parsing/resolve/a99b26503a09c8cc0de4aad7057d39ac9224979e/onnx/model_quantized.onnx) as `face-parsing.onnx`. It projects each face crop's eyeglasses probabilities into the photo's display grid. The parser's terms limit it to non-commercial research and education. [Parser terms](https://huggingface.co/jonathandinu/face-parsing/blob/a99b26503a09c8cc0de4aad7057d39ac9224979e/README.md)
@@ -65,6 +67,8 @@ For a supported base-space HDR gain map, Rust reconstructs the scene at its comp
 
 Linux produced valid candidates for OPPO `lhdr-v2-01.heic` and `lhdr-v2-02.heic`, with different property list and thumbnail hashes. The respective thumbnails were 1024 × 878 and 694 × 1024. The manifest contains the hashes, provisional scene scores, and software codec facts. The native check also passes the written property list to the Apple framework for key-1 readback. Photos editing requires device evidence.
 
+The Windows research job runs both HEIF candidate commands on the same public OPPO fixtures with the package's portable HEVC dependencies and software Main 10 encoder. It keeps the JSON observations and checks both final HEIFs with the Rust CLI.
+
 ## Linux observations
 
 ONNX Runtime 1.32.0 CPU produced all three resources for each of these public fixtures. The foreground values below are the fraction of mask pixels at or above 128 of 255. They describe model output on a few photos.
@@ -85,7 +89,7 @@ The end-to-end HEIF command used the public OPPO `lhdr-v2-02.heic` fixture. The 
 
 ## Compare with recorded OPPO disparity
 
-The comparison decodes the original, unblurred OPPO JPEG and the producer's depth plane in coded coordinates. It uses XDRemux's existing rank-to-disparity and focus calculations as the reference. The report also records the selected focus disparity and the digest of the generated focus XMP. A positive Spearman coefficient measures depth ordering. The affine fit uses alternating 64-pixel blocks on the same photo and reports the error on the other blocks.
+The comparison infers depth on the upright, unblurred OPPO JPEG and maps the result back to coded coordinates to align it with recorded disparity. It uses XDRemux's existing rank-to-disparity and focus calculations as the reference. The report also records the selected focus disparity and the digest of the generated focus XMP. A positive Spearman coefficient measures depth ordering. The affine fit uses alternating 64-pixel blocks on the same photo and reports the error on the other blocks.
 
 ```sh
 python -m research.portable_photo.compare_depth \
@@ -96,10 +100,12 @@ python -m research.portable_photo.compare_depth \
 
 | Public OPPO Portrait fixture | Spearman | Fitted slope | Held-out MAE as fraction of disparity span |
 | --- | ---: | ---: | ---: |
-| `uhdr-portrait-01.heic` | 0.921 | 0.227 | 7.30% |
-| `uhdr-portrait-02.heic` | 0.965 | 0.144 | 5.19% |
+| `uhdr-portrait-01.heic` | 0.950 | 0.216 | 6.55% |
+| `uhdr-portrait-02.heic` | 0.976 | 0.142 | 5.37% |
 
 The per-photo fits use the recorded disparity to compute scale and offset. A source without producer calibration requires independent evidence before exporting disparity or focus from the model.
+
+To measure whether metric depth can help, pass both Portrait fixtures and add `--metric-depth-model /path/to/depth-metric-indoor.onnx`. Save the [pinned indoor metric graph](https://huggingface.co/k-okada/depth-anything-v2-metric-small-onnx/resolve/5494458701c7274fa82af484e2f2d226c948b54d/depth_anything_v2_metric_hypersim_vits_518.onnx) under that name. The inverse-meter output had rank correlations of 0.950 and 0.929. Fitting its scale and offset on one photo gave transfer errors of 12.74% and 13.04% of the other photo's observed disparity range. Those results support keeping captured disparity and focus for both samples. [Metric model owner](https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-Hypersim-Small)
 
 ## Generate a Portable OPPO Portrait candidate
 
