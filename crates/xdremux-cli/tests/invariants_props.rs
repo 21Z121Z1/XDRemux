@@ -26,13 +26,16 @@ fn cli_help_preserves_commands_options_and_localized_descriptions() {
                 "help for {base_args:?} ({lang}) must exit 0; stderr={}",
                 String::from_utf8_lossy(&stderr)
             );
+            assert!(stderr.is_empty(), "{base_args:?} ({lang}): {stderr:?}");
             let out = String::from_utf8(stdout).unwrap();
+            // Clap strips terminal periods from doc comments and may wrap help.
+            let normalized = out.split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(out.contains("--help"));
             assert!(out.contains("--lang"));
             let description = match (base_args[0], lang) {
                 ("--help", "en") => "Convert and inspect ProXDR and Motion Photo assets",
                 ("--help", _) => "转换和检查 ProXDR 与 Motion Photo 资源",
-                ("inspect", "en") => "Inspect one input without converting it.",
+                ("inspect", "en") => "Inspect one input without converting it",
                 ("inspect", _) => "检查一个输入文件，不进行转换。",
                 ("convert", "en") => "Convert one supported source",
                 ("convert", _) => "转换一个支持的输入文件。",
@@ -48,7 +51,10 @@ fn cli_help_preserves_commands_options_and_localized_descriptions() {
                 ("reconstruct-styles", _) => "重建相对场景 HDR",
                 _ => unreachable!(),
             };
-            assert!(out.contains(description), "missing description: {description}");
+            assert!(
+                normalized.contains(description),
+                "missing description: {description}; {base_args:?} ({lang}):\n{out}"
+            );
             if base_args[0] == "convert" {
                 for option in [
                     "--input",

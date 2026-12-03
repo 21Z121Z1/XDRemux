@@ -208,11 +208,10 @@ fn maker_identifier_range(note: &[u8], identifier: &[u8]) -> Range<usize> {
 fn mask_still_identifier(still: &mut [u8], identifier: &[u8]) {
     let top = parse_boxes(still, 0..still.len()).unwrap();
     let meta = parse_meta_box(still, one_box(&top, b"meta")).unwrap();
-    let mut exif = meta
-        .iinf
-        .entries
-        .iter()
-        .filter(|item| item.item_type.is_some_and(|kind| kind.as_bytes() == b"Exif"));
+    let mut exif = meta.iinf.entries.iter().filter(|item| {
+        item.item_type
+            .is_some_and(|kind| kind.as_bytes() == b"Exif")
+    });
     let item = exif.next().expect("missing Exif item");
     assert!(exif.next().is_none(), "duplicate Exif item");
     let mut entries = meta
@@ -280,7 +279,10 @@ fn mask_movie_identifier(movie: &mut [u8], identifier: &[u8]) {
             && &movie[key.payload_range()] == b"com.apple.quicktime.content.identifier"
     });
     let (index, _) = matching.next().expect("missing content identifier key");
-    assert!(matching.next().is_none(), "duplicate content identifier key");
+    assert!(
+        matching.next().is_none(),
+        "duplicate content identifier key"
+    );
     let key = u32::try_from(index + 1).unwrap().to_be_bytes();
     let items = parse_boxes(movie, ilst.payload_range()).unwrap();
     let item = one_box(&items, &key);
