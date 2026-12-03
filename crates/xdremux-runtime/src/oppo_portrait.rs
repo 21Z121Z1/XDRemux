@@ -411,13 +411,19 @@ pub struct PortableOppoPortrait {
     pub disparity_heif: Vec<u8>,
     pub disparity_xmp: Vec<u8>,
     pub disparity_samples: xdremux_codec::Raster8,
+    pub disparity_range: [f32; 2],
     pub max_disparity_error: f32,
     pub focus_xmp: Vec<u8>,
 }
 
-fn prepare_disparity_storage(
-    payload: &AppleAuxiliaryPayload,
-) -> Result<(xdremux_codec::Raster8, Vec<u8>, f32)> {
+struct DisparityStorage {
+    samples: xdremux_codec::Raster8,
+    xmp: Vec<u8>,
+    bounds: [f32; 2],
+    max_error: f32,
+}
+
+fn prepare_disparity_storage(payload: &AppleAuxiliaryPayload) -> Result<DisparityStorage> {
     use std::fmt::Write as _;
     use xdremux_codec::{Raster8, RasterPixelFormat};
     use xdremux_engine::AppleMetadataValue;
@@ -499,7 +505,12 @@ fn prepare_disparity_storage(
         write!(xmp, "</{name}>").expect("formatting into String");
     }
     xmp.push_str("</rdf:Description></rdf:RDF></x:xmpmeta>");
-    Ok((raster, xmp.into_bytes(), max_error))
+    Ok(DisparityStorage {
+        samples: raster,
+        xmp: xmp.into_bytes(),
+        bounds: [min, max],
+        max_error,
+    })
 }
 
 fn add_focus_to_generated_hdr_xmp(hdr: Vec<u8>, focus: &[u8]) -> Result<Vec<u8>> {
@@ -678,17 +689,17 @@ pub fn prepare_portable_oppo_portrait(input: &[u8]) -> Result<PortableOppoPortra
         crate::live_photo::assemble_jpeg_gain_map(&jpeg, &provider, &base, &gain, |hdr| {
             add_focus_to_generated_hdr_xmp(hdr, &focus_xmp)
         })?;
-    let (disparity_samples, disparity_xmp, max_disparity_error) =
-        prepare_disparity_storage(&disparity)?;
+    let storage = prepare_disparity_storage(&disparity)?;
     let disparity_heif = provider
-        .encode_lossless_matte_heif(&disparity_samples)
+        .encode_lossless_matte_heif(&storage.samples)
         .map_err(|error| RuntimeError::external(CONTEXT, error))?;
     Ok(PortableOppoPortrait {
         carrier,
         disparity_heif,
-        disparity_xmp,
-        disparity_samples,
-        max_disparity_error,
+        disparity_xmp: storage.xmp,
+        disparity_samples: storage.samples,
+        disparity_range: storage.bounds,
+        max_disparity_error: storage.max_error,
         focus_xmp,
     })
 }
@@ -1067,10 +1078,11 @@ mod tests {
                 value: AppleMetadataValue::Numbers(vec![20.0, 0.0]),
             }],
         };
-        let (raster, descriptor, error) = prepare_disparity_storage(&payload).unwrap();
-        assert_eq!(raster.data, [0, 128, 255]);
-        assert!((error - 0.5 / 510.0).abs() < 1e-7);
-        let descriptor = std::str::from_utf8(&descriptor).unwrap();
+        let storage = prepare_disparity_storage(&payload).unwrap();
+        assert_eq!(storage.samples.data, [0, 128, 255]);
+        assert_eq!(storage.bounds, [0.5, 1.0]);
+        assert!((storage.max_error - 0.5 / 510.0).abs() < 1e-7);
+        let descriptor = std::str::from_utf8(&storage.xmp).unwrap();
         assert!(descriptor.contains("<apdi:FloatMinValue>0.5</apdi:FloatMinValue>"));
         assert!(descriptor.contains("<apdi:FloatMaxValue>1</apdi:FloatMaxValue>"));
         assert!(descriptor.contains("<rdf:Seq><rdf:li>20</rdf:li><rdf:li>0</rdf:li></rdf:Seq>"));

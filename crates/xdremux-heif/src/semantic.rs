@@ -1594,11 +1594,49 @@ pub struct PortableSemanticAssembly {
 
 const DISPARITY_AUXILIARY_TYPE: &str = "urn:mpeg:hevc:2015:auxid:2";
 
+fn disparity_auxiliary_subtype(bounds: [f32; 2]) -> Result<[u8; 21]> {
+    if !bounds.iter().all(|value| value.is_finite()) || bounds[0] >= bounds[1] {
+        return Err(invalid("portable disparity bounds are invalid"));
+    }
+    // HEVC depth_representation_info. The flags select d_min and d_max,
+    // followed by uniform disparity and reference view zero.
+    let mut payload = 0x35_u128;
+    for value in bounds {
+        let bits = value.to_bits();
+        let exponent = if value == 0.0 {
+            0
+        } else {
+            ((bits >> 23) & 0xff) as i16 - 127 + 31
+        };
+        let fraction = bits & 0x7f_ffff;
+        if (value != 0.0 && !(1..127).contains(&exponent)) || fraction & 0x7f != 0 {
+            return Err(invalid(
+                "portable disparity bounds exceed subtype precision",
+            ));
+        }
+        // Sign (1), biased exponent (7), mantissa length minus one (5),
+        // and the exact Float16 fraction in a 16-bit mantissa field.
+        let element =
+            ((bits >> 31) << 28) | ((exponent as u32) << 21) | (15 << 16) | (fraction >> 7);
+        payload = (payload << 29) | u128::from(element);
+    }
+    // Align the payload after its stop bit. The auxC subtype is an array
+    // containing one length-prefixed prefix SEI NAL unit.
+    let payload = ((payload << 6) | 0b100000).to_be_bytes();
+    let mut subtype = [0_u8; 21];
+    subtype[..4].copy_from_slice(&17_u32.to_be_bytes());
+    subtype[4..8].copy_from_slice(&13_u32.to_be_bytes());
+    subtype[8..12].copy_from_slice(&[0x4e, 1, 177, 9]);
+    subtype[12..].copy_from_slice(&payload[7..]);
+    Ok(subtype)
+}
+
 fn portable_matte_properties(
     matte: &[u8],
     codec: &Graph,
     properties: &mut Vec<Vec<u8>>,
     auxiliary_type: &str,
+    subtype: &[u8],
     transforms: &[Vec<u8>],
 ) -> Result<Vec<IpmaAssociation>> {
     use xdremux_format::{parse_hvcc_profile, ChromaSampling};
@@ -1667,7 +1705,7 @@ fn portable_matte_properties(
     for transform in transforms {
         add(transform, true)?;
     }
-    let uri = [auxiliary_type.as_bytes(), b"\0"].concat();
+    let uri = [auxiliary_type.as_bytes(), b"\0", subtype].concat();
     add(
         &xdremux_format::isobmff::make_full_box(AUXC, 0, 0, &uri)?,
         true,
@@ -1692,12 +1730,17 @@ pub fn attach_portable_portrait_disparity(
     source_data: &[u8],
     disparity_heif: &[u8],
     disparity_xmp: &[u8],
+    bounds: [f32; 2],
 ) -> Result<(Vec<u8>, u32)> {
     if disparity_xmp.is_empty() {
         return Err(invalid("portable disparity requires an XMP descriptor"));
     }
-    let (assembly, disparity_id) =
-        attach_portable_auxiliaries(source_data, &[], Some((disparity_heif, disparity_xmp)))?;
+    let subtype = disparity_auxiliary_subtype(bounds)?;
+    let (assembly, disparity_id) = attach_portable_auxiliaries(
+        source_data,
+        &[],
+        Some((disparity_heif, disparity_xmp, &subtype)),
+    )?;
     let disparity_id = disparity_id.ok_or_else(|| invalid("portable disparity item is missing"))?;
     Ok((assembly.bytes, disparity_id))
 }
@@ -1705,7 +1748,7 @@ pub fn attach_portable_portrait_disparity(
 fn attach_portable_auxiliaries(
     source_data: &[u8],
     mattes: &[(AppleSemanticMatteRole, &[u8])],
-    disparity: Option<(&[u8], &[u8])>,
+    disparity: Option<(&[u8], &[u8], &[u8])>,
 ) -> Result<(PortableSemanticAssembly, Option<u32>)> {
     use xdremux_format::isobmff::{make_full_box, make_infe_box};
 
@@ -1776,11 +1819,14 @@ fn attach_portable_auxiliaries(
             .unwrap_or(0),
     );
 
-    let resources = mattes
-        .iter()
-        .map(|&(role, carrier)| (Some(role), carrier, role.descriptor()))
-        .chain(disparity.map(|(carrier, descriptor)| (None, carrier, descriptor.to_vec())));
-    for (role, matte, descriptor) in resources {
+    let resources =
+        mattes
+            .iter()
+            .map(|&(role, carrier)| (Some(role), carrier, role.descriptor(), &[][..]))
+            .chain(disparity.map(|(carrier, descriptor, subtype)| {
+                (None, carrier, descriptor.to_vec(), subtype)
+            }));
+    for (role, matte, descriptor, subtype) in resources {
         let auxiliary_type = role.map_or(DISPARITY_AUXILIARY_TYPE, |role| role.auxiliary_type());
         if role.is_some_and(|role| matte_ids.contains_key(&role))
             || existing_roles.contains(auxiliary_type.as_bytes())
@@ -1839,6 +1885,7 @@ fn attach_portable_auxiliaries(
                 &codec,
                 &mut properties,
                 auxiliary_type,
+                subtype,
                 &transforms,
             )?,
         });
@@ -1966,6 +2013,20 @@ fn attach_portable_auxiliaries(
                 && reference.to_item_ids == [image]
         }) {
             return Err(invalid("portable disparity references did not round-trip"));
+        }
+        let index = property_index_of_kind(&graph.meta, image, AUXC)
+            .ok_or_else(|| invalid("portable disparity auxiliary type is missing"))?;
+        let property = graph
+            .meta
+            .properties
+            .iter()
+            .find(|property| property.index == u32::from(index))
+            .ok_or_else(|| invalid("portable disparity auxiliary type is invalid"))?;
+        let (uri, subtype) = auxiliary_type_bytes(&bytes, property)?;
+        if uri != DISPARITY_AUXILIARY_TYPE.as_bytes()
+            || disparity.is_none_or(|(_, _, expected)| subtype != expected)
+        {
+            return Err(invalid("portable disparity bounds did not round-trip"));
         }
         (vec![image], vec![descriptor])
     } else {
@@ -3458,8 +3519,9 @@ mod tests {
         let source = source.bytes();
         let descriptor = b"<xmp>recorded disparity</xmp>";
         let coded = portable_l8_carrier("coded", 32, 24);
+        let bounds = [0.5, 1.0];
         let (output, item) =
-            attach_portable_portrait_disparity(&source, &coded, descriptor).unwrap();
+            attach_portable_portrait_disparity(&source, &coded, descriptor, bounds).unwrap();
         let graph = parse_graph(&output, "portable Portrait").unwrap();
         let refs = &graph.meta.iref.as_ref().unwrap().entries;
         assert!(refs.iter().any(|entry| entry.kind == AUXL
@@ -3474,8 +3536,19 @@ mod tests {
         assert_payload(&output, item, b"coded-primary");
         assert!(property_index_of_kind(&graph.meta, item, irot).is_some());
         let upright = portable_l8_carrier("upright", 24, 32);
-        assert!(attach_portable_portrait_disparity(&source, &upright, descriptor).is_err());
-        assert!(attach_portable_portrait_disparity(&output, &coded, descriptor).is_err());
+        assert!(attach_portable_portrait_disparity(&source, &upright, descriptor, bounds).is_err());
+        assert!(attach_portable_portrait_disparity(&output, &coded, descriptor, bounds).is_err());
+    }
+
+    #[test]
+    fn disparity_subtype_matches_a_native_uniform_disparity_range() {
+        assert_eq!(
+            disparity_auxiliary_subtype([1.498_046_9, 4.382_812_5]).unwrap(),
+            [
+                0x00, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x0d, 0x4e, 0x01, 0xb1, 0x09, 0x35, 0x1f,
+                0x7b, 0xfc, 0x01, 0x0b, 0xc6, 0x20, 0x20,
+            ]
+        );
     }
 
     #[test]

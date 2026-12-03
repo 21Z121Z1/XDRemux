@@ -211,7 +211,10 @@ jobs:
           jq -e '.schema_version == 2 and (.auxiliary |
             .iso_gain_map and .disparity and .focus_metadata and .portrait_effects_matte and .skin_matte and .hair_matte and .teeth_matte)' \
             "$report_dir/portrait-imageio.json"
-          swift scripts/apple/compare_portable_portrait.swift "$native" "$candidate" \
+          reference="$RUNNER_TEMP/portable-portrait-reference"
+          mkdir -p "$reference"
+          target/debug/examples/portable_photo_mattes portrait-reference "$source" "$reference"
+          swift scripts/apple/compare_portable_portrait.swift "$native" "$candidate" "$reference/disparity.f16" \
             | tee "$report_dir/portrait-depth.json"
       - uses: actions/upload-artifact@v7
         if: always()

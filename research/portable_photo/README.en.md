@@ -119,7 +119,9 @@ python -m research.portable_photo.probe \
 target/debug/xdremux validate /tmp/oppo-portrait-candidate/portrait-candidate.heic --semantic
 ```
 
-The writer stores L8 disparity under the HEIF depth auxiliary type, with the per-photo Float16 bounds and calibration in its XMP descriptor. It verifies the compressed primary, HDR gain resources and exact decoded L8 plane. For the two public OPPO Portrait samples, the maximum absolute quantization errors were 0.000582 and 0.000417 in the recorded disparity units. The remaining Apple comparison measures the data ImageIO and AVFoundation recover from the file.
+The writer stores L8 disparity under the HEIF depth auxiliary type. It records the per-photo Float16 bounds in both the HEVC depth representation and the XMP descriptor, alongside the calibration. It verifies the compressed primary, HDR gain resources and exact decoded L8 plane. For the two public OPPO Portrait samples, the maximum absolute quantization errors were 0.000582 and 0.000417 in the recorded disparity units.
+
+On the first fixture, ImageIO recognized the portable disparity, focus region, HDR gain map and five supplied mattes. AVFoundation returned the same 1020 × 766 disparity grid and the same intrinsic matrix as XDRemux's native OPPO export. The disparity mean absolute difference was 0.000663 and its maximum was 0.051514. The comparison also measures both outputs against the recorded source disparity.
 
 ## Compare with Apple
 

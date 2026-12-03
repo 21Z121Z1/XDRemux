@@ -252,12 +252,17 @@ fn portrait_carrier(source: &[u8], directory: &Path) -> Result<()> {
         &prepared.disparity_samples.data,
     )?;
     publish_new(&directory.join("disparity.xmp"), &prepared.disparity_xmp)?;
+    publish_new(
+        &directory.join("disparity-range.json"),
+        &serde_json::to_vec(&prepared.disparity_range)?,
+    )?;
     publish_new(&directory.join("focus.xmp"), &prepared.focus_xmp)?;
     println!(
         "{}",
         serde_json::json!({
             "width": prepared.disparity_samples.width,
             "height": prepared.disparity_samples.height,
+            "disparity_range": prepared.disparity_range,
             "max_disparity_error": prepared.max_disparity_error,
         })
     );
@@ -271,6 +276,7 @@ fn assemble_portrait(source: &[u8], directory: &Path, output: &Path) -> Result<(
         source,
         &disparity_heif,
         &fs::read(directory.join("disparity.xmp"))?,
+        serde_json::from_slice(&fs::read(directory.join("disparity-range.json"))?)?,
     )?;
     if validate_gain_map_semantics(source)? != validate_gain_map_semantics(&bytes)?
         || xdremux_heif::primary_image_signature(source)?

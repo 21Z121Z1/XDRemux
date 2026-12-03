@@ -58,9 +58,9 @@ func disparity(at path: String) throws -> DepthReadback {
     )
 }
 
-guard CommandLine.arguments.count == 3 else {
+guard CommandLine.arguments.count == 4 else {
     throw CocoaError(.fileReadCorruptFile, userInfo: [
-        NSLocalizedDescriptionKey: "provide the native and portable Portrait HEIF paths"
+        NSLocalizedDescriptionKey: "provide both Portrait HEIF paths and their producer's Float16 disparity"
     ])
 }
 let native = try disparity(at: CommandLine.arguments[1])
@@ -72,13 +72,36 @@ guard native.width == portable.width, native.height == portable.height,
         NSLocalizedDescriptionKey: "native and portable Portrait coordinate grids differ"
     ])
 }
-let errors = zip(native.pixels, portable.pixels).map { abs($0.0 - $0.1) }
+let raw = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[3]))
+guard raw.count == native.pixels.count * 2 else {
+    throw CocoaError(.fileReadCorruptFile, userInfo: [
+        NSLocalizedDescriptionKey: "producer disparity differs from the Apple readback grid"
+    ])
+}
+let recorded = raw.withUnsafeBytes { bytes in
+    (0..<native.pixels.count).map { index in
+        let bits = UInt16(littleEndian: bytes.loadUnaligned(fromByteOffset: index * 2, as: UInt16.self))
+        return Float(Float16(bitPattern: bits))
+    }
+}
+guard recorded.allSatisfy(\.isFinite) else { throw CocoaError(.fileReadCorruptFile) }
+
+func errorStats(_ left: [Float], _ right: [Float]) -> [String: Double] {
+    let errors = zip(left, right).map { abs($0.0 - $0.1) }.sorted()
+    return [
+        "mean_absolute_error": errors.reduce(0.0) { $0 + Double($1) } / Double(errors.count),
+        "p99_absolute_error": Double(errors[Int(Double(errors.count - 1) * 0.99)]),
+        "max_absolute_error": Double(errors.last!),
+    ]
+}
+
 let intrinsicErrors = zip(native.intrinsic, portable.intrinsic).map { abs($0.0 - $0.1) }
 let report: [String: Any] = [
     "width": native.width, "height": native.height,
     "reference_width": native.referenceWidth, "reference_height": native.referenceHeight,
-    "disparity_mean_absolute_error": errors.reduce(0.0) { $0 + Double($1) } / Double(errors.count),
-    "disparity_max_absolute_error": errors.max()!,
+    "portable_vs_native_disparity": errorStats(portable.pixels, native.pixels),
+    "native_vs_recorded_disparity": errorStats(native.pixels, recorded),
+    "portable_vs_recorded_disparity": errorStats(portable.pixels, recorded),
     "intrinsic_matrix_max_absolute_error": intrinsicErrors.max()!,
 ]
 let encoded = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
