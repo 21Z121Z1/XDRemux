@@ -338,6 +338,9 @@ struct BatchArgs {
         value_parser = parse_batch_jobs
     )]
     jobs: usize,
+    /// Admit one Apple Portrait or Styles conversion at a time using macOS power signals.
+    #[arg(long)]
+    thermal_aware: bool,
     /// Emit one machine-readable JSON receipt instead of human progress.
     #[arg(long)]
     json: bool,
@@ -2079,6 +2082,22 @@ fn run_batch(
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> CliOutcome {
+    if arguments.thermal_aware
+        && !(arguments.product.apple_portrait
+            || arguments.product.apple_portrait_oppo
+            || arguments.product.apple_styles)
+    {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(
+                language,
+                "error: --thermal-aware requires an Apple Portrait or Styles intent",
+                "错误：--thermal-aware 需要 Apple 人像或摄影风格转换"
+            )
+        );
+        return CliOutcome::Usage;
+    }
     let selected_motion_target = arguments.motion_target.or_else(|| {
         arguments
             .target
@@ -2270,13 +2289,28 @@ fn run_batch(
     };
     let mut request = arguments.product.request();
     request.live_photo_output = plan_options.live_photo_output;
-    let receipt = runtime.convert_batch_with_options_and_apple_profiles(
-        items,
-        request,
-        &execution_options,
-        arguments.product.portrait_profile(),
-        arguments.product.cinematic_options(),
-    );
+    let convert = |items| {
+        runtime.convert_batch_with_options_and_apple_profiles(
+            items,
+            request,
+            &execution_options,
+            arguments.product.portrait_profile(),
+            arguments.product.cinematic_options(),
+        )
+    };
+    #[cfg(target_os = "macos")]
+    let receipt = if arguments.thermal_aware {
+        runtime.convert_apple_batch_with_thermal_limits(
+            items,
+            request,
+            &execution_options,
+            arguments.product.portrait_profile(),
+        )
+    } else {
+        convert(items)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let receipt = convert(items);
 
     if arguments.json {
         let successes = receipt
@@ -2812,6 +2846,23 @@ mod tests {
     }
 
     #[test]
+    fn thermal_batch_requires_an_apple_photo_intent() {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        assert_eq!(
+            run_from(
+                ["batch", "--thermal-aware", "--input", "photo.heic"],
+                &mut stdout,
+                &mut stderr,
+            ),
+            2
+        );
+        assert!(String::from_utf8(stderr)
+            .unwrap()
+            .contains("--thermal-aware requires an Apple Portrait or Styles intent"));
+    }
+
+    #[test]
     fn batch_discovery_is_non_recursive_by_default_and_recursive_on_request() {
         let root = unique_dir("discovery");
         let nested = root.join("nested");
@@ -2838,6 +2889,7 @@ mod tests {
             categorize: false,
             product: ProductConversionArgs::default(),
             jobs: 1,
+            thermal_aware: false,
             json: false,
         };
         assert_eq!(

@@ -181,6 +181,7 @@ fn description(command: &str, id: &str) -> Option<&'static str> {
         (_, "checkpoint") => "Motion Photo 检查点基础路径，v4 日志文件名追加 .motion-photo.v4。",
         (_, "categorize") => "按资源类型和主要拍摄模式归档转换后的资源。",
         (_, "jobs") => "最大并行转换数，必须大于零。",
+        ("batch", "thermal_aware") => "根据 macOS 电源和热状态逐张转换 Apple 人像或摄影风格照片。",
         (_, "dry_run") => "仅规划并报告分类结果，不发布文件。",
         _ => return None,
     })

@@ -623,48 +623,61 @@ pub(crate) fn prepare_staged_apple_portrait_source(
         ApplePortraitSemanticProfile::Complete => {
             // Vision reports native semantic observations only for the complete
             // profile. Rust retains all product policy and OPPO-prior fusion.
-            let mut vision_masks = adapter.vision_semantic_mattes(
+            let vision_masks = adapter.vision_semantic_matte_sidecars(
                 source_image_path,
                 &APPLE_PORTRAIT_SEMANTIC_ROLES,
                 Some(u32::from(base_orientation)),
                 carrier_encode,
             )?;
             timing.mark("vision_mattes");
-            let native_person =
-                vision_masks
-                    .remove(&AppleSemanticRole::Person)
-                    .ok_or_else(|| {
-                        RuntimeError::new(
-                            "Apple Portrait person matte",
-                            "Vision omitted the requested person matte",
-                        )
-                    })?;
-            if !native_person.has_credible_foreground() {
+            let native_person = vision_masks
+                .masks
+                .get(&AppleSemanticRole::Person)
+                .ok_or_else(|| {
+                    RuntimeError::new(
+                        "Apple Portrait person matte",
+                        "Vision omitted the requested person matte",
+                    )
+                })?;
+            if !native_person.read()?.has_credible_foreground() {
                 return Err(RuntimeError::new(
                     "Apple Portrait unavailable",
                     "Vision returned no credible person foreground",
                 ));
             }
             let rendered_person = adapter.coreimage_render_l8(
-                &native_person,
+                native_person,
                 target_width,
                 target_height,
                 base_orientation,
             )?;
 
-            let mut render_role = |role| -> Result<AppleL8Mask> {
-                let native = vision_masks.remove(&role).ok_or_else(|| {
+            // Core Image reads Vision's original sidecar from the same
+            // private staging directory, preserving its L8 and orientation.
+            let render_role = |role| -> Result<AppleL8Mask> {
+                let native = vision_masks.masks.get(&role).ok_or_else(|| {
                     RuntimeError::new(
                         "Apple Portrait semantic matte",
                         format!("Vision omitted the requested {role:?} matte"),
                     )
                 })?;
-                adapter.coreimage_render_l8(&native, target_width, target_height, base_orientation)
+                adapter.coreimage_render_l8(native, target_width, target_height, base_orientation)
             };
             let rendered_skin = render_role(AppleSemanticRole::Skin)?;
             let rendered_hair = render_role(AppleSemanticRole::Hair)?;
             let rendered_teeth = render_role(AppleSemanticRole::Teeth)?;
             let rendered_glasses = render_role(AppleSemanticRole::Glasses)?;
+            if std::env::var("XDREMUX_PORTRAIT_PROFILE").as_deref() == Ok("1") {
+                let vision_mask_bytes = vision_masks
+                    .masks
+                    .values()
+                    .map(|m| m.byte_count())
+                    .sum::<u64>();
+                eprintln!(
+                    "xdremux_portrait_work vision_mask_bytes={vision_mask_bytes} rust_mask_read_bytes={} rust_mask_copy_bytes=0",
+                    native_person.byte_count(),
+                );
+            }
             timing.mark("matte_render");
 
             let person_fusion =
