@@ -1,20 +1,13 @@
 //! A standalone ISO dual-layer HEIF must convert through the standard graph
 //! path: its compressed base is preserved, its tone-map payload keeps its bytes,
 //! and the reconstructed HDR image survives a profile change.
-use std::fs;
-use std::path::PathBuf;
 
 use xdremux_engine::{ConversionRequest, HdrExportProfile};
 use xdremux_runtime::{analyze_iso_heif, reconstruct_hdr_gain_map, HdrTransfer, PortableRuntime};
 
-fn fixture(path: &str) -> Vec<u8> {
-    fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures")
-            .join(path),
-    )
-    .unwrap()
-}
+#[path = "../../test_support/fixture_bytes.rs"]
+mod fixture_bytes;
+use fixture_bytes::fixture;
 
 fn request(profile: HdrExportProfile) -> ConversionRequest {
     ConversionRequest {

@@ -262,35 +262,27 @@ pub fn area_resize_linear_rgb(image: &SceneLinearRgb, maximum_edge: u32) -> Resu
     if target_width == image.width && target_height == image.height {
         return Ok(image.clone());
     }
+    let columns = area_windows(image.width, target_width);
+    let rows = area_windows(image.height, target_height);
+    let pixels = image.samples.as_chunks::<3>().0;
     let mut samples = vec![0.0_f32; target_width * target_height * 3];
-    for y in 0..target_height {
-        let y0 = y as f64 * image.height as f64 / target_height as f64;
-        let y1 = (y + 1) as f64 * image.height as f64 / target_height as f64;
-        for x in 0..target_width {
-            let x0 = x as f64 * image.width as f64 / target_width as f64;
-            let x1 = (x + 1) as f64 * image.width as f64 / target_width as f64;
+    for (row, output) in rows.iter().zip(samples.chunks_exact_mut(target_width * 3)) {
+        for (column, destination) in columns.iter().zip(output.as_chunks_mut::<3>().0) {
             let mut accumulator = [0.0_f64; 3];
             let mut coverage = 0.0_f64;
-            let row_start = y0.floor() as usize;
-            let row_end = (y1.ceil() as usize).min(image.height);
-            let column_start = x0.floor() as usize;
-            let column_end = (x1.ceil() as usize).min(image.width);
-            for source_y in row_start..row_end {
-                let y_coverage = ((source_y + 1) as f64).min(y1) - (source_y as f64).max(y0);
+            // Accumulate in source row order, with the original f64 weights.
+            for (y, &y_coverage) in row.weights.iter().enumerate() {
                 if y_coverage <= 0.0 {
                     continue;
                 }
-                for source_x in column_start..column_end {
-                    let x_coverage = ((source_x + 1) as f64).min(x1) - (source_x as f64).max(x0);
+                let start = (row.start + y) * image.width + column.start;
+                let end = start + column.weights.len();
+                for (pixel, &x_coverage) in pixels[start..end].iter().zip(&column.weights) {
                     if x_coverage <= 0.0 {
                         continue;
                     }
                     let weight = x_coverage * y_coverage;
-                    let offset = (source_y * image.width + source_x) * 3;
-                    for (accumulated, sample) in accumulator
-                        .iter_mut()
-                        .zip(&image.samples[offset..offset + 3])
-                    {
+                    for (accumulated, sample) in accumulator.iter_mut().zip(pixel) {
                         *accumulated += f64::from(*sample) * weight;
                     }
                     coverage += weight;
@@ -302,11 +294,7 @@ pub fn area_resize_linear_rgb(image: &SceneLinearRgb, maximum_edge: u32) -> Resu
                     "destination pixel has no source coverage",
                 ));
             }
-            let destination = (y * target_width + x) * 3;
-            for (sample, accumulated) in samples[destination..destination + 3]
-                .iter_mut()
-                .zip(accumulator)
-            {
+            for (sample, accumulated) in destination.iter_mut().zip(accumulator) {
                 let value = accumulated / coverage;
                 if !value.is_finite() {
                     return Err(HdrError::invalid(
@@ -323,6 +311,29 @@ pub fn area_resize_linear_rgb(image: &SceneLinearRgb, maximum_edge: u32) -> Resu
         height: target_height,
         samples,
     })
+}
+
+struct AreaWindow {
+    start: usize,
+    weights: Vec<f64>,
+}
+
+fn area_windows(source_size: usize, target_size: usize) -> Vec<AreaWindow> {
+    (0..target_size)
+        .map(|destination| {
+            let start = destination as f64 * source_size as f64 / target_size as f64;
+            let end = (destination + 1) as f64 * source_size as f64 / target_size as f64;
+            let first = start.floor() as usize;
+            let last = (end.ceil() as usize).min(source_size);
+            let weights = (first..last)
+                .map(|sample| ((sample + 1) as f64).min(end) - (sample as f64).max(start))
+                .collect();
+            AreaWindow {
+                start: first,
+                weights,
+            }
+        })
+        .collect()
 }
 
 fn channel_value(values: &[f64], index: usize, fallback: f64) -> f64 {
@@ -693,6 +704,41 @@ mod tests {
         // Nearest 2x2 from the SDR would have kept only the white samples and
         // produced 2 at this pixel.
         assert_ne!(thumbnail.samples[0], 2.0_f32);
+    }
+
+    #[test]
+    fn fractional_area_resize_keeps_the_original_float_bits() {
+        let levels = [
+            1e20_f32,
+            1.0,
+            -1e20,
+            2.0,
+            f32::MIN_POSITIVE,
+            -0.0,
+            1.25,
+            0.0,
+        ];
+        let image = SceneLinearRgb {
+            width: 5,
+            height: 3,
+            samples: (0..45)
+                .map(|i| levels[(i * 89 + i / 7) % levels.len()])
+                .collect(),
+        };
+        let resized = area_resize_linear_rgb(&image, 3).unwrap();
+        assert_eq!((resized.width, resized.height), (3, 2));
+        assert_eq!(
+            resized
+                .samples
+                .iter()
+                .map(|x| x.to_bits())
+                .collect::<Vec<_>>(),
+            [
+                0x600ac723, 0xdf8ac723, 0xe00ac723, 0x5eb90984, 0x600ac723, 0xdf8ac723, 0xdfb90984,
+                0x5f8ac723, 0x600ac723, 0xe00ac723, 0xdf8ac723, 0x5fb90984, 0x5f8ac723, 0xe00ac723,
+                0xdeb90984, 0x600ac723, 0x5f8ac723, 0xe00ac723,
+            ]
+        );
     }
 
     #[test]

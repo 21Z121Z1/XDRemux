@@ -3,6 +3,8 @@ from pathlib import Path
 import json
 import os
 import io
+import plistlib
+import struct
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import subprocess
 import sys
@@ -11,6 +13,7 @@ import unittest
 from unittest import mock
 
 from scripts.performance import compare_apple_styles_revisions as comparison
+from scripts.diagnostics.inspect_oppo_heif import apple_makernote_fields
 
 
 class StylesRevisionComparisonTests(unittest.TestCase):
@@ -18,6 +21,7 @@ class StylesRevisionComparisonTests(unittest.TestCase):
         arm = {"cli": {"path": "/candidate/cli"}, "adapter": {"path": "/candidate/adapter"}}
         def run(command, cwd, env, stdout, stderr, timeout):
             self.assertEqual(command[:3], [str(comparison.TIME), "-l", "/candidate/cli"])
+            self.assertEqual(command[-1], "--apple-styles")
             self.assertEqual(env["XDREMUX_APPLE_ADAPTER"], "/candidate/adapter")
             self.assertNotIn("XDREMUX_STYLES_PROFILE", env)
             Path(command[command.index("--output") + 1]).write_bytes(b"output")
@@ -44,7 +48,7 @@ class StylesRevisionComparisonTests(unittest.TestCase):
             with mock.patch.object(comparison, "run_process", side_effect=run), \
                  mock.patch.object(comparison, "run_logged") as validate, redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(RuntimeError, "conversion exited 1"):
-                    comparison.profile_candidate(arm, root / "fixture", root, root, report)
+                    comparison.profile_revision(arm, root / "fixture", root, root, report)
                 validate.assert_not_called()
             saved = json.loads((root / "report.json").read_text())
             self.assertEqual(saved["candidate_profile"]["status"], "failed")
@@ -85,12 +89,34 @@ class StylesRevisionComparisonTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "profile receipt"):
                     comparison.measure(arm, root / "fixture", root / "output.heic", root, profile=True)
 
+    def test_portrait_profile_and_reference_guard_preserve_exact_bytes(self):
+        arm = {"adapter": {"path": "/adapter"}}
+        env = comparison.conversion_environment(arm, profile=True, feature="apple-portrait")
+        self.assertEqual(env["XDREMUX_PORTRAIT_PROFILE"], "1")
+        self.assertNotIn("XDREMUX_STYLES_PROFILE", env)
+        receipt = "".join(f"xdremux_portrait_profile stage={stage} seconds=0.01\n"
+                          for stage in comparison.PORTRAIT_PROFILE_STAGES)
+        profile = comparison.workload_profile(receipt, "apple-portrait")
+        self.assertEqual(len(profile["stages"]), len(comparison.PORTRAIT_PROFILE_STAGES))
+        report = {"output_comparison": comparison.compare_output_hashes([
+            {"arm": "baseline", "output_sha256": "same"},
+            {"arm": "candidate", "output_sha256": "same"},
+        ]), "candidate_profile": {"output_sha256": "same"}}
+        comparison.require_identical_outputs(report, "Portrait")
+        report["candidate_profile"]["output_sha256"] = "changed"
+        with self.assertRaisesRegex(RuntimeError, "profile differs"):
+            comparison.require_identical_outputs(report, "Portrait")
+        report["output_comparison"]["all_outputs_byte_identical"] = False
+        with self.assertRaisesRegex(RuntimeError, "candidate output differs"):
+            comparison.require_identical_outputs(report, "Portrait")
+
     def test_profile_is_candidate_only_outside_the_interleaved_summary(self):
         arm = {"cli": {"path": "/candidate/cli"}, "adapter": {"path": "/candidate/adapter"}}
         events = []
-        def measure(actual_arm, fixture, output, logs, *, profile=False):
+        def measure(actual_arm, fixture, output, logs, *, profile=False, feature):
             self.assertIs(actual_arm, arm)
             self.assertTrue(profile)
+            self.assertEqual(feature, "apple-styles")
             output.write_bytes(b"profile output")
             events.append("profile")
             return {"wall_seconds": 2, "user_seconds": 1.5, "sys_seconds": 0.2,
@@ -109,7 +135,7 @@ class StylesRevisionComparisonTests(unittest.TestCase):
             with mock.patch.object(comparison, "measure", side_effect=measure), \
                  mock.patch.object(comparison, "run_logged", side_effect=validate), \
                  mock.patch.dict(os.environ, {"XDREMUX_STYLES_PROFILE": "1"}):
-                comparison.profile_candidate(arm, root / "fixture", owned, directory, report)
+                comparison.profile_revision(arm, root / "fixture", owned, directory, report)
             self.assertEqual(events, ["profile", "validate"])
             self.assertEqual(report["samples"], [{"status": "validated"}])
             self.assertEqual(report["summary"], {"sentinel": 1})
@@ -118,7 +144,7 @@ class StylesRevisionComparisonTests(unittest.TestCase):
 
     def test_failed_profile_validation_preserves_the_original_summary(self):
         arm = {"cli": {"path": "/cli"}, "adapter": {"path": "/adapter"}}
-        def measure(arm, fixture, output, logs, *, profile=False):
+        def measure(arm, fixture, output, logs, *, profile=False, feature):
             output.write_bytes(b"profile output")
             return {"output_sha256": comparison.digest(output)}
         with tempfile.TemporaryDirectory() as raw:
@@ -128,14 +154,14 @@ class StylesRevisionComparisonTests(unittest.TestCase):
                  mock.patch.object(comparison, "run_logged", side_effect=RuntimeError("native profile rejection")), \
                  redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(RuntimeError, "native profile rejection"):
-                    comparison.profile_candidate(arm, root / "fixture", root, root, report)
+                    comparison.profile_revision(arm, root / "fixture", root, root, report)
             saved = json.loads((root / "report.json").read_text())
             self.assertEqual(saved["candidate_profile"]["status"], "validation_failed")
             self.assertEqual(saved["summary"], {"sentinel": 1})
 
     def test_profile_validation_cannot_change_the_measured_output(self):
         arm = {"cli": {"path": "/cli"}, "adapter": {"path": "/adapter"}}
-        def measure(arm, fixture, output, logs, *, profile=False):
+        def measure(arm, fixture, output, logs, *, profile=False, feature):
             output.write_bytes(b"original")
             return {"output_sha256": comparison.digest(output)}
         def validate(command, cwd, env, log, timeout):
@@ -147,7 +173,7 @@ class StylesRevisionComparisonTests(unittest.TestCase):
                  mock.patch.object(comparison, "run_logged", side_effect=validate), \
                  redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(RuntimeError, "changed the measured output"):
-                    comparison.profile_candidate(arm, root / "fixture", root, root, report)
+                    comparison.profile_revision(arm, root / "fixture", root, root, report)
             self.assertEqual(report["candidate_profile"]["status"], "validation_failed")
 
     def test_reference_build_uses_the_workflow_release_scope_and_records_features(self):
@@ -234,7 +260,8 @@ class StylesRevisionComparisonTests(unittest.TestCase):
         arms = {name: {"cli": {"path": f"/{name}/cli"}, "adapter": {"path": f"/{name}/adapter"}}
                 for name in ("baseline", "candidate")}
 
-        def measure(arm, fixture, output, logs):
+        def measure(arm, fixture, output, logs, *, feature):
+            self.assertEqual(feature, "apple-styles")
             events.append(("convert", arm["cli"]["path"]))
             output.write_bytes(b"real conversion stand-in")
             return {"wall_seconds": 2, "time_real_seconds": 2, "user_seconds": 1, "sys_seconds": 0.1,
@@ -263,7 +290,8 @@ class StylesRevisionComparisonTests(unittest.TestCase):
     def test_failed_validation_leaves_failure_receipt_instead_of_success_summary(self):
         arms = {name: {"cli": {"path": name}, "adapter": {"path": name}}
                 for name in ("baseline", "candidate")}
-        def measure(arm, fixture, output, logs):
+        def measure(arm, fixture, output, logs, *, feature):
+            self.assertEqual(feature, "apple-styles")
             output.write_bytes(b"output")
             return {"wall_seconds": 1, "time_real_seconds": 1, "user_seconds": 0.5, "sys_seconds": 0.1,
                     "peak_rss_bytes": 100, "output_sha256": comparison.digest(output)}
@@ -281,6 +309,40 @@ class StylesRevisionComparisonTests(unittest.TestCase):
             self.assertEqual(saved["samples"][0]["status"], "validation_failed")
             with self.assertRaisesRegex(RuntimeError, "validated samples"):
                 comparison.summarize(saved)
+
+    def test_portrait_uses_the_same_interleaving_and_reports_different_output_hashes(self):
+        arms = {name: {"cli": {"path": name}, "adapter": {"path": name}}
+                for name in ("baseline", "candidate")}
+        conversions = []
+        def convert(command, cwd, env, stdout, stderr, timeout):
+            self.assertEqual(command[-1], "--apple-portrait")
+            self.assertNotIn("XDREMUX_STYLES_PROFILE", env)
+            output = Path(command[command.index("--output") + 1])
+            self.assertEqual(output.name, "portrait.heic")
+            output.write_text(command[2])
+            stderr.write("1.00 real 0.75 user 0.10 sys\n100 maximum resident set size\n")
+            conversions.append(command[2])
+            return 0
+        def validate(command, cwd, env, log, timeout):
+            self.assertEqual(len(conversions), 12)
+            self.assertEqual(command[1], "validate")
+            self.assertEqual(command[-1], "--semantic")
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            directory, owned = root / "logs", root / "owned"
+            directory.mkdir()
+            owned.mkdir()
+            report = {"samples": []}
+            with mock.patch.object(comparison, "run_process", side_effect=convert), \
+                 mock.patch.object(comparison, "run_logged", side_effect=validate), \
+                 redirect_stdout(io.StringIO()):
+                comparison.collect(arms, root / "fixture.heic", owned, directory, report,
+                                   feature="apple-portrait")
+            self.assertEqual(conversions, [arm for _, _, arm in comparison.sample_order()])
+            self.assertEqual(comparison.summarize(report)["baseline"]["max_peak_rss_bytes"], 100)
+            hashes = comparison.compare_output_hashes(report["samples"])
+            self.assertFalse(hashes["all_outputs_byte_identical"])
+            self.assertNotEqual(hashes["sha256"]["baseline"], hashes["sha256"]["candidate"])
 
     def test_build_failure_removes_only_the_owned_reference_worktree(self):
         commands = []
@@ -335,13 +397,16 @@ class StylesRevisionComparisonTests(unittest.TestCase):
         sha = "a" * 40
         arm = {"sha": sha, "tracked_status": "", "fixture_sha256": "fixture",
                "cli": {"path": "/cli"}, "adapter": {"path": "/adapter"}}
-        def collect(arms, fixture, owned, directory, report):
+        def collect(arms, fixture, owned, directory, report, *, feature):
+            self.assertEqual(feature, "apple-styles")
             report["samples"] = [
                 {"arm": name, "warmup": warmup, "status": "validated", "wall_seconds": 1,
-                 "user_seconds": 0.5, "sys_seconds": 0.1, "peak_rss_bytes": 10}
+                 "user_seconds": 0.5, "sys_seconds": 0.1, "peak_rss_bytes": 10,
+                 "output_sha256": "same"}
                 for warmup, _, name in comparison.sample_order()
             ]
-        def profile(arm, fixture, owned, directory, report):
+        def profile(arm, fixture, owned, directory, report, *, feature, role):
+            self.assertEqual((feature, role), ("apple-styles", "candidate"))
             self.assertEqual(len(report["samples"]), 12)
             self.assertTrue(all(row["status"] == "validated" for row in report["samples"]))
             self.assertIn("candidate_over_baseline_median", report["summary"])
@@ -359,7 +424,7 @@ class StylesRevisionComparisonTests(unittest.TestCase):
                  mock.patch.object(comparison, "reference_build", return_value=nullcontext(arm)), \
                  mock.patch.object(comparison, "collect", side_effect=collect), \
                  mock.patch.object(comparison, "feature_graph", return_value={"sha256": "features"}), \
-                 mock.patch.object(comparison, "profile_candidate", side_effect=profile), \
+                 mock.patch.object(comparison, "profile_revision", side_effect=profile), \
                  mock.patch.object(comparison.subprocess, "check_output", return_value="toolchain"), \
                  redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 self.assertEqual(comparison.main(), 0)
@@ -368,13 +433,172 @@ class StylesRevisionComparisonTests(unittest.TestCase):
             self.assertTrue(report["diagnostic_only"])
             self.assertTrue(report["absolute_budget_unchanged"])
             self.assertTrue(any("same revision" in limit for limit in report["comparison_limits"]))
+            self.assertTrue(report["output_comparison"]["all_outputs_byte_identical"])
+
+    def test_strict_hash_failure_keeps_both_workloads_and_hash_only_diagnostics(self):
+        sha = "b" * 40
+        arm = {"sha": sha, "tracked_status": "", "fixture_sha256": "fixture",
+               "cli": {"path": "/cli"}, "adapter": {"path": "/adapter"}}
+        fixture = comparison.ROOT / comparison.FIXTURE
+        def collect(arms, source, owned, directory, report, *, feature):
+            checksums = {"baseline": "base", "candidate": "changed"}
+            report["samples"] = [
+                {"arm": name, "warmup": warmup, "status": "validated", "wall_seconds": 1,
+                 "user_seconds": 0.5, "sys_seconds": 0.1, "peak_rss_bytes": 10,
+                 "output_sha256": checksums[name]}
+                for warmup, _, name in comparison.sample_order()
+            ]
+            return {checksum: fixture for checksum in checksums.values()}
+        def profile(arm, source, owned, directory, report, *, feature, role):
+            report[f"{role}_profile"] = {"status": "validated", "output_sha256": "profile"}
+            return fixture
+        with tempfile.TemporaryDirectory() as raw:
+            output = Path(raw) / "report"
+            arguments = ["compare", "--cli", "/cli", "--apple-adapter", "/adapter",
+                         "--baseline-ref", sha, "--expected-head", sha, "--output-dir", str(output),
+                         "--include-portrait", "--profile-reference", "--require-byte-identical"]
+            with mock.patch.object(sys, "argv", arguments), \
+                 mock.patch.object(comparison.platform, "system", return_value="Darwin"), \
+                 mock.patch.object(comparison, "commit", return_value=sha), \
+                 mock.patch.object(comparison, "git", return_value=""), \
+                 mock.patch.object(comparison, "checked_fixture", return_value="fixture"), \
+                 mock.patch.object(comparison, "binary", return_value={"path": "/binary"}), \
+                 mock.patch.object(comparison, "reference_build", return_value=nullcontext(arm)), \
+                 mock.patch.object(comparison, "collect", side_effect=collect), \
+                 mock.patch.object(comparison, "feature_graph", return_value={"sha256": "features"}), \
+                 mock.patch.object(comparison, "profile_revision", side_effect=profile), \
+                 mock.patch.object(comparison.subprocess, "check_output", return_value="toolchain"), \
+                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(comparison.main(), 1)
+            report = json.loads((output / "report.json").read_text())
+            self.assertIn("Styles candidate output differs", report["error"])
+            self.assertIn("Portrait candidate output differs", report["error"])
+            for workload in (report, report["portrait_comparison"]):
+                self.assertEqual(len(workload["samples"]), 12)
+                self.assertEqual(workload["baseline_profile"]["status"], "validated")
+                manifests = workload["output_resource_manifest"]
+                self.assertEqual(set(manifests), {"base", "changed", "profile"})
+                self.assertTrue(manifests["changed"]["items"])
+                for item in manifests["changed"]["items"]:
+                    self.assertEqual(set(item), {"id", "type", "payload_length", "payload_sha256"})
+                self.assertTrue(all(manifests["changed"]["exif_fields"].values()))
+                self.assertNotIn("payload_prefix", json.dumps(manifests))
+                self.assertNotIn(str(fixture), json.dumps(manifests))
+
+    def test_scoped_styles_equivalence_preserves_every_other_byte_and_type(self):
+        def box(kind, payload):
+            return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+        def media(values, extra=b"pixel", tag=84):
+            raw = plistlib.dumps(values, fmt=plistlib.FMT_BINARY, sort_keys=False)
+            maker = (b"Apple iOS\x00\x00\x01MM" + struct.pack(">H", 2)
+                     + struct.pack(">HHII", 25, 9, 1, 1)
+                     + struct.pack(">HHII", tag, 7, len(raw), 44)
+                     + bytes(4) + raw)
+            tiff = (b"MM\x00\x2a" + struct.pack(">I", 8)
+                    + struct.pack(">HHHIII", 1, 0x8769, 4, 1, 26, 0)
+                    + struct.pack(">HHHIII", 1, 0x927C, 7, len(maker), 44, 0)
+                    + maker)
+            exif = bytes(4) + tiff
+            infe = box(b"infe", b"\x02\x00\x00\x00" + struct.pack(">HH4s", 1, 0, b"Exif") + b"\x00")
+            iinf = box(b"iinf", bytes(4) + struct.pack(">H", 1) + infe)
+            def meta(offset):
+                iloc = box(b"iloc", bytes(4) + b"\x44\x00"
+                           + struct.pack(">HHHHII", 1, 1, 0, 1, offset, len(exif)))
+                return box(b"meta", bytes(4) + iinf + iloc)
+            header = meta(len(meta(0)) + 8)
+            return header + box(b"mdat", exif + extra)
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            paths = [root / f"{i}.heic" for i in range(2)]
+            def compare(a, b, *, feature="Styles"):
+                for path, data in zip(paths, (a, b)):
+                    path.write_bytes(data)
+                outputs = {comparison.digest(path): path for path in paths}
+                checksums = [comparison.digest(path) for path in paths]
+                report = {"output_comparison": comparison.compare_output_hashes([
+                    {"arm": role, "output_sha256": checksum}
+                    for role, checksum in zip(("baseline", "candidate"), checksums)
+                ])}
+                comparison.require_equivalent_outputs(report, feature, outputs)
+                return report["output_comparison"]
+
+            a = media({"0": 1, "1": 0})
+            b = media({"1": 0, "0": 1})
+            self.assertNotEqual(a, b)
+            self.assertEqual(compare(a, b)["equivalence"], "apple-makernote-tag84-only")
+            self.assertEqual(compare(a, a)["equivalence"], "byte-identical")
+            for changed in (media({"0": 0, "1": 1}),
+                            media({"0": True, "1": 0}),
+                            media({"1": 0, "0": 1}, extra=b"other"),
+                            media({"1": 0, "0": 1}, tag=85)):
+                with self.assertRaises(RuntimeError):
+                    compare(a, changed)
+            with self.assertRaises(RuntimeError):
+                compare(a, b, feature="Portrait")
+
+    def test_matching_complete_byte_variants_need_no_metadata_normalization(self):
+        # Reproduce the real CI observation: both arms emit both exact hashes.
+        # The raw-byte-only mode and Portrait still demand one unique hash.
+        with tempfile.TemporaryDirectory() as raw:
+            paths = [Path(raw) / f"{i}.heic" for i in range(3)]
+            for i, path in enumerate(paths):
+                path.write_bytes(f"variant-{i}".encode())
+            hashes = [comparison.digest(path) for path in paths]
+            outputs = dict(zip(hashes[:2], paths[:2]))
+            report = {"output_comparison": comparison.compare_output_hashes([
+                {"arm": arm, "output_sha256": checksum}
+                for arm in ("baseline", "candidate")
+                for checksum in hashes[:2]
+            ]), "candidate_profile": {"output_sha256": hashes[0]}}
+            with mock.patch.object(comparison, "styles_equivalence_key",
+                                   side_effect=AssertionError("must not normalize exact matches")):
+                comparison.require_equivalent_outputs(report, "Styles", outputs)
+            self.assertEqual(report["output_comparison"]["equivalence"], "matching-byte-variant-sets")
+            self.assertFalse(report["output_comparison"]["all_outputs_byte_identical"])
+            with self.assertRaises(RuntimeError):
+                comparison.require_identical_outputs(report, "Styles")
+            with self.assertRaises(RuntimeError):
+                comparison.require_equivalent_outputs(report, "Portrait", outputs)
+
+            # A profile-only novel hash is not part of the matching sets.
+            report["candidate_profile"]["output_sha256"] = hashes[2]
+            with self.assertRaisesRegex(RuntimeError, "tag84_diagnostics"):
+                comparison.require_equivalent_outputs(report, "Styles", dict(zip(hashes, paths)))
+            self.assertIn("reason", report["output_comparison"]["tag84_diagnostics"][hashes[2]])
+
+            # Hash equality never excuses changed on-disk bytes.
+            report["candidate_profile"]["output_sha256"] = hashes[0]
+            paths[0].write_bytes(b"changed")
+            with self.assertRaisesRegex(RuntimeError, "identities changed"):
+                comparison.require_equivalent_outputs(report, "Styles", outputs)
+
+    def test_makernote_plist_receipt_distinguishes_field_values_from_serialization_order(self):
+        def receipt(values):
+            binary = plistlib.dumps(values, fmt=plistlib.FMT_BINARY, sort_keys=False)
+            note = b"Apple iOS\0\0\x01MM" + struct.pack(">HHHIII", 1, 84, 7, len(binary), 32, 0) + binary
+            field, = apple_makernote_fields(note)
+            return field
+
+        first = receipt({"0": 1, "1": 0})
+        reordered = receipt({"1": 0, "0": 1})
+        changed = receipt({"0": 1, "1": 1})
+        self.assertEqual(first["tag"], 84)
+        self.assertNotEqual(first["sha256"], reordered["sha256"])
+        self.assertEqual(first["sorted_plist_sha256"], reordered["sorted_plist_sha256"])
+        self.assertNotEqual(first["sorted_plist_sha256"], changed["sorted_plist_sha256"])
 
     def test_workflow_keeps_absolute_failure_and_records_the_actual_base(self):
         workflow = (comparison.ROOT / ".github/workflows/performance.yml").read_text()
         step = workflow.split("- name: Compare exact Styles revisions on the same runner", 1)[1].split("- name:", 1)[0]
-        self.assertIn("if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}", step)
+        self.assertIn("github.event_name == 'pull_request'", step)
+        self.assertIn("github.event_name == 'workflow_dispatch'", step)
+        self.assertIn("comparison_args+=(--require-equivalent)", step)
+        self.assertIn("comparison_args+=(--require-byte-identical)", step)
         self.assertIn("github.event.pull_request.base.sha", step)
         self.assertIn("refs/remotes/origin/main", step)
+        self.assertIn("--include-portrait", step)
         self.assertNotIn("continue-on-error", step)
         self.assertNotIn("|| true", step)
         self.assertLess(workflow.index("- name: Enforce stable-runner performance regression budget"),

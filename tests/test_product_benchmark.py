@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -21,6 +22,31 @@ SPEC.loader.exec_module(BENCHMARK)
 
 
 class ProductBenchmarkTests(unittest.TestCase):
+    def test_rust_timing_primitive_preserves_process_and_rss_contract(self):
+        helper = os.environ.get("XDREMUX_PERF_MEASURE")
+        if not helper:
+            self.skipTest("Rust timing example is built by the macOS performance workflow")
+        env = dict(os.environ)
+        command = ["/bin/sh", "-c", "printf 'timed-output'; printf 'timed-error\\n' >&2"]
+        original_env = {key: value for key, value in env.items() if key != "XDREMUX_PERF_MEASURE"}
+        original = BENCHMARK.run_timed(command, original_env)
+        rust = BENCHMARK.run_timed(command, env)
+        for elapsed, rss, stdout, stderr in (original, rust):
+            self.assertGreater(elapsed, 0)
+            self.assertGreater(rss, 0)
+            self.assertEqual(stdout, "timed-output")
+            self.assertIn("timed-error", stderr)
+            self.assertEqual(rss, int(BENCHMARK.RSS_RE.search(stderr).group(1)))
+        for active_env in (original_env, env):
+            with self.assertRaises(RuntimeError) as caught:
+                BENCHMARK.run_timed(
+                    ["/bin/sh", "-c", "echo failed-output; echo failed-error >&2; exit 7"],
+                    active_env,
+                )
+            self.assertIn("failed-output", str(caught.exception))
+            self.assertIn("failed-error", str(caught.exception))
+            self.assertIn("7", str(caught.exception))
+
     def test_workflow_summary_keeps_partial_failure_observable(self):
         workflow = (ROOT / ".github/workflows/performance.yml").read_text()
         block = workflow.split("if [[ -s artifacts/performance/product-benchmark.json ]]; then", 1)[1]

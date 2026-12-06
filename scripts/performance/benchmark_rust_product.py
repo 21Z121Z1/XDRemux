@@ -74,6 +74,25 @@ def percentile(values: list[float], fraction: float) -> float:
 
 
 def run_timed(command: list[str], env: dict[str, str]) -> tuple[float, int, str, str]:
+    # CI exercises the Rust collector separately. The budget uses the original
+    # timing boundary that produced its reference values.
+    if helper := env.get("XDREMUX_PERF_MEASURE"):
+        completed = subprocess.run(
+            [helper, *command], cwd=ROOT, env=env, text=True, capture_output=True, check=False,
+        )
+        if completed.returncode != 0:
+            raise RuntimeError(completed.stderr)
+        try:
+            report = json.loads(completed.stdout)
+            elapsed, rss = report["wall_seconds"], report["peak_rss_bytes"]
+            stdout, stderr = report["stdout"], report["stderr"]
+        except (ValueError, KeyError, TypeError) as error:
+            raise RuntimeError("invalid Rust timing receipt") from error
+        if (type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed <= 0
+                or type(rss) is not int or rss < 0
+                or not isinstance(stdout, str) or not isinstance(stderr, str)):
+            raise RuntimeError("invalid Rust timing receipt")
+        return elapsed, rss, stdout, stderr
     if not TIME.is_file():
         raise RuntimeError("/usr/bin/time is required for peak-RSS measurement")
     started = time.perf_counter()

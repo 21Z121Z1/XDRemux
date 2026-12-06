@@ -87,16 +87,29 @@ pub fn reconstruct_gain_map(
     validate_mask(mask)?;
     let params = gain_map_parameters(scale, meta_floats)?;
 
-    let lut0 = make_lut(1001, |x| x.powf(0.625));
-    let lut1 = make_lut(1001, |x| x.powf(2.2));
-    let lut2 = make_lut(1001, |x| (x * params.headroom_scale + 1.0).powf(2.2));
-    let lut3 = make_lut(8001, |x| {
-        if x == 0.0 {
-            0.0
+    // Only the 256 source codes are reachable. Compose the four sampled
+    // curves once and keep every truncation and clamp in the original order.
+    let sampled = |index| index as f64 / 1000.0;
+    let curve: [u8; 256] = std::array::from_fn(|code| {
+        let mask_value = f64::from(code as u8) / 255.0;
+        let index = ((mask_value * 1000.0) as usize).min(1000);
+        let lin_gray = sampled(index).powf(0.625);
+        let boosted = if lin_gray < params.knee {
+            1.0
         } else {
-            let clamped = swift_min_max_clamp(x, 1.0, params.max_boost);
-            params.log2_scale * clamped.log2()
-        }
+            let t = (lin_gray - params.knee) / params.knee_range;
+            let linear = sampled(((t * 1000.0) as usize).min(1000)).powf(2.2);
+            let level = sampled(((linear * 1000.0) as usize).min(1000));
+            (level * params.headroom_scale + 1.0).powf(2.2)
+        };
+        let index = if boosted < 1.0 {
+            1000
+        } else {
+            ((boosted.min(8.0) * 1000.0) as usize).min(8000)
+        };
+        let clamped = swift_min_max_clamp(sampled(index), 1.0, params.max_boost);
+        // Swift's Int(Double) truncates toward zero.
+        ((params.log2_scale * clamped.log2()) as i32).clamp(0, 255) as u8
     });
 
     let output_bytes_per_row = checked_align_up(mask.width, 256)?;
@@ -105,39 +118,13 @@ pub fn reconstruct_gain_map(
         .ok_or_else(|| HdrError::invalid("gain map raster", "output raster size overflow"))?;
     let mut output = vec![0_u8; output_len];
 
-    for y in 0..mask.height {
-        let input_row = y
-            .checked_mul(mask.bytes_per_row)
-            .ok_or_else(|| HdrError::invalid("gain map raster", "input row offset overflow"))?;
-        let output_row = y
-            .checked_mul(output_bytes_per_row)
-            .ok_or_else(|| HdrError::invalid("gain map raster", "output row offset overflow"))?;
-
-        for x in 0..mask.width {
-            let mask_value = f64::from(mask.data[input_row + x]) / 255.0;
-            let idx0 = clamp_index((mask_value * 1000.0) as usize, 1000);
-            let lin_gray = lut0[idx0];
-
-            let boosted = if lin_gray < params.knee {
-                1.0
-            } else {
-                let t = (lin_gray - params.knee) / params.knee_range;
-                let idx1 = clamp_index((t * 1000.0) as usize, 1000);
-                let linear = lut1[idx1];
-                let idx2 = clamp_index((linear * 1000.0) as usize, 1000);
-                lut2[idx2]
-            };
-
-            let idx3 = if boosted < 1.0 {
-                1000
-            } else {
-                clamp_index((boosted.min(8.0) * 1000.0) as usize, 8000)
-            };
-
-            // Swift's Int(Double) truncates toward zero. Do not replace this
-            // with round-to-nearest: that produces stable 1-LSB differences.
-            let log_gain = (lut3[idx3] as i32).clamp(0, 255);
-            output[output_row + x] = log_gain as u8;
+    for (input, output) in mask
+        .data
+        .chunks_exact(mask.bytes_per_row)
+        .zip(output.chunks_exact_mut(output_bytes_per_row))
+    {
+        for (&code, pixel) in input[..mask.width].iter().zip(&mut output[..mask.width]) {
+            *pixel = curve[usize::from(code)];
         }
     }
 
@@ -204,16 +191,6 @@ fn checked_align_up(value: usize, multiple: usize) -> Result<usize> {
             .checked_add(multiple - remainder)
             .ok_or_else(|| HdrError::invalid("gain map raster", "row alignment overflow"))
     }
-}
-
-fn clamp_index(value: usize, maximum: usize) -> usize {
-    value.min(maximum)
-}
-
-fn make_lut(count: usize, generator: impl Fn(f64) -> f64) -> Vec<f64> {
-    (0..count)
-        .map(|index| generator(index as f64 / 1000.0))
-        .collect()
 }
 
 #[cfg(test)]
@@ -289,5 +266,54 @@ mod tests {
         };
         let (output, _) = reconstruct_gain_map(&mask, &scale, &meta).unwrap();
         assert_eq!(output.data[6], 1);
+    }
+
+    #[test]
+    fn composed_curve_matches_the_original_sampled_tables_for_every_input_code() {
+        fn table(count: usize, compute: impl Fn(f64) -> f64) -> Vec<f64> {
+            (0..count)
+                .map(|index| compute(index as f64 / 1000.0))
+                .collect()
+        }
+        let (scale, meta) = modern_scale();
+        let mask = GainMapRaster {
+            width: 256,
+            height: 1,
+            bytes_per_row: 256,
+            channel_count: 1,
+            data: (0..=255).collect(),
+        };
+        let (output, params) = reconstruct_gain_map(&mask, &scale, &meta).unwrap();
+        let gray = table(1001, |x| x.powf(0.625));
+        let linear = table(1001, |x| x.powf(2.2));
+        let boost = table(1001, |x| (x * params.headroom_scale + 1.0).powf(2.2));
+        let log = table(8001, |x| {
+            if x == 0.0 {
+                0.0
+            } else {
+                params.log2_scale * swift_min_max_clamp(x, 1.0, params.max_boost).log2()
+            }
+        });
+        let expected: Vec<u8> = mask
+            .data
+            .iter()
+            .map(|&code| {
+                let gray = gray[((f64::from(code) / 255.0 * 1000.0) as usize).min(1000)];
+                let boosted = if gray < params.knee {
+                    1.0
+                } else {
+                    let t = (gray - params.knee) / params.knee_range;
+                    let value = linear[((t * 1000.0) as usize).min(1000)];
+                    boost[((value * 1000.0) as usize).min(1000)]
+                };
+                let index = if boosted < 1.0 {
+                    1000
+                } else {
+                    ((boosted.min(8.0) * 1000.0) as usize).min(8000)
+                };
+                (log[index] as i32).clamp(0, 255) as u8
+            })
+            .collect();
+        assert_eq!(output.data, expected);
     }
 }

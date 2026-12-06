@@ -881,9 +881,12 @@ name = "xdremux-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "half",
  "jpeg-encoder",
  "serde_json",
+ "sha2",
  "tempfile",
+ "uuid",
  "xdremux-codec",
  "xdremux-container",
  "xdremux-engine",
