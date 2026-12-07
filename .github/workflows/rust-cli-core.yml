@@ -127,7 +127,7 @@ jobs:
 
       - name: Restore vcpkg dependency archives
         if: runner.os == 'Windows' && steps.vcpkg-cache.outputs.ports != ''
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/xdremux-vcpkg-archives
           key: v1-vcpkg-libheif-hevc-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-md-${{ steps.vcpkg-cache.outputs.image }}-${{ steps.vcpkg-cache.outputs.ports }}
@@ -188,7 +188,7 @@ jobs:
           printf 'image=%s\n' "$ImageVersion" >> "$GITHUB_OUTPUT"
           python3 -m unittest tests.test_macos_distribution -v
       - name: Restore native compiler objects
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/xdremux-native-ccache
           key: v1-native-ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-tools.outputs.image }}-${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/build_native.py') }}
