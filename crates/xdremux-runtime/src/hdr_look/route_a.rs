@@ -170,6 +170,9 @@ pub(super) fn render(input: &Path, dir: &Path, max_edge: u32, adapter: &Path) ->
     };
     let gain_size = math(fitted_even_dimensions(w, h, edge & !1))?;
     let mut reduce = math(AreaReduction::<6>::new(size, gain_size))?;
+    let (gain_w, gain_h) = gain_size;
+    let mut base_peaks = vec![[0.0_f32; 3]; gain_w * gain_h];
+    let gain_columns: Vec<_> = (0..w).map(|x| x * gain_w / w).collect();
 
     unstyled.rewind()?;
     let mut row = vec![[0.; 6]; w];
@@ -177,7 +180,12 @@ pub(super) fn render(input: &Path, dir: &Path, max_edge: u32, adapter: &Path) ->
         let fy = (y as f64 + 0.5) / h as f64;
         let s = sdr.read()?;
         let u = unstyled.read()?;
+        let gain_row_start = (y * gain_h / h) * gain_w;
+        let peak_row = &mut base_peaks[gain_row_start..gain_row_start + gain_w];
         for (x, dst) in row.iter_mut().enumerate() {
+            for (channel, value) in peak_row[gain_columns[x]].iter_mut().zip(s[x]) {
+                *channel = channel.max(value);
+            }
             let fx = (x as f64 + 0.5) / w as f64;
             let max = s[x][0].max(s[x][1]).max(s[x][2]);
             let mut scene = eval_luma_grid_y(&board, positive_luminance(&u[x]), fx, fy);
@@ -201,7 +209,11 @@ pub(super) fn render(input: &Path, dir: &Path, max_edge: u32, adapter: &Path) ->
         }
         math(reduce.push_row(&row))?;
     }
-    let map = math(encode_route_a_gains(&math(reduce.finish())?, gain_size))?;
+    let map = math(encode_route_a_gains(
+        &math(reduce.finish())?,
+        &base_peaks,
+        gain_size,
+    ))?;
     let output = dir.join("hdr.heic");
     fs::write(&output, assemble(&source, map)?).map_err(io)?;
     let native = client.imageio_gain_map_facts(&output)?;

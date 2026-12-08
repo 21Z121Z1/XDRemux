@@ -4,6 +4,8 @@ use crate::GainMapRaster;
 
 const GAIN_OFFSET: f32 = 1. / 64.;
 const MAX_GAIN_EV: f64 = 3.5;
+// Leave room for the quantized HEVC carrier around the mastering peak.
+const CARRIER_PEAK_MARGIN_EV: f32 = 0.14;
 
 pub struct RouteAGainMap {
     pub raster: GainMapRaster,
@@ -16,14 +18,21 @@ pub struct RouteAGainMap {
 
 /// Synthesize the stored bidirectional RGB gain from area-averaged SDR and
 /// rendered HDR. Each row-major pixel contains the two linear Display P3
-/// triples. The render has already evaluated De-LTM at source resolution.
+/// triples. The source-resolution SDR maxima cover the same storage cells
+/// and constrain the encoded gain near high-contrast highlights.
 pub fn encode_route_a_gains(
     base_and_target: &[[f32; 6]],
+    base_peaks: &[[f32; 3]],
     (width, height): (usize, usize),
 ) -> Result<RouteAGainMap> {
     if width.checked_mul(height).filter(|&n| n != 0) != Some(base_and_target.len())
         || width.checked_mul(3).is_none()
-        || base_and_target.iter().flatten().any(|v| !v.is_finite())
+        || base_peaks.len() != base_and_target.len()
+        || base_and_target
+            .iter()
+            .flatten()
+            .chain(base_peaks.iter().flatten())
+            .any(|v| !v.is_finite())
     {
         return Err(invalid("invalid raster for Route A Gain Map"));
     }
@@ -44,6 +53,7 @@ pub fn encode_route_a_gains(
     let mut codes = vec![0; width * height * 3];
     let mut gain = vec![0.; base_and_target.len()];
     let mut horizontal = gain.clone();
+    let mut channel_gains = vec![[0.; 3]; gain.len()];
     for c in 0..3 {
         for (ev, pixel) in gain.iter_mut().zip(base_and_target) {
             let base = pixel[c].max(0.);
@@ -51,6 +61,15 @@ pub fn encode_route_a_gains(
             *ev = ((target + GAIN_OFFSET) / (base + GAIN_OFFSET)).log2();
         }
         filter_stored_gains(&mut gain, &mut horizontal, width, height);
+        for (rgb, &ev) in channel_gains.iter_mut().zip(&gain) {
+            rgb[c] = ev;
+        }
+    }
+    limit_carrier_peaks(&mut channel_gains, base_peaks, width, height);
+    for c in 0..3 {
+        for (ev, rgb) in gain.iter_mut().zip(&channel_gains) {
+            *ev = rgb[c];
+        }
         let mut sample: Vec<_> = gain
             .chunks_exact(width)
             .step_by(2)
@@ -88,6 +107,30 @@ pub fn encode_route_a_gains(
         offset: f64::from(GAIN_OFFSET),
         capacity_ev,
     })
+}
+
+/// Account for bright SDR pixels within a texel's reconstruction footprint.
+/// A common EV reduction keeps the ratios between boosted channels stable.
+fn limit_carrier_peaks(gains: &mut [[f32; 3]], peaks: &[[f32; 3]], w: usize, h: usize) {
+    let peak_limit = (HDR_MASTER_HEADROOM as f32) * (-CARRIER_PEAK_MARGIN_EV).exp2();
+    for (i, g) in gains.iter_mut().enumerate() {
+        let y = i / w;
+        let x = i % w;
+        let mut peak = [0.0_f32; 3];
+        for row in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+            for column in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                for (channel, value) in peak.iter_mut().zip(peaks[row * w + column]) {
+                    *channel = channel.max(value);
+                }
+            }
+        }
+        let excess = (0..3)
+            .map(|c| g[c] - ((peak_limit + GAIN_OFFSET) / (peak[c] + GAIN_OFFSET)).log2())
+            .fold(0.0_f32, f32::max);
+        for channel in g {
+            *channel -= excess;
+        }
+    }
 }
 
 /// σ=0.5 Gaussian prefilter at the carrier resolution, as in Route A.
@@ -167,12 +210,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn carrier_peak_guard_accounts_for_bright_pixels_in_an_adjacent_footprint() {
+        let mut nodes = [[2.5, 2.3, 2.2], [0.0, 0.0, 0.0]];
+        let source_peaks = [[0.5, 0.45, 0.4], [1.2, 1.1, 0.9]];
+        limit_carrier_peaks(&mut nodes, &source_peaks, 2, 1);
+        assert!(nodes[0][0] < 2.5);
+        assert!((nodes[0][0] - nodes[0][1] - 0.2).abs() < 1e-6);
+        assert_eq!(nodes[1], [0.0; 3]);
+        let decoded = (1.2 + GAIN_OFFSET) * nodes[0][0].exp2() - GAIN_OFFSET;
+        assert!(decoded < HDR_MASTER_HEADROOM as f32);
+    }
+
+    #[test]
     fn signed_map_carries_both_directions_using_the_same_unchanged_base() {
         let mut pixels = vec![[0.4, 0.3, 0.2, 0.15, 0.18, 0.17]; 16 * 8];
         for pixel in pixels.iter_mut().skip(16 * 4) {
             *pixel = [0.4, 0.3, 0.2, 0.8, 0.9, 0.6];
         }
-        let map = encode_route_a_gains(&pixels, (16, 8)).unwrap();
+        let map = encode_route_a_gains(&pixels, &[[0.4, 0.3, 0.2]; 16 * 8], (16, 8)).unwrap();
         for i in [0, 16 * 7] {
             for c in 0..3 {
                 let code = f64::from(map.raster.data[i * 3 + c]) / 255.;
