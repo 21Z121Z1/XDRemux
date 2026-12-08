@@ -65,7 +65,7 @@ pub(super) fn run(
         return CliOutcome::from_success(ok);
     }
     #[cfg(not(target_os = "macos"))]
-    let adapter = None;
+    let adapter: Option<PathBuf> = None;
     #[cfg(target_os = "macos")]
     let adapter = match super::resolve_apple_adapter_executable() {
         Ok(path) => Some(path),

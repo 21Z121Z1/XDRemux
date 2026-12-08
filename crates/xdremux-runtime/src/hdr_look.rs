@@ -359,7 +359,12 @@ fn publish_item(
     let render = scratch.path().join("render");
     renderer(&item.input, &render)?;
     let image = render.join("hdr.heic");
-    fs::File::open(&image).map_err(io)?.sync_all().map_err(io)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&image)
+        .map_err(io)?
+        .sync_all()
+        .map_err(io)?;
     validate_destination(&item.output)?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     crate::live_photo_package::rename_exclusive(&image, &item.output).map_err(io)?;
