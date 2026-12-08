@@ -63,10 +63,9 @@ pub use android_motion_photo::{
 pub use categorize::{
     CategorizeDisposition, CategorizeItemReceipt, CategorizeMode, CategorizeReceipt,
 };
-#[cfg(target_os = "macos")]
-pub use hdr_look::render_hdr_look;
 pub use hdr_look::{
-    plan_hdr_look, HdrLookItem, HdrLookPlan, HdrLookReceipt, HdrLookResult, HdrLookStatus,
+    plan_hdr_look, render_hdr_look, HdrLookItem, HdrLookPlan, HdrLookReceipt, HdrLookResult,
+    HdrLookStatus,
 };
 pub use live_photo::LivePhotoFileReceipt;
 pub use live_photo_package::validate_still_output_path;

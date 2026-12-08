@@ -1,6 +1,20 @@
 //! Policy for the separate, source-preserving Styles reconstruction outcome.
 pub const STYLE_RECONSTRUCTION_METADATA_VERSIONS: &[u32] = &[8, 9, 15, 16];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HdrLookMode {
+    DeLtm,
+    PreserveGainMap,
+}
+
+pub fn plan_hdr_look_mode(de_ltm: bool, hdr_upconvert: bool) -> Result<HdrLookMode, &'static str> {
+    match (de_ltm, hdr_upconvert) {
+        (true, _) => Ok(HdrLookMode::DeLtm),
+        (false, true) => Ok(HdrLookMode::PreserveGainMap),
+        (false, false) => Err("--no-de-ltm and --no-hdr-upconvert cannot be combined"),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StyleReconstructionPlan {
     pub max_edge: u32,

@@ -29,6 +29,44 @@ fn ensure_u32(value: u64, context: &str) -> Result<()> {
     crate::graph::ensure_u32(value, context, "the current 32-bit iloc contract")
 }
 
+const APPLE_HDR_AUX_TYPE: &[u8] = b"urn:com:apple:photo:2020:aux:hdrgainmap\0";
+
+/// Identify the primary-linked legacy Apple carrier. Native gain-map
+/// expansion is checked by the consumer before accepting this carrier.
+pub fn has_legacy_apple_gain_map(source: &[u8]) -> Result<bool> {
+    let top = scan_top_level_boxes(source)?;
+    let meta = parse_meta_box(source, one_top_level(&top.boxes, META, "HEIF meta")?)?;
+    let Some(iref) = meta.iref.as_ref() else {
+        return Ok(false);
+    };
+    for reference in &iref.entries {
+        if reference.kind != AUXL
+            || !reference.to_item_ids.contains(&meta.primary_item_id)
+            || reference.from_item_id == meta.primary_item_id
+        {
+            continue;
+        }
+        let Some(aux) =
+            associated_property_index(&meta, reference.from_item_id, AUXC).and_then(|index| {
+                meta.properties
+                    .iter()
+                    .find(|property| property.index == u32::from(index))
+            })
+        else {
+            continue;
+        };
+        let boxes = parse_boxes(source, aux.box_range.clone())?;
+        if boxes.first().is_some_and(|header| {
+            let payload = header.payload_range();
+            payload.len() >= 4
+                && source[payload.start + 4..payload.end].starts_with(APPLE_HDR_AUX_TYPE)
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 const ISO_21496_AUX_TYPE: &[u8] = b"urn:iso:std:iso:ts:21496:-1\0";
 const HDRGM_XMP_ITEM_NAME: &[u8] = b"hdrgm-xmp";
 const GAIN_MAP_XMP_MARKERS: [&[u8]; 4] = [

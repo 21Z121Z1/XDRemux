@@ -18,7 +18,7 @@ Swift 包提供 Apple 适配器，Python 工具用于研究和训练。两者不
 | `inspect` | 报告解析到的源数据，不转换媒体。 |
 | `validate` | 检查支持的 ISO HDR HEIF、Live Photo 成员或 PVT 目录，不转换媒体。 |
 | `reconstruct-styles` | 保留 SDR，使用内嵌 Apple Styles 数据重建相对场景 HDR（macOS）。 |
-| `hdr-look` | 从原始摄影风格照片或文件夹生成 HDR HEIC 照片（macOS）。 |
+| `hdr-look` | 移除静态照片的局部色调映射，或原样复制带 HDR Gain Map 的照片。 |
 
 ```bash
 xdremux --help
@@ -32,23 +32,28 @@ xdremux convert --help
 ```bash
 xdremux hdr-look '/path/to/photo.HEIC'
 xdremux hdr-look '/path/to/folder' --recursive --output-dir '/path/to/results'
+xdremux hdr-look '/path/to/photo.HEIC' --no-de-ltm --hdr-upconvert
 ```
 
-接受多个照片或文件夹路径。默认保留原图尺寸，使用 8× HDR 亮度余量；
-`--headroom` 支持 2、4、8。不指定 `--output-dir` 时，在首个输入旁创建新的
-`HDR-Look-<id>` 文件夹。输出仅有 `.hdr-look.heic` 照片，文件名包含根据源路径
-生成的后缀，避免不同文件夹内的同名照片冲突。不保留报告、清单或 EXR。
-完成和失败信息显示在终端；`--json` 仅向标准输出返回结果。
-`--dry-run` 只列出输入与目标，不调用原生处理，也不写文件。
+`--de-ltm` 和 `--hdr-upconvert` 默认开启。De-LTM 通过内嵌摄影风格资源恢复亮度，
+使用 203 nit 漫反射白点和 1000 nit HDR 肩部。输出保留压缩 SDR 主图及其元数据，
+并在带正负增益的 ISO 21496-1 RGB Gain Map 中保存 HDR。De-LTM 需要 Apple 芯片、
+macOS 27 或更新版本以及 Apple 适配器。缺少 LinearThumbnail 或所需 Styles 键时，
+该照片会明确失败。
 
-保留原图和已有目标文件。扫描文件夹时跳过符号链接和已生成的 HDR-look 文件。
-某张失败后继续处理其余照片；任何失败都会返回非零退出码。输入需包含受支持的
-摄影风格内嵌数据，并要求 Apple Silicon、macOS 27 或更新版本；缺少数据会明确
-报错。macOS 应用的 **摄影风格 HDR** 工作区使用同一命令，提供照片／文件夹选择、
-HDR 亮度余量与输出目录设置。
+使用 `--no-de-ltm --hdr-upconvert` 时，带有效 ISO 或 Apple HDR Gain Map 的照片
+会逐字节复制。没有有效 Gain Map 的照片会失败。旧版 Apple Gain Map 需要 Apple
+适配器验证。开启 De-LTM 时，两种 HDR 升转换设置的结果相同。关闭两个选项会以
+用法错误退出，退出码为 2。
 
-算法与原生回读边界见[摄影风格 HDR 重建](styles-reconstruction.md)。
-下方独立研究命令仍保留完整中间结果。
+`--max-edge` 限制 De-LTM Gain Map 的长边。默认值 0 使用编码主图长边的一半。
+De-LTM 始终以原图分辨率计算曲线。不指定 `--output-dir` 时，命令在首个输入旁新建
+`HDR-Look-<id>` 目录。`--recursive` 跳过符号链接、PVT 包和已生成的输出。
+命令保留原图和已有目标，拒绝写入 PVT 包内。
+
+每张成功的照片生成一个 `.hdr-look.heic` 文件。单张失败不会生成照片，批次继续处理。
+`--dry-run` 输出 JSON 计划，无需调用适配器或写文件。`--json` 输出批处理回执。
+两者都包含实际的 `de_ltm` 和 `hdr_upconvert` 状态。
 
 ## `reconstruct-styles`
 

@@ -18,7 +18,7 @@ The Swift package provides the Apple adapter. Python tools support research and 
 | `inspect` | Parsed source facts. No conversion. |
 | `validate` | Supported ISO HDR HEIF, a Live Photo member, or a PVT directory. No conversion. |
 | `reconstruct-styles` | Reconstruct relative scene HDR from embedded Apple Styles data while preserving SDR (macOS). |
-| `hdr-look` | Generate HDR HEIC photos from original Styles photos or folders (macOS). |
+| `hdr-look` | Remove local tone mapping from stills or copy stills with an existing HDR Gain Map. |
 
 ```bash
 xdremux --help
@@ -32,24 +32,33 @@ The option definitions are in [the CLI source](../crates/xdremux-cli/src/lib.rs)
 ```bash
 xdremux hdr-look '/path/to/photo.HEIC'
 xdremux hdr-look '/path/to/folder' --recursive --output-dir '/path/to/results'
+xdremux hdr-look '/path/to/photo.HEIC' --no-de-ltm --hdr-upconvert
 ```
 
-Accepts multiple photo or folder paths. The default uses original pixels and
-8× headroom; `--headroom` accepts 2, 4 or 8. A new `HDR-Look-<id>` directory
-beside the first input is used unless `--output-dir` is supplied. The output
-contains only `.hdr-look.heic` photos, with path-derived suffixes to avoid
-same-name collisions. No report, manifest or EXR sidecar is retained. Results
-and failures are displayed in the terminal; `--json` emits them to stdout.
-`--dry-run` lists inputs and destinations without native calls or file writes.
+`--de-ltm` and `--hdr-upconvert` are enabled by default. De-LTM reads the
+embedded Photographic Styles resources to render a 203-nit diffuse white and a
+1000-nit HDR shoulder. The output preserves the compressed SDR primary and its
+metadata and carries the HDR rendition in a signed ISO 21496-1 RGB Gain Map.
+De-LTM requires Apple silicon, macOS 27 or newer, and the Apple adapter. A
+missing LinearThumbnail or required Styles key fails the photo.
 
-Originals and existing destinations are preserved. Folder discovery skips
-symlinks and generated HDR-look files. A failed photo does not stop the batch;
-any failure produces a nonzero exit status. Requires supported embedded Styles
-data, Apple Silicon and macOS 27 or newer. Missing data fails explicitly.
+With `--no-de-ltm --hdr-upconvert`, a still with a valid ISO or Apple HDR Gain
+Map is copied byte for byte. A still without a valid Gain Map fails. Legacy
+Apple Gain Maps require the Apple adapter for validation. De-LTM produces the
+same result with either upconvert setting. Disabling both options exits with
+usage status 2.
 
-See [Styles HDR reconstruction](styles-reconstruction.en.md) for algorithm and
-native-readback limits. The separate research command below retains its full
-intermediate outputs.
+`--max-edge` caps the De-LTM Gain Map long edge. The default value of 0 uses
+half the coded primary size. De-LTM evaluates the curves at the full source
+resolution. With no `--output-dir`, the command creates an
+`HDR-Look-<id>` directory beside the first input. `--recursive` skips symlinks,
+PVT packages, and generated outputs. The command preserves originals and
+existing destinations and rejects writes inside a PVT package.
+
+Each successful photo produces one `.hdr-look.heic` file. A failed photo leaves
+no output and the batch continues. `--dry-run` emits a JSON plan without invoking
+the adapter or writing files. `--json` emits a batch receipt. Both include the
+effective `de_ltm` and `hdr_upconvert` flags.
 
 ## `reconstruct-styles`
 

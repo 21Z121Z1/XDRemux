@@ -275,3 +275,24 @@ private func adapterError(_ message: String) -> NSError {
         userInfo: [NSLocalizedDescriptionKey: message]
     )
 }
+
+/// Observe the original Apple auxiliary and its ImageIO HDR rendition.
+func readLegacyAppleGainMap(inputPath: String) throws -> (width: Int, height: Int, bytes: Int, headroom: Float) {
+    let url = URL(fileURLWithPath: inputPath)
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let auxiliary = CGImageSourceCopyAuxiliaryDataInfoAtIndex(
+              source, 0, kCGImageAuxiliaryDataTypeHDRGainMap
+          ) as? [CFString: Any],
+          let data = auxiliary[kCGImageAuxiliaryDataInfoData] as? Data,
+          let description = auxiliary[kCGImageAuxiliaryDataInfoDataDescription] as? [CFString: Any],
+          let width = description[kCGImagePropertyWidth] as? NSNumber,
+          let height = description[kCGImagePropertyHeight] as? NSNumber else {
+        throw adapterError("ImageIO cannot read the original Apple HDR Gain Map")
+    }
+    let options = [kCGImageSourceDecodeRequest: kCGImageSourceDecodeToHDR]
+    guard let image = CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary),
+          image.contentHeadroom.isFinite else {
+        throw adapterError("ImageIO cannot expand the original Apple HDR Gain Map")
+    }
+    return (width.intValue, height.intValue, data.count, image.contentHeadroom)
+}

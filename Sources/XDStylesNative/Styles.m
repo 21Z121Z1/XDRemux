@@ -118,14 +118,30 @@ static NSDictionary *Render(CIImage *image, CIContext *context, CGColorSpaceRef 
     return RenderRows(image,context,space,path,SIZE_MAX);
 }
 
-static NSDictionary *Decode(NSDictionary *request) {
+static NSDictionary *Decode(NSDictionary *request, BOOL deLtm) {
     NSString *inputPath=request[@"input_path"],*dir=request[@"output_path"];
     NSData *plist=[NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"styles.plist"]];
+    Require(plist != nil, @"Missing styles.plist");
     NSError *error=nil;
     NSDictionary *stored=[NSPropertyListSerialization propertyListWithData:plist options:NSPropertyListImmutable format:nil error:&error];
     Require([stored isKindOfClass:NSDictionary.class],error.description ?: @"Invalid Styles property list");
     Require([request[@"supported_metadata_versions"] containsObject:stored[@"0"]],
         [NSString stringWithFormat:@"Unsupported Styles metadata version 0.%@",stored[@"0"]]);
+    NSMutableDictionary *deltmEncoding = nil;
+    if (deLtm) {
+        NSDictionary *i = stored[@"i"];
+        Require([i isKindOfClass:NSDictionary.class], @"Missing styles.plist LinearThumbnail i.Gain / Range");
+        deltmEncoding = [NSMutableDictionary dictionary];
+        for (NSString *key in @[@"Gain", @"OriginalRangeMin", @"OriginalRangeMax", @"4", @"h"]) {
+            BOOL styleKey = [key isEqualToString:@"4"] || [key isEqualToString:@"h"];
+            id value = (styleKey ? stored : i)[key];
+            Require([value isKindOfClass:NSNumber.class] &&
+                    CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID() &&
+                    isfinite([value doubleValue]),
+                [NSString stringWithFormat:@"Missing or invalid styles.plist %@%@", styleKey ? @"" : @"i.", key]);
+            deltmEncoding[key] = value;
+        }
+    }
     NSData *coeff=stored[@"1"];
     Require([coeff isKindOfClass:NSData.class] && coeff.length>0,@"Missing Styles coefficients");
     Require(dlopen("/System/Library/PrivateFrameworks/NeutrinoCore.framework/NeutrinoCore",RTLD_NOW|RTLD_LOCAL)!=NULL,@"NeutrinoCore is unavailable");
@@ -160,7 +176,7 @@ static NSDictionary *Decode(NSDictionary *request) {
     NSDictionary *imageProperties=CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source,0,NULL)); CFRelease(source);
     int orientation=[imageProperties[(__bridge id)kCGImagePropertyOrientation] intValue] ?: 1;
     Require(orientation>=1 && orientation<=8,@"Missing or unsupported image orientation");
-    NSUInteger edge=[request[@"max_edge"] unsignedIntegerValue];
+    NSUInteger edge=deLtm ? 0 : [request[@"max_edge"] unsignedIntegerValue];
     double scale=edge?fmin(1.,(double)edge/fmax(input.extent.size.width,input.extent.size.height)):1.;
     CGSize canvas=CGSizeMake(floor(input.extent.size.width*scale),floor(input.extent.size.height*scale));
     input=Canvas(input,canvas);
@@ -175,6 +191,17 @@ static NSDictionary *Decode(NSDictionary *request) {
     Require(unstyled!=nil,error.description ?: @"Native reverse Apply failed");
     CGColorSpaceRef linear=CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearDisplayP3);
     CIContext *context=Context(linear),*unmanaged=Context(NULL);
+    if (deLtm) {
+        NSDictionary *u = RenderRows(unstyled, context, linear, [dir stringByAppendingPathComponent:@"unstyled.f32"], 128);
+        [context clearCaches];
+        NSDictionary *sdr = RenderRows(input, context, linear, [dir stringByAppendingPathComponent:@"original_sdr.f32"], 128);
+        [context clearCaches];
+        CIImage *lt = RawImage([dir stringByAppendingPathComponent:@"linear.heic"]);
+        NSDictionary *l = Render(lt, unmanaged, NULL, [dir stringByAppendingPathComponent:@"thumbnail_codes.f32"]);
+        CGColorSpaceRelease(linear);
+        return @{@"schema_version":@2, @"unstyled":u, @"sdr":sdr, @"thumbnail":l,
+            @"linear_thumbnail_encoding":deltmEncoding};
+    }
     NSDictionary *u=Render(unstyled,context,linear,[dir stringByAppendingPathComponent:@"unstyled.f32"]);
     Render(input,context,linear,[dir stringByAppendingPathComponent:@"original_sdr.f32"]);
     // Store the original HDR as a baseline and a detail source, not as a scene reference.
@@ -293,7 +320,8 @@ NSDictionary *XDStylesPerform(NSDictionary *request, NSError **error) {
     NSError *failure=nil;
     @autoreleasepool {
     @try {
-        if([request[@"operation"] isEqualToString:@"styles-decode-reverse"]) result=Decode(request);
+        if([request[@"operation"] isEqualToString:@"styles-decode-reverse"]) result=Decode(request, NO);
+        else if([request[@"operation"] isEqualToString:@"styles-decode-deltm"]) result=Decode(request, YES);
         else if([request[@"operation"] isEqualToString:@"styles-readback"]) result=Readback(request);
         else if([request[@"operation"] isEqualToString:@"styles-decode-matte"]) result=DecodeMatte(request);
         else result=Encode(request);
