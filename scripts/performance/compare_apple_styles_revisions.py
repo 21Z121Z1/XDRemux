@@ -577,17 +577,28 @@ def require_equivalent_outputs(report, feature, outputs):
     if feature != "Styles":
         require_identical_outputs(report, feature)
         return
-    # If both arms produced precisely the same complete-file hash set, every
-    # observed variant already has an exact counterpart. No masking or
-    # interpretation of its metadata is needed. Profile outputs must belong
-    # to their own arm's timed set; otherwise use the strict field-level path.
-    baseline = set(comparison["sha256"]["baseline"])
-    candidate = set(comparison["sha256"]["candidate"])
-    profiles_match = all(profile["output_sha256"] in comparison["sha256"][role]
-                         for role in ("baseline", "candidate")
-                         if (profile := report.get(f"{role}_profile")))
-    if baseline and baseline == candidate and profiles_match:
-        comparison["equivalence"] = "matching-byte-variant-sets"
+    # If every observed candidate output (timed + profile) is byte-identical to
+    # an observed baseline output, no novel candidate byte variant exists and no
+    # metadata normalization is needed. Strict set equality fails spuriously when
+    # baseline samples two Apple non-deterministic variants while candidate only
+    # draws one of them. Any candidate hash absent from baseline still requires
+    # the narrow Tag 84 proof below.
+    baseline_timed = set(comparison["sha256"]["baseline"])
+    candidate_timed = set(comparison["sha256"]["candidate"])
+    baseline_all = set(baseline_timed)
+    if profile := report.get("baseline_profile"):
+        baseline_all.add(profile["output_sha256"])
+    candidate_all = set(candidate_timed)
+    if profile := report.get("candidate_profile"):
+        candidate_all.add(profile["output_sha256"])
+    if baseline_all and candidate_all and candidate_all <= baseline_all:
+        profiles_match = all(profile["output_sha256"] in comparison["sha256"][role]
+                             for role in ("baseline", "candidate")
+                             if (profile := report.get(f"{role}_profile")))
+        if baseline_timed == candidate_timed and profiles_match:
+            comparison["equivalence"] = "matching-byte-variant-sets"
+        else:
+            comparison["equivalence"] = "candidate-subset-of-baseline-variants"
         return
 
     # A novel observed byte variant still requires the narrow Tag 84 proof.
