@@ -18,7 +18,7 @@ The Swift package provides the Apple adapter. Python tools support research and 
 | `inspect` | Parsed source facts. No conversion. |
 | `validate` | Supported ISO HDR HEIF, a Live Photo member, or a PVT directory. No conversion. |
 | `reconstruct-styles` | Reconstruct relative scene HDR from embedded Apple Styles data while preserving SDR (macOS). |
-| `hdr-look` | Remove local tone mapping from stills or copy stills with an existing HDR Gain Map. |
+| `hdr-look` | Render HDR stills and Apple Live Photos with De-LTM or the original look. |
 
 ```bash
 xdremux --help
@@ -30,35 +30,45 @@ The option definitions are in [the CLI source](../crates/xdremux-cli/src/lib.rs)
 ## `hdr-look`
 
 ```bash
-xdremux hdr-look '/path/to/photo.HEIC'
-xdremux hdr-look '/path/to/folder' --recursive --output-dir '/path/to/results'
-xdremux hdr-look '/path/to/photo.HEIC' --no-de-ltm --hdr-upconvert
+xdremux hdr-look capture.HEIC capture.MOV --live-photo-output pvt --output-dir results
+xdremux hdr-look /path/to/folder --recursive --output-dir results
+xdremux hdr-look capture.HEIC --no-de-ltm --hdr-upconvert --output-dir native-look
 ```
 
-`--de-ltm` and `--hdr-upconvert` are enabled by default. De-LTM reads the
-embedded Photographic Styles resources to render a 203-nit diffuse white and a
-1000-nit HDR shoulder. The output preserves the compressed SDR primary and its
-metadata and carries the HDR rendition in a signed ISO 21496-1 RGB Gain Map.
-De-LTM requires Apple silicon, macOS 27 or newer, and the Apple adapter. A
-missing LinearThumbnail or required Styles key fails the photo.
+Both `--de-ltm` and `--hdr-upconvert` default to enabled.
 
-With `--no-de-ltm --hdr-upconvert`, a still with a valid ISO or Apple HDR Gain
-Map is copied byte for byte. A still without a valid Gain Map fails. Legacy
-Apple Gain Maps require the Apple adapter for validation. De-LTM produces the
-same result with either upconvert setting. Disabling both options exits with
-usage status 2.
+- **De-LTM** renders stills from the embedded Photographic Styles resources.
+  Stills keep their compressed SDR primary and use an ISO 21496-1 RGB Gain
+  Map for HDR. Live Photo video uses unstyled color, a 203-nit diffuse white
+  and a 1000-nit shoulder.
+- **Original look** with `--no-de-ltm --hdr-upconvert` copies a still with a valid
+  ISO or Apple HDR Gain Map byte for byte. Live Photo video keeps its styled
+  color and diffuse tone mapping, with highlights aligned to the original HDR
+  still.
 
-`--max-edge` caps the De-LTM Gain Map long edge. The default value of 0 uses
-half the coded primary size. De-LTM evaluates the curves at the full source
-resolution. With no `--output-dir`, the command creates an
-`HDR-Look-<id>` directory beside the first input. `--recursive` skips symlinks,
-PVT packages, and generated outputs. The command preserves originals and
-existing destinations and rejects writes inside a PVT package.
+De-LTM produces the same result with either upconvert setting. Disabling both
+options exits with usage status 2. De-LTM and Live Photo HLG require Apple
+silicon, macOS 27 or newer, and the Apple adapter. Missing LinearThumbnail or
+required Styles data fails the item. The original-look mode requires a valid
+still Gain Map.
 
-Each successful photo produces one `.hdr-look.heic` file. A failed photo leaves
-no output and the batch continues. `--dry-run` emits a JSON plan without invoking
-the adapter or writing files. `--json` emits a batch receipt. Both include the
-effective `de_ltm` and `hdr_upconvert` flags.
+Live Photo video uses Main 10 HEVC with BT.2020 HLG at the source coded size
+and presentation timestamps. The target video bitrate is 1.25 times the source
+rate, bounded to 15–60 Mb/s. The source aperture, display matrix, companion
+tracks, and pairing identifier travel with the output. `--live-photo-output pair`
+creates sibling HEIC and MOV files by default. `pvt` publishes a package.
+Standalone photos produce a single HEIC in either setting.
+
+Directory discovery visits HEIC/HEIF files and their MOV companions.
+`--recursive` includes subdirectories and skips symlinks, PVT packages, and
+generated outputs. `--max-edge` caps the still's De-LTM Gain Map long edge.
+The default value of 0 uses half the coded primary size. Without
+`--output-dir`, XDRemux creates an `HDR-Look-<id>` directory beside the first
+input. Output publication preserves source files and existing destinations.
+
+`--dry-run` emits a JSON plan without writing files or invoking the adapter.
+`--json` emits a batch receipt, including the movie frame count, still anchor, and bitrate facts
+for successful Live Photos. The batch continues after an item fails.
 
 ## `reconstruct-styles`
 

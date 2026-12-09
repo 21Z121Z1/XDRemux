@@ -18,7 +18,7 @@ Swift 包提供 Apple 适配器，Python 工具用于研究和训练。两者不
 | `inspect` | 报告解析到的源数据，不转换媒体。 |
 | `validate` | 检查支持的 ISO HDR HEIF、Live Photo 成员或 PVT 目录，不转换媒体。 |
 | `reconstruct-styles` | 保留 SDR，使用内嵌 Apple Styles 数据重建相对场景 HDR（macOS）。 |
-| `hdr-look` | 移除静态照片的局部色调映射，或原样复制带 HDR Gain Map 的照片。 |
+| `hdr-look` | 为静态照片和 Apple 实况照片生成 De-LTM 或保留原观感的 HDR。 |
 
 ```bash
 xdremux --help
@@ -30,30 +30,37 @@ xdremux convert --help
 ## `hdr-look`
 
 ```bash
-xdremux hdr-look '/path/to/photo.HEIC'
-xdremux hdr-look '/path/to/folder' --recursive --output-dir '/path/to/results'
-xdremux hdr-look '/path/to/photo.HEIC' --no-de-ltm --hdr-upconvert
+xdremux hdr-look capture.HEIC capture.MOV --live-photo-output pvt --output-dir results
+xdremux hdr-look /path/to/folder --recursive --output-dir results
+xdremux hdr-look capture.HEIC --no-de-ltm --hdr-upconvert --output-dir native-look
 ```
 
-`--de-ltm` 和 `--hdr-upconvert` 默认开启。De-LTM 通过内嵌摄影风格资源恢复亮度，
-使用 203 nit 漫反射白点和 1000 nit HDR 肩部。输出保留压缩 SDR 主图及其元数据，
-并在带正负增益的 ISO 21496-1 RGB Gain Map 中保存 HDR。De-LTM 需要 Apple 芯片、
-macOS 27 或更新版本以及 Apple 适配器。缺少 LinearThumbnail 或所需 Styles 键时，
-该照片会明确失败。
+`--de-ltm` 和 `--hdr-upconvert` 默认开启。
 
-使用 `--no-de-ltm --hdr-upconvert` 时，带有效 ISO 或 Apple HDR Gain Map 的照片
-会逐字节复制。没有有效 Gain Map 的照片会失败。旧版 Apple Gain Map 需要 Apple
-适配器验证。开启 De-LTM 时，两种 HDR 升转换设置的结果相同。关闭两个选项会以
-用法错误退出，退出码为 2。
+- **De-LTM** 通过内嵌摄影风格资源恢复静图亮度，保留压缩 SDR 主图，
+  以 ISO 21496-1 RGB Gain Map 保存 HDR。实况照片视频使用去风格化色彩、
+  203 nit 漫反射白点和 1000 nit 肩部。
+- **原始观感** 使用 `--no-de-ltm --hdr-upconvert`，逐字节复制带有效 ISO
+  或 Apple HDR Gain Map 的静图。实况视频保留摄影风格色彩及漫反射色调映射，
+  并参考原 HDR 静图对齐高光。
 
-`--max-edge` 限制 De-LTM Gain Map 的长边。默认值 0 使用编码主图长边的一半。
-De-LTM 始终以原图分辨率计算曲线。不指定 `--output-dir` 时，命令在首个输入旁新建
-`HDR-Look-<id>` 目录。`--recursive` 跳过符号链接、PVT 包和已生成的输出。
-命令保留原图和已有目标，拒绝写入 PVT 包内。
+开启 De-LTM 时，两种 HDR 升转换设置的结果相同。关闭两个选项会以用法错误退出，
+退出码为 2。De-LTM 和实况照片 HLG 需要 Apple 芯片、macOS 27 或更新版本以及
+Apple 适配器。缺少 LinearThumbnail 或必需的 Styles 数据会使该项失败。
+原始观感模式需要有效的静图 Gain Map。
 
-每张成功的照片生成一个 `.hdr-look.heic` 文件。单张失败不会生成照片，批次继续处理。
-`--dry-run` 输出 JSON 计划，无需调用适配器或写文件。`--json` 输出批处理回执。
-两者都包含实际的 `de_ltm` 和 `hdr_upconvert` 状态。
+实况视频使用 BT.2020 HLG HEVC Main 10，沿用源视频编码尺寸和呈现时间戳。
+目标码率为源码率的 1.25 倍，范围为 15–60 Mb/s。输出保留源画幅、显示矩阵、
+伴随轨和配对标识。`--live-photo-output pair` 默认输出同名 HEIC 和 MOV 文件，
+`pvt` 输出 PVT 包。独立静图在两种设置下都输出单个 HEIC。
+
+目录扫描识别 HEIC/HEIF 和对应的 MOV。`--recursive` 递归扫描，跳过符号链接、
+PVT 包和已生成的输出。`--max-edge` 限制静图 De-LTM Gain Map 长边，默认值 0
+使用编码主图长边的一半。省略 `--output-dir` 时，命令会在首个输入旁新建
+`HDR-Look-<id>` 目录。命令保留原件和已有目标。
+
+`--dry-run` 输出 JSON 计划，无需写文件或调用适配器。`--json` 输出批处理回执，
+包含成功实况照片的帧数、静图锚点和码率数据。单项失败时批次继续处理。
 
 ## `reconstruct-styles`
 

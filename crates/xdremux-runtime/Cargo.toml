@@ -26,6 +26,7 @@ xdremux-motion-photo = { path = "../xdremux-motion-photo" }
 xdremux-source = { path = "../xdremux-source" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+half = "2.7"
 ruzstd = "=0.9.1"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

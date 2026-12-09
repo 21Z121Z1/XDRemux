@@ -101,15 +101,18 @@ impl NodeBlend {
 /// normalized pixel-center coordinates. Only curve parameters are blended
 /// spatially.
 pub fn eval_luma_grid_y(board: &MonotoneCurveBoard, pixel_y: f32, x: f64, y: f64) -> f32 {
-    let (k, t) = board.segment(f64::from(pixel_y).max(EPS).log2());
+    eval_grid_ev(board, f64::from(pixel_y).max(EPS).log2(), x, y).exp2() as f32
+}
+
+pub(super) fn eval_grid_ev(board: &MonotoneCurveBoard, input_ev: f64, x: f64, y: f64) -> f64 {
+    let (k, t) = board.segment(input_ev);
     let blend = NodeBlend::at(x, y);
-    let output_ev: f64 = blend
+    blend
         .index
         .iter()
         .zip(blend.weight)
         .map(|(&node, weight)| weight * board.interpolate(node, k, t))
-        .sum();
-    output_ev.exp2() as f32
+        .sum()
 }
 
 struct Sample {

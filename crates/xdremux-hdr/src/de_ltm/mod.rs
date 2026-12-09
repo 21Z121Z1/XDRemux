@@ -3,6 +3,7 @@ mod color;
 mod curves;
 mod gain_map;
 mod image;
+pub mod video;
 
 use crate::{HdrError, LinearPixel, LinearThumbnailEncoding, Result};
 

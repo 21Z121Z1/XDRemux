@@ -56,7 +56,7 @@ impl Geometry {
 }
 
 #[derive(Deserialize)]
-struct ThumbnailEncoding {
+pub(super) struct ThumbnailEncoding {
     #[serde(rename = "Gain")]
     gain: f32,
     #[serde(rename = "OriginalRangeMin")]
@@ -64,8 +64,23 @@ struct ThumbnailEncoding {
     #[serde(rename = "OriginalRangeMax")]
     maximum: f32,
     #[serde(rename = "4")]
-    exposure: f64,
+    pub(super) exposure: f64,
     h: f64,
+}
+
+impl ThumbnailEncoding {
+    pub(super) fn decode(&self, codes: &[LinearPixel]) -> xdremux_hdr::Result<Vec<LinearPixel>> {
+        decode_deltm_thumbnail(
+            codes,
+            LinearThumbnailEncoding {
+                gain: self.gain,
+                minimum: self.minimum,
+                maximum: self.maximum,
+            },
+            self.exposure,
+            self.h,
+        )
+    }
 }
 
 fn math<T>(result: xdremux_hdr::Result<T>) -> Result<T> {
@@ -160,16 +175,7 @@ pub(super) fn render(input: &Path, dir: &Path, max_edge: u32, adapter: &Path) ->
             codes.extend_from_slice(rows.read()?);
         }
         let m = observations.linear_thumbnail_encoding;
-        let thumbnail = math(decode_deltm_thumbnail(
-            &codes,
-            LinearThumbnailEncoding {
-                gain: m.gain,
-                minimum: m.minimum,
-                maximum: m.maximum,
-            },
-            m.exposure,
-            m.h,
-        ))?;
+        let thumbnail = math(m.decode(&codes))?;
         Thumb {
             pixels: thumbnail,
             ceiling: m.maximum * (m.exposure * m.h) as f32,
