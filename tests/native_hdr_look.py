@@ -41,7 +41,7 @@ def main():
         done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=1200)
         assert done.returncode == 1 and done.stdout.strip(), (done.stderr, done.stdout)
         receipt = json.loads(done.stdout)
-        assert 'manifest' not in receipt and receipt['failures'] == 1
+        assert receipt['de_ltm'] and receipt['hdr_upconvert'] and receipt['failures'] == 1
         good = [r for r in receipt['results'] if r['status'] == 'success']
         assert len(good) == len(args.input), receipt
         files = sorted(out.iterdir())
@@ -56,12 +56,23 @@ def main():
         readback = root / 'readback'
         readback.mkdir()
         request = dict(schema_version=2, operation='styles-readback', input_path=good[0]['output'],
-                       output_path=str(readback), width=32, height=32, target_headroom=8)
+                       output_path=str(readback), width=32, height=32)
         native = subprocess.run([str(args.adapter)], input=json.dumps(request), env=env,
                                 text=True, capture_output=True, timeout=300)
         assert native.returncode == 0, native.stderr
         facts = json.loads(native.stdout)
-        assert abs(facts['hdr_content_headroom'] - 8) < 1e-5, facts
+        assert 1 < facts['hdr_content_headroom'] <= 1000 / 203 + 0.001, facts
+
+        copied = root / 'original HDR'
+        originals_env = dict(env, XDREMUX_APPLE_ADAPTER='/missing-adapter')
+        preserved = subprocess.run([
+            str(args.binary), 'hdr-look', good[0]['output'], '--no-de-ltm', '--hdr-upconvert',
+            '--output-dir', str(copied), '--json',
+        ], env=originals_env, capture_output=True, text=True, timeout=30)
+        assert preserved.returncode == 0, preserved.stderr
+        copy_receipt = json.loads(preserved.stdout)
+        assert not copy_receipt['de_ltm'] and copy_receipt['hdr_upconvert']
+        assert sha(Path(copy_receipt['results'][0]['output'])) == sha(Path(good[0]['output']))
 
         if args.launcher:
             single = root / 'launcher output'
@@ -73,7 +84,7 @@ def main():
                                   text=True, capture_output=True, timeout=1200)
             assert done.returncode == 0, done.stderr
             launched = json.loads(done.stdout)
-            assert launched['max_edge'] == 0 and launched['headroom'] == 8 and launched['failures'] == 0
+            assert launched['max_edge'] == 0 and launched['de_ltm'] and launched['hdr_upconvert'] and launched['failures'] == 0
             assert len(list(single.iterdir())) == 1 and next(single.iterdir()).is_file()
             assert next(single.iterdir()).name.endswith('.hdr-look.heic')
         if args.app_smoke:

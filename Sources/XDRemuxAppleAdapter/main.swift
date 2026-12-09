@@ -765,7 +765,7 @@ private func encodedResponse(for input: Data) throws -> Data {
         fail("XDRemux Apple adapter requires arm64 and macOS 27 or newer", status: 1)
     }
 
-    if ["styles-decode-reverse", "styles-encode-linear", "styles-readback", "styles-decode-matte"].contains(request.operation) {
+    if ["styles-decode-reverse", "styles-decode-deltm", "styles-encode-linear", "styles-readback", "styles-decode-matte"].contains(request.operation) {
         let object = try JSONSerialization.jsonObject(with: input) as! [String: Any]
         var nativeError: NSError?
         guard let result = XDStylesPerform(object, &nativeError) else {
@@ -1100,6 +1100,18 @@ private func encodedResponse(for input: Data) throws -> Data {
                 gainMapAsRgb: gainMapAsRgb
             )
         )
+    case "imageio-read-legacy-gain-map":
+        guard let inputPath = request.inputPath, !inputPath.isEmpty else {
+            fail("imageio-read-legacy-gain-map requires input_path")
+        }
+        let facts = try readLegacyAppleGainMap(inputPath: inputPath)
+        var encoded = try JSONSerialization.data(withJSONObject: [
+            "schema_version": schemaVersion,
+            "width": facts.width, "height": facts.height,
+            "byte_count": facts.bytes, "headroom": facts.headroom,
+        ])
+        encoded.append(0x0A)
+        return encoded
     case "imageio-read-system-hdr":
         guard let inputPath = request.inputPath, !inputPath.isEmpty,
               let configuration = request.systemHeifHdr else {

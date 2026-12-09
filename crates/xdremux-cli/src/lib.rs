@@ -73,7 +73,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum RootCommand {
-    /// Redesign the HDR look of original Photographic Styles photos or a directory (macOS).
+    /// Remove local tone mapping from still photos or copy stills with an existing HDR Gain Map.
     HdrLook(hdr_look::HdrLookArgs),
     /// Reconstruct relative scene HDR using a photo's embedded Photographic Styles resources (macOS).
     ReconstructStyles(reconstruct_styles::ReconstructStylesArgs),

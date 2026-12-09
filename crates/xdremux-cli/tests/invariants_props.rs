@@ -45,8 +45,8 @@ fn cli_help_preserves_commands_options_and_localized_descriptions() {
                 ("categorize", _) => "分类照片资源",
                 ("validate", "en") => "Validate one canonical output",
                 ("validate", _) => "验证一个标准输出",
-                ("hdr-look", "en") => "Redesign the HDR look",
-                ("hdr-look", _) => "重新设计原始摄影风格照片的 HDR look",
+                ("hdr-look", "en") => "Remove local tone mapping from still photos",
+                ("hdr-look", _) => "移除静态照片的局部色调映射",
                 ("reconstruct-styles", "en") => "Reconstruct relative scene HDR",
                 ("reconstruct-styles", _) => "重建相对场景 HDR",
                 _ => unreachable!(),
@@ -55,6 +55,25 @@ fn cli_help_preserves_commands_options_and_localized_descriptions() {
                 normalized.contains(description),
                 "missing description: {description}; {base_args:?} ({lang}):\n{out}"
             );
+            if base_args[0] == "hdr-look" {
+                for option in [
+                    "--de-ltm",
+                    "--no-de-ltm",
+                    "--hdr-upconvert",
+                    "--no-hdr-upconvert",
+                    "--output-dir",
+                    "--recursive",
+                    "--max-edge",
+                    "--dry-run",
+                    "--json",
+                ] {
+                    assert!(
+                        out.split_whitespace().any(|word| word == option),
+                        "missing option: {option}"
+                    );
+                }
+                assert!(!out.contains("--headroom"));
+            }
             if base_args[0] == "convert" {
                 for option in [
                     "--input",

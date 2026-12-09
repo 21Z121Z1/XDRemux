@@ -7,7 +7,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use xdremux_engine::{plan_hdr_look_mode, HdrLookMode};
+
 use crate::{Result, RuntimeError};
+
+#[cfg(target_os = "macos")]
+mod route_a;
+
+const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HdrLookItem {
@@ -19,7 +26,8 @@ pub struct HdrLookItem {
 pub struct HdrLookPlan {
     pub schema_version: u32,
     pub output_dir: PathBuf,
-    pub headroom: u32,
+    pub de_ltm: bool,
+    pub hdr_upconvert: bool,
     pub max_edge: u32,
     pub items: Vec<HdrLookItem>,
 }
@@ -45,7 +53,8 @@ pub struct HdrLookReceipt {
     pub schema_version: u32,
     pub command: &'static str,
     pub output_dir: PathBuf,
-    pub headroom: u32,
+    pub de_ltm: bool,
+    pub hdr_upconvert: bool,
     pub max_edge: u32,
     pub results: Vec<HdrLookResult>,
     pub failures: usize,
@@ -71,6 +80,18 @@ fn generated(path: &Path) -> bool {
             || lower.ends_with(".hdr-look.heic")
     })
 }
+fn pvt(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|v| v.eq_ignore_ascii_case("pvt"))
+}
+
+fn validate_destination(path: &Path) -> Result<()> {
+    if path.ancestors().any(pvt) {
+        return Err(failure("refusing to write inside a .pvt package"));
+    }
+    crate::live_photo_package::validate_output_parent(path)
+}
+
 fn discover(
     directory: &Path,
     recursive: bool,
@@ -81,7 +102,11 @@ fn discover(
         let entry = entry.map_err(io)?;
         let kind = entry.file_type().map_err(io)?;
         let path = entry.path();
-        if kind.is_symlink() || generated(&path) || (path == output && path != directory) {
+        if kind.is_symlink()
+            || generated(&path)
+            || (kind.is_dir() && pvt(&path))
+            || (path == output && path != directory)
+        {
             continue;
         }
         if kind.is_file() && supported(&path) {
@@ -98,10 +123,11 @@ pub fn plan_hdr_look(
     paths: &[PathBuf],
     output: Option<&Path>,
     recursive: bool,
-    headroom: u32,
+    de_ltm: bool,
+    hdr_upconvert: bool,
     max_edge: u32,
 ) -> Result<HdrLookPlan> {
-    xdremux_engine::plan_style_display(headroom).map_err(failure)?;
+    plan_hdr_look_mode(de_ltm, hdr_upconvert).map_err(failure)?;
     xdremux_engine::plan_style_reconstruction(max_edge).map_err(failure)?;
     if paths.is_empty() {
         return Err(failure("provide a photo or directory"));
@@ -110,6 +136,9 @@ pub fn plan_hdr_look(
         .iter()
         .map(|p| fs::canonicalize(p).map_err(io))
         .collect::<Result<Vec<_>>>()?;
+    if let Some(path) = output {
+        validate_destination(&path.join("planned-output"))?;
+    }
     let output_dir = match output {
         Some(path) if path.exists() => {
             if !path.is_dir() {
@@ -127,7 +156,7 @@ pub fn plan_hdr_look(
                 &Uuid::new_v4().simple().to_string()[..8]
             )),
     };
-    crate::live_photo_package::validate_output_parent(&output_dir.join("planned-output"))?;
+    validate_destination(&output_dir.join("planned-output"))?;
     let mut inputs = BTreeSet::new();
     if output_dir.to_str().is_none() {
         return Err(failure("output path is not UTF-8"));
@@ -135,7 +164,7 @@ pub fn plan_hdr_look(
     for root in roots {
         if root.is_file() && supported(&root) {
             inputs.insert(root);
-        } else if root.is_dir() {
+        } else if root.is_dir() && !pvt(&root) {
             discover(&root, recursive, &output_dir, &mut inputs)?;
         } else {
             return Err(failure(format!(
@@ -161,50 +190,125 @@ pub fn plan_hdr_look(
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
-        let output = output_dir.join(format!("{name}.{}.{headroom}x.hdr-look.heic", &hash[..12]));
+        let output = output_dir.join(format!("{name}.{}.hdr-look.heic", &hash[..12]));
         if destinations.insert(output.clone(), input.clone()).is_some() {
             return Err(failure("output naming collision"));
         }
         items.push(HdrLookItem { input, output });
     }
     Ok(HdrLookPlan {
-        schema_version: 1,
+        schema_version: SCHEMA_VERSION,
         output_dir,
-        headroom,
+        de_ltm,
+        hdr_upconvert,
         max_edge,
         items,
     })
 }
 
-#[cfg(target_os = "macos")]
 pub fn render_hdr_look(
     plan: &HdrLookPlan,
-    adapter: &Path,
+    adapter: Option<&Path>,
     progress: impl FnMut(usize, &HdrLookResult),
 ) -> Result<HdrLookReceipt> {
+    let mode = plan_hdr_look_mode(plan.de_ltm, plan.hdr_upconvert).map_err(failure)?;
     execute(
         plan,
         |input, output| {
-            crate::reconstruct_styles_hdr_with_display(
-                adapter,
-                input,
-                output,
-                plan.max_edge,
-                Some(plan.headroom),
-            )
-            .map(|_| ())
+            fs::create_dir(output).map_err(io)?;
+            match mode {
+                HdrLookMode::DeLtm => de_ltm_photo(input, output, plan.max_edge, adapter),
+                HdrLookMode::PreserveGainMap => copy_gain_map_photo(input, output, adapter),
+            }
         },
         progress,
     )
 }
 
-#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn de_ltm_photo(input: &Path, output: &Path, max_edge: u32, adapter: Option<&Path>) -> Result<()> {
+    let adapter = adapter.ok_or_else(|| failure("De-LTM requires the XDRemux Apple adapter"))?;
+    route_a::render(input, output, max_edge, adapter)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn de_ltm_photo(
+    _input: &Path,
+    _output: &Path,
+    _max_edge: u32,
+    _adapter: Option<&Path>,
+) -> Result<()> {
+    Err(failure(
+        "De-LTM requires Apple silicon and macOS 27 or newer",
+    ))
+}
+
+fn copy_gain_map_photo(input: &Path, output: &Path, adapter: Option<&Path>) -> Result<()> {
+    let source = fs::read(input).map_err(io)?;
+    match xdremux_heif::validate_gain_map_semantics(&source) {
+        Ok(iso) => {
+            let gain = iso.structure;
+            let raster = xdremux_codec::LibHeifProvider::new()
+                .decode_coded_item_normalized(&source, gain.gain_map_item_id, gain.channel_count)
+                .map_err(|e| RuntimeError::external("source ISO Gain Map cannot be decoded", e))?;
+            if (raster.width, raster.height) != (gain.width, gain.height) {
+                return Err(failure(
+                    "source ISO Gain Map decoded with incorrect dimensions",
+                ));
+            }
+        }
+        Err(iso) => {
+            if !xdremux_heif::has_legacy_apple_gain_map(&source).unwrap_or(false) {
+                return Err(failure(format!(
+                    "source has no valid ISO or Apple HDR Gain Map: {iso}"
+                )));
+            }
+            check_legacy_apple_gain_map(&source, output, adapter)?;
+        }
+    }
+    fs::write(output.join("hdr.heic"), &source).map_err(io)
+}
+
+#[cfg(target_os = "macos")]
+fn check_legacy_apple_gain_map(source: &[u8], dir: &Path, adapter: Option<&Path>) -> Result<()> {
+    let adapter = adapter.ok_or_else(|| {
+        failure("validating a legacy Apple HDR Gain Map requires the XDRemux Apple adapter")
+    })?;
+    let snapshot = dir.join("source.heic");
+    fs::write(&snapshot, source).map_err(io)?;
+    let observed = crate::apple_adapter::AppleAdapterClient::new(adapter).styles_primitive(
+        &serde_json::json!({
+            "schema_version": 2,
+            "operation": "imageio-read-legacy-gain-map",
+            "input_path": snapshot
+        }),
+    )?;
+    let positive = |key: &str| observed[key].as_u64().is_some_and(|n| n > 0);
+    if !positive("width")
+        || !positive("height")
+        || !positive("byte_count")
+        || observed["headroom"]
+            .as_f64()
+            .is_none_or(|ratio| ratio <= 1.)
+    {
+        return Err(failure("source has no valid legacy Apple HDR Gain Map"));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn check_legacy_apple_gain_map(_source: &[u8], _dir: &Path, _adapter: Option<&Path>) -> Result<()> {
+    Err(failure(
+        "validating a legacy Apple HDR Gain Map requires Apple silicon and macOS 27 or newer",
+    ))
+}
+
 fn execute(
     plan: &HdrLookPlan,
     mut renderer: impl FnMut(&Path, &Path) -> Result<()>,
     mut progress: impl FnMut(usize, &HdrLookResult),
 ) -> Result<HdrLookReceipt> {
-    crate::live_photo_package::validate_output_parent(&plan.output_dir.join("planned-output"))?;
+    validate_destination(&plan.output_dir.join("planned-output"))?;
     fs::create_dir_all(&plan.output_dir).map_err(io)?;
     let mut results = Vec::new();
     for (index, item) in plan.items.iter().enumerate() {
@@ -222,10 +326,11 @@ fn execute(
         results.push(row);
     }
     Ok(HdrLookReceipt {
-        schema_version: 1,
+        schema_version: SCHEMA_VERSION,
         command: "hdr-look",
         output_dir: plan.output_dir.clone(),
-        headroom: plan.headroom,
+        de_ltm: plan.de_ltm,
+        hdr_upconvert: plan.hdr_upconvert,
         max_edge: plan.max_edge,
         failures: results
             .iter()
@@ -235,13 +340,12 @@ fn execute(
     })
 }
 
-#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 fn publish_item(
     item: &HdrLookItem,
     parent: &Path,
     renderer: &mut impl FnMut(&Path, &Path) -> Result<()>,
 ) -> Result<()> {
-    crate::live_photo_package::validate_output_parent(&item.output)?;
+    validate_destination(&item.output)?;
     if fs::symlink_metadata(&item.output).is_ok() {
         return Err(failure(format!(
             "output already exists: {}",
@@ -255,8 +359,17 @@ fn publish_item(
     let render = scratch.path().join("render");
     renderer(&item.input, &render)?;
     let image = render.join("hdr.heic");
-    fs::File::open(&image).map_err(io)?.sync_all().map_err(io)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&image)
+        .map_err(io)?
+        .sync_all()
+        .map_err(io)?;
+    validate_destination(&item.output)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     crate::live_photo_package::rename_exclusive(&image, &item.output).map_err(io)?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fs::hard_link(&image, &item.output).map_err(io)?;
     Ok(())
 }
 
@@ -273,13 +386,43 @@ mod tests {
         fs::create_dir(&package).unwrap();
         fs::write(package.join("metadata.plist"), b"existing").unwrap();
         let output = package.join("new");
-        assert!(plan_hdr_look(std::slice::from_ref(&input), Some(&output), false, 8, 0).is_err());
-        let mut plan =
-            plan_hdr_look(&[input], Some(&t.path().join("results")), false, 8, 0).unwrap();
+        assert!(plan_hdr_look(
+            std::slice::from_ref(&input),
+            Some(&output),
+            false,
+            true,
+            true,
+            0
+        )
+        .is_err());
+        let mut plan = plan_hdr_look(
+            &[input],
+            Some(&t.path().join("results")),
+            false,
+            true,
+            true,
+            0,
+        )
+        .unwrap();
         plan.output_dir = output.clone();
         assert!(execute(&plan, |_, _| panic!("must not render"), |_, _| {}).is_err());
         assert!(!output.exists());
         assert_eq!(fs::read_dir(package).unwrap().count(), 1);
+        let new_package = t.path().join("future.PVT");
+        let fresh = plan_hdr_look(
+            &plan
+                .items
+                .iter()
+                .map(|item| item.input.clone())
+                .collect::<Vec<_>>(),
+            Some(&new_package.join("interior")),
+            false,
+            true,
+            true,
+            0,
+        );
+        assert!(fresh.is_err());
+        assert!(!new_package.exists());
     }
 
     #[test]
@@ -296,21 +439,32 @@ mod tests {
         fs::write(root.join("old.8x.HDR-LOOK.HEIC"), b"generated").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&root, root.join("loop")).unwrap();
+        fs::create_dir(root.join("example.pvt")).unwrap();
+        fs::write(root.join("example.pvt/image.heic"), b"package").unwrap();
         let out = t.path().join("new");
-        let shallow = plan_hdr_look(std::slice::from_ref(&root), Some(&out), false, 8, 0).unwrap();
+        let shallow = plan_hdr_look(
+            std::slice::from_ref(&root),
+            Some(&out),
+            false,
+            true,
+            true,
+            0,
+        )
+        .unwrap();
         assert_eq!(shallow.items.len(), 1);
         let plan = plan_hdr_look(
             &[root.clone(), root.join("same.HEIC")],
             Some(&out),
             true,
-            8,
+            true,
+            true,
             0,
         )
         .unwrap();
         assert_eq!(plan.items.len(), 2);
         assert_ne!(plan.items[0].output, plan.items[1].output);
         assert!(!out.exists());
-        assert!(plan_hdr_look(&[root], Some(&out), true, 3, 0).is_err());
+        assert!(plan_hdr_look(&[root], Some(&out), true, false, false, 0).is_err());
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
@@ -321,7 +475,15 @@ mod tests {
         fs::write(inputs.join("a.heic"), b"a").unwrap();
         fs::write(inputs.join("b.heic"), b"b").unwrap();
         let out = t.path().join("results");
-        let plan = plan_hdr_look(std::slice::from_ref(&inputs), Some(&out), true, 8, 0).unwrap();
+        let plan = plan_hdr_look(
+            std::slice::from_ref(&inputs),
+            Some(&out),
+            true,
+            true,
+            true,
+            0,
+        )
+        .unwrap();
         let receipt = execute(
             &plan,
             |input, dest| {
@@ -363,7 +525,7 @@ mod tests {
         let input = t.path().join("source.heic");
         fs::write(&input, b"source").unwrap();
         let out = t.path().join("out");
-        let plan = plan_hdr_look(&[input], Some(&out), false, 8, 0).unwrap();
+        let plan = plan_hdr_look(&[input], Some(&out), false, true, true, 0).unwrap();
         let receipt = execute(
             &plan,
             |_, dest| {
