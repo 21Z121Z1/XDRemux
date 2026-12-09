@@ -23,6 +23,19 @@ pub const HDR_MASTER_HEADROOM: f64 = 1000.0 / HDR_DIFFUSE_WHITE_NITS;
 pub const STILL_OOTF_GAMMA: f64 = 1.10;
 pub const STILL_CLIPPED_CORE_THRESHOLD: f32 = 0.88;
 
+/// Recover contrast for the inverse-LTM curve input from a co-located
+/// camera HDR/SDR pair. The ratio carries detail, while the LinearThumbnail
+/// still determines the scene exposure and the unstyled pixel supplies color.
+pub fn camera_guided_luminance(
+    unstyled: &LinearPixel,
+    sdr: &LinearPixel,
+    hdr: &LinearPixel,
+) -> f32 {
+    let floor = EPS as f32;
+    let ratio = (positive_luminance(hdr) + floor) / (positive_luminance(sdr) + floor);
+    positive_luminance(unstyled) * ratio.clamp(0.5, 16.)
+}
+
 pub fn apple_log_inverse(code: f64) -> f64 {
     const R0: f64 = -0.05641088;
     const RT: f64 = 0.01;
@@ -140,6 +153,22 @@ fn invalid(message: &'static str) -> HdrError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_hdr_resolves_distinct_highlights_below_the_sdr_clip_gate() {
+        let gray = |y| [y, y, y, 1.];
+        let sdr = gray(0.8);
+        let unstyled = gray(0.75);
+        let lower = camera_guided_luminance(&unstyled, &sdr, &gray(1.6));
+        let higher = camera_guided_luminance(&unstyled, &sdr, &gray(3.2));
+        assert!((lower - 1.5).abs() < 5e-5);
+        assert!((higher - 3.0).abs() < 5e-5);
+        assert_eq!(
+            camera_guided_luminance(&unstyled, &sdr, &sdr),
+            positive_luminance(&unstyled)
+        );
+        assert_eq!(camera_guided_luminance(&gray(0.), &gray(0.), &gray(0.)), 0.);
+    }
 
     #[test]
     fn apple_log_matches_the_toe_and_logarithmic_segments() {

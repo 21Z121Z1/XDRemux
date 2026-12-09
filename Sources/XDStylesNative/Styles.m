@@ -196,10 +196,23 @@ static NSDictionary *Decode(NSDictionary *request, BOOL deLtm) {
         [context clearCaches];
         NSDictionary *sdr = RenderRows(input, context, linear, [dir stringByAppendingPathComponent:@"original_sdr.f32"], 128);
         [context clearCaches];
+        NSMutableDictionary *sourceHDR = [NSMutableDictionary dictionary];
+        @autoreleasepool {
+            CIImage *hdr = [CIImage imageWithContentsOfURL:[NSURL fileURLWithPath:inputPath]
+                options:@{kCIImageApplyOrientationProperty:@NO,kCIImageExpandToHDR:@YES}];
+            Require(hdr != nil && isfinite(hdr.contentHeadroom), @"Cannot observe the source HDR representation");
+            sourceHDR[@"content_headroom"] = @(hdr.contentHeadroom);
+            if (hdr.contentHeadroom > 1.0) {
+                Require(CGSizeEqualToSize(hdr.extent.size, canvas), @"Source HDR geometry differs from coded SDR");
+                sourceHDR[@"raster"] = RenderRows(Canvas(hdr, canvas), context, linear,
+                    [dir stringByAppendingPathComponent:@"original_hdr.f32"], 128);
+            }
+        }
+        [context clearCaches];
         CIImage *lt = RawImage([dir stringByAppendingPathComponent:@"linear.heic"]);
         NSDictionary *l = Render(lt, unmanaged, NULL, [dir stringByAppendingPathComponent:@"thumbnail_codes.f32"]);
         CGColorSpaceRelease(linear);
-        return @{@"schema_version":@2, @"unstyled":u, @"sdr":sdr, @"thumbnail":l,
+        return @{@"schema_version":@2, @"unstyled":u, @"sdr":sdr, @"thumbnail":l, @"source_hdr":sourceHDR,
             @"linear_thumbnail_encoding":deltmEncoding};
     }
     NSDictionary *u=Render(unstyled,context,linear,[dir stringByAppendingPathComponent:@"unstyled.f32"]);

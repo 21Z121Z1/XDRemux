@@ -10,7 +10,7 @@ use xdremux_engine::{
 };
 use xdremux_format::ChromaSampling;
 use xdremux_hdr::de_ltm::{
-    decode_deltm_thumbnail, encode_route_a_gains, eval_luma_grid_y,
+    camera_guided_luminance, decode_deltm_thumbnail, encode_route_a_gains, eval_luma_grid_y,
     fit_monotone_local_grid_weighted, p3_to_oklab, positive_luminance,
     recover_clipped_highlight_core, register_thumbnail, render_deltm_color, sample_bilinear,
     thumbnail_fit_weights, AreaReduction, Bt2100Shoulder, RouteAGainMap,
@@ -33,7 +33,14 @@ struct NativeObservations {
     unstyled: Geometry,
     sdr: Geometry,
     thumbnail: Geometry,
+    source_hdr: SourceHdrObservation,
     linear_thumbnail_encoding: ThumbnailEncoding,
+}
+
+#[derive(Deserialize)]
+struct SourceHdrObservation {
+    content_headroom: f64,
+    raster: Option<Geometry>,
 }
 
 #[derive(Deserialize)]
@@ -112,9 +119,37 @@ pub(super) fn render(input: &Path, dir: &Path, max_edge: u32, adapter: &Path) ->
     let (w, h) = size;
     let mut sdr = Rows::open(&dir.join("original_sdr.f32"), size)?;
     let mut unstyled = Rows::open(&dir.join("unstyled.f32"), size)?;
+    let mut source_hdr = if observations.source_hdr.content_headroom > 1. {
+        let raster = observations
+            .source_hdr
+            .raster
+            .ok_or_else(|| failure("missing native source HDR raster"))?;
+        if raster.size() != size {
+            return Err(failure(
+                "native source HDR raster must match the full coded primary",
+            ));
+        }
+        Some(Rows::open(&dir.join("original_hdr.f32"), size)?)
+    } else {
+        None
+    };
     let mut analysis = math(AreaReduction::<4>::new(size, thumb_size))?;
+    let mut guide = source_hdr
+        .is_some()
+        .then(|| math(AreaReduction::<1>::new(size, thumb_size)))
+        .transpose()?;
+    let mut guide_row = vec![[0.]; w];
     for _ in 0..h {
-        math(analysis.push_row(unstyled.read()?))?;
+        let u = unstyled.read()?;
+        math(analysis.push_row(u))?;
+        if let (Some(source_hdr), Some(guide)) = (&mut source_hdr, &mut guide) {
+            let s = sdr.read()?;
+            let hdr = source_hdr.read()?;
+            for (x, [y]) in guide_row.iter_mut().enumerate() {
+                *y = camera_guided_luminance(&u[x], &s[x], &hdr[x]);
+            }
+            math(guide.push_row(&guide_row))?;
+        }
     }
     let base = math(analysis.finish())?;
 
@@ -152,10 +187,18 @@ pub(super) fn render(input: &Path, dir: &Path, max_edge: u32, adapter: &Path) ->
         .collect();
     let target_y: Vec<_> = aligned.iter().map(positive_luminance).collect();
     let weights = math(thumbnail_fit_weights(&target_y, thumb_size))?;
-    let log_y = |y: &f32| y.max(1e-5).log2();
+    let log_y = |y: f32| y.max(1e-5).log2();
+    let input_ev: Vec<_> = if let Some(guide) = guide {
+        math(guide.finish())?
+            .into_iter()
+            .map(|[y]| log_y(y))
+            .collect()
+    } else {
+        base_y.iter().copied().map(log_y).collect()
+    };
     let board = math(fit_monotone_local_grid_weighted(
-        &base_y.iter().map(log_y).collect::<Vec<_>>(),
-        &target_y.iter().map(log_y).collect::<Vec<_>>(),
+        &input_ev,
+        &target_y.iter().copied().map(log_y).collect::<Vec<_>>(),
         &weights,
         thumb_size,
     ))?;
@@ -175,11 +218,16 @@ pub(super) fn render(input: &Path, dir: &Path, max_edge: u32, adapter: &Path) ->
     let gain_columns: Vec<_> = (0..w).map(|x| x * gain_w / w).collect();
 
     unstyled.rewind()?;
+    if let Some(source_hdr) = &mut source_hdr {
+        sdr.rewind()?;
+        source_hdr.rewind()?;
+    }
     let mut row = vec![[0.; 6]; w];
     for y in 0..h {
         let fy = (y as f64 + 0.5) / h as f64;
         let s = sdr.read()?;
         let u = unstyled.read()?;
+        let hdr = source_hdr.as_mut().map(Rows::read).transpose()?;
         let gain_row_start = (y * gain_h / h) * gain_w;
         let peak_row = &mut base_peaks[gain_row_start..gain_row_start + gain_w];
         for (x, dst) in row.iter_mut().enumerate() {
@@ -188,7 +236,11 @@ pub(super) fn render(input: &Path, dir: &Path, max_edge: u32, adapter: &Path) ->
             }
             let fx = (x as f64 + 0.5) / w as f64;
             let max = s[x][0].max(s[x][1]).max(s[x][2]);
-            let mut scene = eval_luma_grid_y(&board, positive_luminance(&u[x]), fx, fy);
+            let curve_input = match hdr {
+                Some(hdr) => camera_guided_luminance(&u[x], &s[x], &hdr[x]),
+                None => positive_luminance(&u[x]),
+            };
+            let mut scene = eval_luma_grid_y(&board, curve_input, fx, fy);
             let chroma = if max > threshold {
                 let sx = fx * thumb_size.0 as f64 - 0.5 + dx;
                 let sy = fy * thumb_size.1 as f64 - 0.5 + dy;
