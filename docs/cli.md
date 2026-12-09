@@ -42,16 +42,17 @@ xdremux hdr-look capture.HEIC --no-de-ltm --hdr-upconvert --output-dir native-lo
   203 nit 漫反射白点和 1000 nit 肩部。
 - **原始观感** 使用 `--no-de-ltm --hdr-upconvert`，逐字节复制带有效 ISO
   或 Apple HDR Gain Map 的静图。实况视频保留摄影风格色彩及漫反射色调映射，
-  并参考原 HDR 静图对齐高光。
+  逐点按配对静图自身的增益跟随高光：增益以视频的物理场景亮度衡量，
+  阳光下漫反射表面保持漫反射，只有静图判定为高光的像素被提亮。
 
 开启 De-LTM 时，两种 HDR 升转换设置的结果相同。关闭两个选项会以用法错误退出，
 退出码为 2。De-LTM 和实况照片 HLG 需要 Apple 芯片、macOS 27 或更新版本以及
 Apple 适配器。缺少 LinearThumbnail 或必需的 Styles 数据会使该项失败。
 原始观感模式需要有效的静图 Gain Map。
 
-实况视频使用 BT.2020 HLG HEVC Main 10，沿用源视频编码尺寸和呈现时间戳。
-目标码率为源码率的 1.25 倍，范围为 15–60 Mb/s。输出保留源画幅、显示矩阵、
-伴随轨和配对标识。`--live-photo-output pair` 默认输出同名 HEIC 和 MOV 文件，
+实况视频使用 BT.2020 HLG HEVC Main 10，沿用源视频编码尺寸和呈现时间戳，
+以帧重排序按片段自身帧率编码。目标码率为源码率的 2.2 倍，范围为 28–60 Mb/s。
+输出保留源画幅、显示矩阵、伴随轨和配对标识。`--live-photo-output pair` 默认输出同名 HEIC 和 MOV 文件，
 `pvt` 输出 PVT 包。独立静图在两种设置下都输出单个 HEIC。
 
 目录扫描识别 HEIC/HEIF 和对应的 MOV。`--recursive` 递归扫描，跳过符号链接、
