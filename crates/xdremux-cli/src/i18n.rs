@@ -95,7 +95,7 @@ fn about(name: &str) -> &'static str {
         "batch" => "以确定的顺序批量转换支持的资源。",
         "categorize" => "分类照片资源并发布到确定的目录中。",
         "validate" => "验证一个标准输出，不进行转换。",
-        "hdr-look" => "移除静态照片的局部色调映射，或原样复制带 HDR Gain Map 的照片。",
+        "hdr-look" => "为静态照片和实况照片生成 De-LTM 或保留原观感的 HDR。",
         "reconstruct-styles" => "使用内嵌摄影风格资源重建相对场景 HDR（macOS）。",
         _ => "",
     }
@@ -104,13 +104,14 @@ fn about(name: &str) -> &'static str {
 fn description(command: &str, id: &str) -> Option<&'static str> {
     Some(match (command, id) {
         (_, "help") => "显示帮助信息",
-        ("hdr-look", "inputs") => "HEIC/HEIF 静态照片或目录，可指定多个路径。",
+        ("hdr-look", "inputs") => "HEIC/HEIF 照片、实况照片 MOV 或目录，可指定多个路径。",
         ("hdr-look", "output_dir") => "输出目录。省略时在首个输入旁新建 HDR-Look 目录。",
         ("hdr-look", "recursive") => "扫描子目录，跳过符号链接、PVT 包和已生成的输出。",
         ("hdr-look", "de_ltm") => "使用原始摄影风格数据移除局部色调映射（默认）。",
         ("hdr-look", "no_de_ltm") => "保留源照片的局部色调映射。",
         ("hdr-look", "hdr_upconvert") => "启用 HDR 升转换（默认）。关闭 De-LTM 时原样复制带有效 Gain Map 的静态照片。",
         ("hdr-look", "no_hdr_upconvert") => "关闭 HDR 升转换。De-LTM 必须保持开启。",
+        ("hdr-look", "live_photo_output") => "实况照片输出为 HEIC/MOV 配对（默认）或 PVT 包。",
         ("hdr-look", "max_edge") => "限制 De-LTM Gain Map 长边。0 使用主图长边的一半。",
         ("hdr-look", "dry_run") => "只列出计划，不写入文件，也不调用原生适配器。",
         ("hdr-look", "json") => "将结果写到标准输出，不保存报告或清单文件。",

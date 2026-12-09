@@ -1,4 +1,5 @@
 #import "XDStylesNative.h"
+#import "LivePhotoVideo.h"
 #import <CoreImage/CoreImage.h>
 #import <CoreMedia/CoreMedia.h>
 #import <ImageIO/ImageIO.h>
@@ -118,6 +119,36 @@ static NSDictionary *Render(CIImage *image, CIContext *context, CGColorSpaceRef 
     return RenderRows(image,context,space,path,SIZE_MAX);
 }
 
+static NSDictionary *DeltmEncoding(NSDictionary *stored) {
+    NSDictionary *i = stored[@"i"];
+    Require([i isKindOfClass:NSDictionary.class], @"Missing styles.plist LinearThumbnail i.Gain / Range");
+    NSMutableDictionary *encoding = [NSMutableDictionary dictionary];
+    for (NSString *key in @[@"Gain", @"OriginalRangeMin", @"OriginalRangeMax", @"4", @"h"]) {
+        BOOL styleKey = [key isEqualToString:@"4"] || [key isEqualToString:@"h"];
+        id value = (styleKey ? stored : i)[key];
+        Require([value isKindOfClass:NSNumber.class] &&
+                CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID() &&
+                isfinite([value doubleValue]),
+            [NSString stringWithFormat:@"Missing or invalid styles.plist %@%@", styleKey ? @"" : @"i.", key]);
+        encoding[key] = value;
+    }
+    return encoding;
+}
+
+static NSDictionary *ReadDeltmThumbnail(NSDictionary *request) {
+    NSString *dir = request[@"output_path"];
+    NSData *plist = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"styles.plist"]];
+    Require(plist != nil, @"Missing still styles.plist for Live Photo");
+    NSDictionary *stored = [NSPropertyListSerialization propertyListWithData:plist
+        options:NSPropertyListImmutable format:NULL error:NULL];
+    Require([stored isKindOfClass:NSDictionary.class], @"Invalid still styles.plist");
+    NSDictionary *encoding = DeltmEncoding(stored);
+    CIImage *thumbnail = RawImage([dir stringByAppendingPathComponent:@"linear.heic"]);
+    NSDictionary *facts = Render(thumbnail, Context(NULL), NULL,
+        [dir stringByAppendingPathComponent:@"thumbnail_codes.f32"]);
+    return @{@"schema_version":@2, @"thumbnail":facts, @"linear_thumbnail_encoding":encoding};
+}
+
 static NSDictionary *Decode(NSDictionary *request, BOOL deLtm) {
     NSString *inputPath=request[@"input_path"],*dir=request[@"output_path"];
     NSData *plist=[NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"styles.plist"]];
@@ -127,21 +158,7 @@ static NSDictionary *Decode(NSDictionary *request, BOOL deLtm) {
     Require([stored isKindOfClass:NSDictionary.class],error.description ?: @"Invalid Styles property list");
     Require([request[@"supported_metadata_versions"] containsObject:stored[@"0"]],
         [NSString stringWithFormat:@"Unsupported Styles metadata version 0.%@",stored[@"0"]]);
-    NSMutableDictionary *deltmEncoding = nil;
-    if (deLtm) {
-        NSDictionary *i = stored[@"i"];
-        Require([i isKindOfClass:NSDictionary.class], @"Missing styles.plist LinearThumbnail i.Gain / Range");
-        deltmEncoding = [NSMutableDictionary dictionary];
-        for (NSString *key in @[@"Gain", @"OriginalRangeMin", @"OriginalRangeMax", @"4", @"h"]) {
-            BOOL styleKey = [key isEqualToString:@"4"] || [key isEqualToString:@"h"];
-            id value = (styleKey ? stored : i)[key];
-            Require([value isKindOfClass:NSNumber.class] &&
-                    CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID() &&
-                    isfinite([value doubleValue]),
-                [NSString stringWithFormat:@"Missing or invalid styles.plist %@%@", styleKey ? @"" : @"i.", key]);
-            deltmEncoding[key] = value;
-        }
-    }
+    NSDictionary *deltmEncoding = deLtm ? DeltmEncoding(stored) : nil;
     NSData *coeff=stored[@"1"];
     Require([coeff isKindOfClass:NSData.class] && coeff.length>0,@"Missing Styles coefficients");
     Require(dlopen("/System/Library/PrivateFrameworks/NeutrinoCore.framework/NeutrinoCore",RTLD_NOW|RTLD_LOCAL)!=NULL,@"NeutrinoCore is unavailable");
@@ -336,6 +353,9 @@ NSDictionary *XDStylesPerform(NSDictionary *request, NSError **error) {
         if([request[@"operation"] isEqualToString:@"styles-decode-reverse"]) result=Decode(request, NO);
         else if([request[@"operation"] isEqualToString:@"styles-decode-deltm"]) result=Decode(request, YES);
         else if([request[@"operation"] isEqualToString:@"styles-readback"]) result=Readback(request);
+        else if([request[@"operation"] isEqualToString:@"styles-decode-linear-thumbnail"]) result=ReadDeltmThumbnail(request);
+        else if([request[@"operation"] isEqualToString:@"live-styles-decode"]) result=XDLivePhotoVideo(request, NO);
+        else if([request[@"operation"] isEqualToString:@"live-hlg-readback"]) result=XDLivePhotoVideo(request, YES);
         else if([request[@"operation"] isEqualToString:@"styles-decode-matte"]) result=DecodeMatte(request);
         else result=Encode(request);
     } @catch(NSException *exception) {

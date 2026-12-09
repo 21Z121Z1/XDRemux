@@ -4,10 +4,11 @@ use std::path::PathBuf;
 use crate::i18n::Language;
 use crate::CliOutcome;
 use clap::Args;
+use xdremux_engine::LivePhotoOutput;
 
 #[derive(Debug, Args)]
 pub(super) struct HdrLookArgs {
-    /// Still HEIC/HEIF photos or directories.
+    /// HEIC/HEIF photos, Live Photo MOV companions, or directories.
     #[arg(required = true, value_name = "INPUT")]
     inputs: Vec<PathBuf>,
     /// Output directory. Defaults to a new HDR-Look folder beside the first input.
@@ -28,6 +29,9 @@ pub(super) struct HdrLookArgs {
     /// Disable HDR upconversion. De-LTM must remain enabled.
     #[arg(long)]
     no_hdr_upconvert: bool,
+    /// Output a Live Photo as a HEIC/MOV pair (default) or a PVT package.
+    #[arg(long, default_value = "pair", value_name = "pair|pvt")]
+    live_photo_output: LivePhotoOutput,
     /// Limit the De-LTM Gain Map long edge. Zero uses half the source long edge.
     #[arg(long, default_value_t = 0, value_name = "PIXELS")]
     max_edge: u32,
@@ -45,13 +49,14 @@ pub(super) fn run(
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> CliOutcome {
-    let plan = match xdremux_runtime::plan_hdr_look(
+    let plan = match xdremux_runtime::plan_hdr_look_with_live_output(
         &args.inputs,
         args.output_dir.as_deref(),
         args.recursive,
         args.de_ltm || !args.no_de_ltm,
         args.hdr_upconvert || !args.no_hdr_upconvert,
         args.max_edge,
+        args.live_photo_output,
     ) {
         Ok(plan) => plan,
         Err(e) => {
@@ -67,14 +72,7 @@ pub(super) fn run(
     #[cfg(not(target_os = "macos"))]
     let adapter: Option<PathBuf> = None;
     #[cfg(target_os = "macos")]
-    let adapter = match super::resolve_apple_adapter_executable() {
-        Ok(path) => Some(path),
-        Err(e) if plan.de_ltm => {
-            let _ = writeln!(stderr, "error: {e}");
-            return CliOutcome::Failure;
-        }
-        Err(_) => None,
-    };
+    let adapter = super::resolve_apple_adapter_executable().ok();
     let receipt = match xdremux_runtime::render_hdr_look(&plan, adapter.as_deref(), |index, row| {
         if !args.json {
             let status = match row.status {
@@ -165,6 +163,44 @@ mod tests {
                 2
             );
             assert!(out.is_empty());
+            assert!(!output.exists());
+        }
+    }
+
+    #[test]
+    fn dry_run_records_live_photo_pair_and_pvt_formats() {
+        let t = tempfile::tempdir().unwrap();
+        let input = t.path().join("capture.HEIC");
+        std::fs::write(&input, b"still").unwrap();
+        std::fs::write(input.with_extension("MOV"), b"video").unwrap();
+        let output = t.path().join("out");
+        for format in ["pair", "pvt"] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = crate::run_from(
+                [
+                    "hdr-look",
+                    input.to_str().unwrap(),
+                    "--output-dir",
+                    output.to_str().unwrap(),
+                    "--dry-run",
+                    "--live-photo-output",
+                    format,
+                    "--json",
+                ],
+                &mut out,
+                &mut err,
+            );
+            assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+            let document: serde_json::Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(document["live_photo_output"], format);
+            assert!(document["items"][0]["input_video"]
+                .as_str()
+                .unwrap()
+                .ends_with("capture.MOV"));
+            assert!(document["items"][0]["output"]
+                .as_str()
+                .unwrap()
+                .ends_with(if format == "pvt" { ".pvt" } else { ".heic" }));
             assert!(!output.exists());
         }
     }

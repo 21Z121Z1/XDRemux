@@ -765,7 +765,7 @@ private func encodedResponse(for input: Data) throws -> Data {
         fail("XDRemux Apple adapter requires arm64 and macOS 27 or newer", status: 1)
     }
 
-    if ["styles-decode-reverse", "styles-decode-deltm", "styles-encode-linear", "styles-readback", "styles-decode-matte"].contains(request.operation) {
+    if ["styles-decode-reverse", "styles-decode-deltm", "styles-encode-linear", "styles-readback", "styles-decode-matte", "styles-decode-linear-thumbnail", "live-styles-decode", "live-hlg-readback"].contains(request.operation) {
         let object = try JSONSerialization.jsonObject(with: input) as! [String: Any]
         var nativeError: NSError?
         guard let result = XDStylesPerform(object, &nativeError) else {
@@ -774,6 +774,14 @@ private func encodedResponse(for input: Data) throws -> Data {
         var encoded = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
         encoded.append(0x0A)
         return encoded
+    }
+
+    if request.operation == "live-hlg-encode" {
+        guard let input = request.inputPath, let output = request.outputPath else {
+            fail("live-hlg-encode requires input_path and output_path")
+        }
+        try encodeLivePhotoHLG(manifestPath: input, outputPath: output)
+        return Data("{\"schema_version\":2}\n".utf8)
     }
 
     let response: AdapterResponse

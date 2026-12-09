@@ -64,8 +64,8 @@ pub use categorize::{
     CategorizeDisposition, CategorizeItemReceipt, CategorizeMode, CategorizeReceipt,
 };
 pub use hdr_look::{
-    plan_hdr_look, render_hdr_look, HdrLookItem, HdrLookPlan, HdrLookReceipt, HdrLookResult,
-    HdrLookStatus,
+    plan_hdr_look, plan_hdr_look_with_live_output, render_hdr_look, HdrLookItem, HdrLookPlan,
+    HdrLookReceipt, HdrLookResult, HdrLookStatus, HdrLookVideoReceipt,
 };
 pub use live_photo::LivePhotoFileReceipt;
 pub use live_photo_package::validate_still_output_path;

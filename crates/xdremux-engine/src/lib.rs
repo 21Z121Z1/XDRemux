@@ -181,7 +181,8 @@ impl AppleFeatureRequest {
 }
 
 /// Container choice for Live Photos; ordinary still/video policy is unchanged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum LivePhotoOutput {
     #[default]
     Pair,
