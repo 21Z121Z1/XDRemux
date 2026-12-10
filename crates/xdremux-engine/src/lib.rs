@@ -2,8 +2,8 @@
 mod apple_live_styles;
 mod style_reconstruction;
 pub use style_reconstruction::{
-    plan_style_display, plan_style_reconstruction, StyleDisplayPlan, StyleReconstructionPlan,
-    STYLE_RECONSTRUCTION_METADATA_VERSIONS,
+    plan_hdr_look_mode, plan_style_display, plan_style_reconstruction, HdrLookMode,
+    StyleDisplayPlan, StyleReconstructionPlan, STYLE_RECONSTRUCTION_METADATA_VERSIONS,
 };
 
 mod apple;
@@ -181,7 +181,8 @@ impl AppleFeatureRequest {
 }
 
 /// Container choice for Live Photos; ordinary still/video policy is unchanged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum LivePhotoOutput {
     #[default]
     Pair,

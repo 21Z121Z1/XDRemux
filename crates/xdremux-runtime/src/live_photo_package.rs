@@ -153,6 +153,20 @@ pub(crate) fn publish_pair(pair: &MotionPhoto<'_>, output: &Path) -> Result<Pack
     if pair.still().mime != "image/heic" {
         return Err(RuntimeError::new("PVT output", "the product PVT writer requires its validated HEIF still; JPEG packages remain readable"));
     }
+    publish_heif_members(
+        pair.still_bytes()
+            .map_err(|e| RuntimeError::external("PVT still resource", e))?,
+        pair.motion_video_bytes()
+            .map_err(|e| RuntimeError::external("PVT movie resource", e))?,
+        output,
+    )
+}
+
+pub(crate) fn publish_heif_members(
+    still: &[u8],
+    movie: &[u8],
+    output: &Path,
+) -> Result<PackageMembers> {
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -160,21 +174,12 @@ pub(crate) fn publish_pair(pair: &MotionPhoto<'_>, output: &Path) -> Result<Pack
     let members = planned_members(output)?;
     let staging = tempfile::Builder::new()
         .prefix(".xdremux-live-photo-pvt-")
-        .suffix(".pvt")
         .tempdir_in(parent)
         .map_err(|error| RuntimeError::external("PVT staging directory", error))?;
     let image = staging.path().join(members.image.file_name().unwrap());
     let video = staging.path().join(members.video.file_name().unwrap());
-    super::live_photo::write_synced_new(
-        &image,
-        pair.still_bytes()
-            .map_err(|error| RuntimeError::external("PVT still resource", error))?,
-    )?;
-    super::live_photo::write_synced_new(
-        &video,
-        pair.motion_video_bytes()
-            .map_err(|error| RuntimeError::external("PVT movie resource", error))?,
-    )?;
+    super::live_photo::write_synced_new(&image, still)?;
+    super::live_photo::write_synced_new(&video, movie)?;
     super::live_photo::write_synced_new(&staging.path().join("metadata.plist"), METADATA)?;
     publish_staging(staging, output)?;
     Ok(members)
