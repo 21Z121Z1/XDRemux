@@ -75,7 +75,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Restore CPU-only Python downloads
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/xdremux-pip-cpu
           key: v1-pip-cpu-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('pyproject.toml') }}
