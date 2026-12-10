@@ -43,8 +43,10 @@ Both `--de-ltm` and `--hdr-upconvert` default to enabled.
   and a 1000-nit shoulder.
 - **Original look** with `--no-de-ltm --hdr-upconvert` copies a still with a valid
   ISO or Apple HDR Gain Map byte for byte. Live Photo video keeps its styled
-  color and diffuse tone mapping, with highlights aligned to the original HDR
-  still.
+  color and diffuse tone mapping. Its gain follows the paired still's own gain
+  at each object point, measured against the video's physical scene luminance,
+  so a sunlit diffuse surface stays diffuse and only the still's highlights
+  brighten.
 
 De-LTM produces the same result with either upconvert setting. Disabling both
 options exits with usage status 2. De-LTM and Live Photo HLG require Apple
@@ -53,11 +55,12 @@ required Styles data fails the item. The original-look mode requires a valid
 still Gain Map.
 
 Live Photo video uses Main 10 HEVC with BT.2020 HLG at the source coded size
-and presentation timestamps. The target video bitrate is 1.25 times the source
-rate, bounded to 15–60 Mb/s. The source aperture, display matrix, companion
-tracks, and pairing identifier travel with the output. `--live-photo-output pair`
-creates sibling HEIC and MOV files by default. `pvt` publishes a package.
-Standalone photos produce a single HEIC in either setting.
+and presentation timestamps, encoded with frame reordering at the clip's own
+frame rate. The target video bitrate is 2.2 times the source rate, bounded to
+28–60 Mb/s. The source aperture, display matrix, companion tracks, and pairing
+identifier travel with the output. `--live-photo-output pair` creates sibling
+HEIC and MOV files by default. `pvt` publishes a package. Standalone photos
+produce a single HEIC in either setting.
 
 Directory discovery visits HEIC/HEIF files and their MOV companions.
 `--recursive` includes subdirectories and skips symlinks, PVT packages, and

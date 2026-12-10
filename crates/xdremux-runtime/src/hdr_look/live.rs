@@ -209,6 +209,9 @@ fn photo_observation(
 struct StillAlignment {
     transform: GlobalMotion,
     correlation: f64,
+    /// The still's published SDR luminance. Co-located with `hdr` so a pair
+    /// yields the still's own gain at that object point.
+    sdr: Luma,
     hdr: Luma,
     hdr_size: Size,
     headroom: f32,
@@ -236,9 +239,13 @@ fn align_still(
         fs::remove_file(path).map_err(io)?;
         Ok(values)
     };
-    let sdr = read("published_sdr.f32")?;
-    let still_y = reduce_luma(&sdr, read_size, motion_size)?;
-    drop(sdr);
+    let published_sdr = read("published_sdr.f32")?;
+    let still_y = reduce_luma(&published_sdr, read_size, motion_size)?;
+    let sdr = published_sdr
+        .iter()
+        .map(|pixel| [positive_luminance(pixel)])
+        .collect::<Luma>();
+    drop(published_sdr);
     let hdr = read("published_hdr.f32")?
         .iter()
         .map(|pixel| [positive_luminance(pixel)])
@@ -247,6 +254,7 @@ fn align_still(
     Ok(StillAlignment {
         transform: fit.transform,
         correlation: fit.correlation,
+        sdr,
         hdr,
         hdr_size: read_size,
         headroom,
@@ -301,12 +309,14 @@ fn native_anchor(
     }
     let [x0, y0, w, h] = clean;
     let (fw, fh) = (size.0 as f64, size.1 as f64);
-    // Use co-located coded-canvas pixels inside the clean aperture.
-    // Sparse thumbnail sampling can miss narrow speculars or change the
-    // relative weights of their bright core and its surrounding shoulder.
+    // Use co-located coded-canvas pixels inside the clean aperture. Each pair
+    // is the video's physical scene luminance at a pixel and the gain the
+    // still applies at the same object point. A sparse thumbnail would miss
+    // narrow speculars; a global SDR highlight gate would confuse a sunlit
+    // diffuse surface with one.
     let observations = source.iter().enumerate().filter_map(|(i, sdr)| {
         let luma = positive_luminance(sdr);
-        if luma < 0.80 {
+        if luma < 0.25 {
             return None;
         }
         let (x, y) = center(i, size);
@@ -317,10 +327,16 @@ fn native_anchor(
         if !(0. ..=1.).contains(&sx) || !(0. ..=1.).contains(&sy) {
             return None;
         }
+        let still_sdr = scalar_at(&still.sdr, still.hdr_size, sx, sy);
+        if still_sdr < 0.05 {
+            return None;
+        }
         let peak = sdr[0].max(sdr[1]).max(sdr[2]);
-        let before = frame.de_ltm_y(luma, peak, x, y);
-        let reference = scalar_at(&still.hdr, still.hdr_size, sx, sy);
-        Some((before, reference))
+        let scene_y = frame.scene_y(luma, peak, x, y);
+        // The still never darkens a diffuse surface; a ratio below one is
+        // registration residue and would fit a negative gain.
+        let still_gain = (scalar_at(&still.hdr, still.hdr_size, sx, sy) / still_sdr).max(1.0);
+        Some((scene_y, still_gain))
     });
     math(NativeLookAnchor::fit(observations, still.headroom))
 }
@@ -331,7 +347,7 @@ fn render_frame(
     styled: &[LinearPixel],
     color: &[LinearPixel],
     size: Size,
-    calibration: Option<NativeLookAnchor>,
+    calibration: Option<&NativeLookAnchor>,
 ) -> Result<()> {
     let mut output = vec![0u8; color.len() * 8];
     let workers = std::thread::available_parallelism()
@@ -567,15 +583,18 @@ pub(super) fn render(
             &sdr,
             neutral.as_deref().unwrap_or(&sdr),
             size,
-            calibration,
+            calibration.as_ref(),
         )?;
         fs::remove_file(sdr_path).map_err(io)?;
         if collection.reversed {
             fs::remove_file(color_path).map_err(io)?;
         }
     }
-    let target_bps = (primary.bits_per_second.saturating_mul(5).saturating_add(2) / 4)
-        .clamp(15_000_000, 60_000_000);
+    // 2.2x the source rate: B-frame reordering plus a higher target keeps the
+    // HLG re-encode's readback error under a quarter stop at p99, which the
+    // 1.25x target could not reach on detail-heavy clips.
+    let target_bps = (primary.bits_per_second.saturating_mul(11).saturating_add(2) / 5)
+        .clamp(28_000_000, 60_000_000);
     let manifest = video.path().join("encode.json");
     fs::write(&manifest, json!({
         "width": primary.width, "height":primary.height, "media_timescale":primary.media_timescale,

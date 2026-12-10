@@ -574,6 +574,48 @@ class StylesRevisionComparisonTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "identities changed"):
                 comparison.require_equivalent_outputs(report, "Styles", outputs)
 
+    def test_candidate_subset_of_baseline_variants_passes_without_excusing_novel_candidate_hashes(self):
+        # Reproduce PR #116 / #117 CI observation: baseline emits two Apple
+        # variants {H0, H1}, while candidate only draws {H1} (every candidate
+        # output is byte-identical to a real baseline output).
+        with tempfile.TemporaryDirectory() as raw:
+            paths = [Path(raw) / f"{i}.heic" for i in range(3)]
+            for i, path in enumerate(paths):
+                path.write_bytes(f"variant-{i}".encode())
+            hashes = [comparison.digest(path) for path in paths]
+            outputs = dict(zip(hashes[:2], paths[:2]))
+            report = {"output_comparison": comparison.compare_output_hashes([
+                {"arm": "baseline", "output_sha256": hashes[0]},
+                {"arm": "baseline", "output_sha256": hashes[1]},
+                {"arm": "candidate", "output_sha256": hashes[1]},
+            ]), "candidate_profile": {"output_sha256": hashes[1]}}
+            with mock.patch.object(comparison, "styles_equivalence_key",
+                                   side_effect=AssertionError("must not normalize baseline-matched variants")):
+                comparison.require_equivalent_outputs(report, "Styles", outputs)
+            self.assertEqual(report["output_comparison"]["equivalence"], "candidate-subset-of-baseline-variants")
+
+            # Candidate profile drawing the other baseline variant is also covered.
+            report["output_comparison"].pop("equivalence")
+            report["candidate_profile"]["output_sha256"] = hashes[0]
+            with mock.patch.object(comparison, "styles_equivalence_key",
+                                   side_effect=AssertionError("must not normalize baseline-matched variants")):
+                comparison.require_equivalent_outputs(report, "Styles", outputs)
+            self.assertEqual(report["output_comparison"]["equivalence"], "candidate-subset-of-baseline-variants")
+
+            # Portrait still requires a single byte-identical hash.
+            with self.assertRaises(RuntimeError):
+                comparison.require_equivalent_outputs(report, "Portrait", outputs)
+
+            # Symmetric asymmetry (candidate emits a variant baseline never emitted)
+            # must NOT bypass the strict Tag 84 proof.
+            novel_report = {"output_comparison": comparison.compare_output_hashes([
+                {"arm": "baseline", "output_sha256": hashes[0]},
+                {"arm": "candidate", "output_sha256": hashes[0]},
+                {"arm": "candidate", "output_sha256": hashes[1]},
+            ]), "candidate_profile": {"output_sha256": hashes[0]}}
+            with self.assertRaisesRegex(RuntimeError, "tag84_diagnostics"):
+                comparison.require_equivalent_outputs(novel_report, "Styles", outputs)
+
     def test_makernote_plist_receipt_distinguishes_field_values_from_serialization_order(self):
         def receipt(values):
             binary = plistlib.dumps(values, fmt=plistlib.FMT_BINARY, sort_keys=False)

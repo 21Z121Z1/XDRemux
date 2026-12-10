@@ -632,6 +632,11 @@ func encodeLivePhotoHLG(manifestPath: String, outputPath: String) throws {
     let output = URL(fileURLWithPath: outputPath)
     let writer = try AVAssetWriter(outputURL: output, fileType: .mov)
     writer.movieTimeScale = manifest.movieTimescale
+    // Camera Live Photos are 30-60 fps, and the encoder needs a plausible
+    // source cadence before it will place B-frames instead of coding every
+    // sample as an IDR or a P frame.
+    let durationSec = max(CMTimeGetSeconds(end), 0.1)
+    let expectedFps = max(15, min(60, Int((Double(stamps.count) / durationSec).rounded())))
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
         AVVideoCodecKey: AVVideoCodecType.hevc,
         AVVideoWidthKey: width, AVVideoHeightKey: height,
@@ -643,7 +648,8 @@ func encodeLivePhotoHLG(manifestPath: String, outputPath: String) throws {
         AVVideoCompressionPropertiesKey: [
             AVVideoAverageBitRateKey: manifest.targetBps,
             AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel,
-            AVVideoAllowFrameReorderingKey: false,
+            AVVideoAllowFrameReorderingKey: true,
+            AVVideoExpectedSourceFrameRateKey: expectedFps,
         ],
     ])
     input.mediaTimeScale = manifest.mediaTimescale
