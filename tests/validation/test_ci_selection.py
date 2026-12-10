@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 import subprocess
@@ -33,10 +34,20 @@ class CheckSelectionTests(unittest.TestCase):
                 self.assertFalse(policy["production_changed"])
                 self.assertFalse(policy["source_changed"])
 
-    def test_classification_change_does_not_launch_unrelated_native_experiments(self):
-        path = "crates/xdremux-classification/src/lib.rs"
-        self.assertEqual(self.selected_jobs([path]), {"portable-evidence"})
-        self.assertEqual(select([path])["runner"], "xcode-27")
+    def test_product_crate_changes_do_not_launch_unrelated_research_experiments(self):
+        for path in (
+            "crates/xdremux-classification/src/lib.rs",
+            "crates/xdremux-heif/src/styles.rs",
+            "crates/xdremux-cli/src/lib.rs",
+            "Cargo.lock",
+            "Package.swift",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.selected_jobs([path]), set())
+                self.assertEqual(select([path])["runner"], "xcode-27")
+
+    def test_product_plan_change_does_not_launch_unrelated_research_experiments(self):
+        self.assertEqual(self.selected_jobs(["scripts/ci/product-plan.json"]), {"portable-evidence"})
 
     def test_video_constructor_change_selects_its_native_consumer(self):
         self.assertEqual(self.selected_jobs(["research/video_styles/CarrierProbe.swift"]),
@@ -45,29 +56,24 @@ class CheckSelectionTests(unittest.TestCase):
     def test_pvt_probe_change_does_not_launch_style_experiments(self):
         self.assertEqual(self.selected_jobs(["scripts/apple/pvt_native_import/readiness_control.py"]),
                          {"portable-evidence", "pvt-native-import"})
+        self.assertEqual(self.selected_jobs(["crates/xdremux-cli/examples/pvt_boot_status.rs"]),
+                         {"pvt-native-import"})
 
-    def test_styles_resource_change_keeps_all_affected_native_measurements(self):
-        jobs = self.selected_jobs(["crates/xdremux-heif/src/styles.rs"])
-        self.assertTrue({"styles-version-control", "style-tone-response",
-                         "system-heif-hdr-api", "pvt-native-import"}.issubset(jobs))
-        self.assertNotIn("video-carrier", jobs)
-        self.assertNotIn("coreml-candidate", jobs)
-        self.assertNotIn("texture-probe-build", jobs)
+    def test_style_research_script_change_selects_its_native_measurement(self):
+        self.assertEqual(self.selected_jobs(["scripts/apple/check_style_tone_response.py"]),
+                         {"portable-evidence", "style-tone-response"})
+        self.assertEqual(self.selected_jobs(["scripts/apple/probe_system_heif_hdr_api.sh"]),
+                         {"portable-evidence", "system-heif-hdr-api"})
+        self.assertEqual(self.selected_jobs(["crates/xdremux-cli/examples/score_system_hdr_tone.rs"]),
+                         {"system-heif-hdr-api"})
+        self.assertEqual(self.selected_jobs(["scripts/apple/check_styles_version_hypothesis.sh"]),
+                         {"portable-evidence", "styles-version-control"})
 
     def test_selector_changes_exercise_every_research_consumer(self):
-        self.assertEqual(self.selected_jobs(["scripts/ci/select_checks.py"]), set(RESEARCH))
-
-    def test_rust_build_changes_do_not_launch_independently_compiled_probes(self):
-        expected = {"portable-evidence", "styles-version-control", "style-tone-response",
-                    "system-heif-hdr-api", "pvt-native-import"}
-        self.assertEqual(self.selected_jobs(["Cargo.lock"]), expected)
-        self.assertEqual(self.selected_jobs(["rust-toolchain.toml"]), expected)
-        self.assertEqual(self.selected_jobs(["crates/xdremux-runtime/Cargo.toml"]), expected)
-
-    def test_swift_package_changes_do_not_launch_the_rust_only_pvt_probe(self):
-        self.assertEqual(self.selected_jobs(["Package.swift"]),
-                         {"portable-evidence", "styles-version-control", "style-tone-response",
-                          "system-heif-hdr-api"})
+        for path in ("scripts/ci/select_checks.py", "scripts/ci/check-selection.tsv",
+                     "scripts/ci/rust/src/select_checks.rs", "scripts/ci/rust/Cargo.toml"):
+            with self.subTest(path=path):
+                self.assertEqual(self.selected_jobs([path]), set(RESEARCH))
 
     def test_manual_replay_preserves_every_experiment(self):
         result = select([], manual=True)
@@ -81,7 +87,7 @@ class CheckSelectionTests(unittest.TestCase):
         for name in ("rust-workspace-tests", "apple-capability-adapter-handshake",
                      "rust-driven-apple-portrait-cli", "rust-driven-oppo-native-portrait-cli",
                      "rust-driven-apple-styles-consumer", "rust-native-texture-and-app-switch",
-                     "oriented-heif-imageio-readback", "macos-app-models",
+                     "oriented-heif-imageio-readback",
                      "rust-component-conformance", "engine-plan-vectors",
                      "rust-motion-photo-real-fixtures"):
             self.assertIn(name, checks)
@@ -106,6 +112,7 @@ class GitSelectionCommandTests(unittest.TestCase):
         self.git("config", "user.email", "ci-fixture@example.invalid")
         self.write("README.md", "baseline")
         self.write("crates/xdremux-runtime/src/lib.rs", "baseline")
+        self.write("scripts/apple/pvt_native_import/probe.py", "baseline")
         self.commit()
         self.base = self.git("rev-parse", "HEAD")
 
@@ -123,13 +130,19 @@ class GitSelectionCommandTests(unittest.TestCase):
         self.git("commit", "-qm", "selection fixture")
 
     def run_selector(self, *, base=None, head=None, event="pull_request"):
-        return subprocess.run(
-            [sys.executable, "-m", "scripts.ci.select_checks",
-             "--base", self.base if base is None else base,
-             "--head", self.git("rev-parse", "HEAD") if head is None else head,
-             "--event", event],
+        request = ["--base", self.base if base is None else base,
+                   "--head", self.git("rev-parse", "HEAD") if head is None else head,
+                   "--event", event]
+        result = subprocess.run(
+            [sys.executable, "-m", "scripts.ci.select_checks", *request],
             cwd=self.repo, env=dict(os.environ, PYTHONPATH=str(ROOT)),
             capture_output=True, text=True, check=False)
+        if binary := os.environ.get("XDREMUX_CI_SELECTOR"):
+            migrated = subprocess.run([binary, *request], cwd=self.repo, capture_output=True,
+                                      text=True, check=False, timeout=30)
+            self.assertEqual(migrated.returncode, result.returncode, migrated.stderr)
+            self.assertEqual(migrated.stdout, result.stdout)
+        return result
 
     def outputs(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -147,12 +160,69 @@ class GitSelectionCommandTests(unittest.TestCase):
         self.commit()
         output = self.outputs(self.run_selector())
         self.assertEqual(output["product"], "true")
+        self.assertEqual(output["pvt-native-import"], "false")
+
+    def test_move_out_of_research_scope_keeps_the_removed_owner_visible(self):
+        self.git("mv", "scripts/apple/pvt_native_import/probe.py", "retired-pvt.md")
+        self.commit()
+        output = self.outputs(self.run_selector())
+        self.assertEqual(output["product"], "true")
         self.assertEqual(output["pvt-native-import"], "true")
 
     def test_newline_in_a_source_path_cannot_turn_it_into_documentation(self):
         self.write("crates/new\nREADME.md/file.rs", "source")
         self.commit()
         self.assertEqual(self.outputs(self.run_selector())["product"], "true")
+
+    @unittest.skipUnless(os.name == "posix", "requires Git's byte-valued filenames")
+    def test_non_utf8_source_path_keeps_its_research_owner(self):
+        try:
+            self.write(os.fsdecode(b"tests/test_pvt_\xff.py"), "source")
+        except OSError as error:
+            if error.errno != errno.EILSEQ:
+                raise
+            self.skipTest("the filesystem rejects non-UTF-8 names")
+        self.commit()
+        output = self.outputs(self.run_selector())
+        self.assertEqual(output["product"], "true")
+        self.assertEqual(output["pvt-native-import"], "true")
+
+    def test_deleted_research_file_keeps_its_owner_visible(self):
+        self.git("rm", "scripts/apple/pvt_native_import/probe.py")
+        self.commit()
+        self.assertEqual(self.outputs(self.run_selector())["pvt-native-import"], "true")
+
+    def test_pr_uses_the_merge_base_when_the_base_branch_advances(self):
+        self.git("switch", "-c", "updated-base")
+        self.write("scripts/apple/pvt_native_import/probe.py", "base-only change")
+        self.commit()
+        updated_base = self.git("rev-parse", "HEAD")
+        self.git("switch", "--detach", self.base)
+        self.write("README.md", "candidate documentation")
+        self.commit()
+        output = self.outputs(self.run_selector(base=updated_base))
+        self.assertEqual(output["base"], updated_base)
+        self.assertEqual(output["plan"], "documentation")
+        self.assertEqual(output["pvt-native-import"], "false")
+
+    def test_research_owners_match_individual_path_rules(self):
+        paths = {
+            "video-carrier": "research/video_styles/a/nested/input.json",
+            "coreml-candidate": "research/oppo_styles/models/synthetic.mlmodel",
+            "texture-probe-build": "research/texture_styles/traces/selected.json",
+            "styles-version-control": "research/oppo_styles/tools/probe_style_version.py",
+            "style-tone-response": "scripts/apple/check_style_tone_response.py",
+            "system-heif-hdr-api": "scripts/apple/probe_system_heif_hdr_api.sh",
+            "pvt-native-import": "scripts/apple/pvt_native_import/probe.py",
+        }
+        for job, path in paths.items():
+            with self.subTest(job=job):
+                base = self.git("rev-parse", "HEAD")
+                self.write(path, f"changed for {job}")
+                self.commit()
+                output = self.outputs(self.run_selector(base=base, event="push"))
+                self.assertEqual({key for key in RESEARCH if output[key] == "true"},
+                                 {"portable-evidence", job})
 
     def test_manual_replay_uses_a_real_parent_and_runs_all_consumers(self):
         self.write("README.md", "second commit")

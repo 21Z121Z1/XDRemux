@@ -37,15 +37,17 @@
 
 ### CI 执行职责
 
-[`ci.yml`](../../.github/workflows/ci.yml) 负责必需的 `exact-head` 检查，通过现有 completion gate 只执行一次产品检查。[产品计划](../../scripts/ci/product-plan.json) 保留 Rust 测试、原生消费者、方向回读、App 模型、组件一致性和真实 Motion Photo 检查。各项结果绑定同一次检出的提交和 completion receipt。
+[`ci.yml`](../../.github/workflows/ci.yml) 负责必需的 `exact-head` 检查，通过 completion gate 执行一次产品检查。[产品计划](../../scripts/ci/product-plan.json) 覆盖 Rust 测试、原生消费者、方向回读、Texture、组件一致性和真实 Motion Photo 检查。各项结果绑定同一次检出的提交和 completion receipt。
 
 仅包含 Markdown 的改动在 `ubuntu-latest` 上执行[文档计划](../../scripts/ci/documentation-plan.json)，保留文档、链接和 CI 政策检查，无需安装 Rust、libheif 或 Apple 工具。两条路径都会生成绑定当前 HEAD 的 receipt。改动选择器失败时，必需检查也会失败。
 
-[改动选择器](../../scripts/ci/select_checks.py) 复用 completion gate 以 NUL 分隔的 Git diff，包括移动和删除的两侧路径。研究 job 仅在其源码、测试依赖或共享构建输入变化时执行。手动重放仍运行全部实验，不接受替代源码或秘密。依赖规则集中在选择器中，不为每个实验另建工作流。
+[Rust 改动选择器](../../scripts/ci/rust/src/select_checks.rs) 读取以 NUL 分隔的 Git diff，涵盖移动和删除涉及的路径。[路径规则](../../scripts/ci/check-selection.tsv) 按源码、测试和共享构建输入选取研究任务。在 GitHub Actions 中，**Research evidence** 可通过 `job` 选择单个研究任务，**Rust CLI portability** 可通过 `target` 选择平台或 macOS 打包。两者的手动选项均默认为 `all`。
 
 `rust-proxdr-real-fixtures.yml` 负责样张哈希、检查和代表性真实转换。Linux 单元测试由可移植性工作流负责，样张 job 不再重复执行。跨平台 Rust 测试和迁移目录后的 macOS 安装包检查仍归入 `rust-cli-core.yml`。
 
-`performance.yml` 保留自动执行的产品耗时、RSS、helper 启动次数预算及原生 release RGB8 检查。独立 codec、VideoToolbox 测量和完整的跨版本 Styles 比较改为手动重放；这些诊断补充预算检查，不替代预算检查。
+兼容的工作流按平台、主机 ABI、工具链、清单、构建配置和原生依赖提供方共享 Cargo 依赖缓存。Windows vcpkg 和 macOS 打包复用原生依赖的构建输入。各任务按检出的提交构建工作区并生成新的验证证据。
+
+`performance.yml` 保留自动执行的产品耗时、RSS、helper 启动次数预算及原生 release RGB8 检查。独立 codec、VideoToolbox 测量通过手动重放执行。PR 还在同一 runner 上对照准确的 PR base 比较 Styles 和 Portrait。Portrait 必须逐字节一致。Styles 接受完全相同的实测完整文件哈希集合（每个版本的 profile 输出也必须属于其计时样本集合），否则要求证明差异仅限 MakerNote Tag 84 二进制 plist 序列化，类型和值一致且该字段之外的每个字节不变。样本集合一致证明跨版本存在逐字节相同的对应输出，不代表未来每次渲染均确定。手动重放支持指定比较基准及原始字节严格一致模式。这些比较补充未变更的性能预算检查，不能证明真机「照片」行为。
 
 ### 保留性能参考值
 

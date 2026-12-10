@@ -5,10 +5,19 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
-      - "crates/**"
+      - "crates/*/Cargo.toml"
+      - "crates/*/src/**"
+      - "crates/xdremux-codec/**"
+      - "crates/xdremux-container/**"
+      - "crates/xdremux-hdr/**"
+      - "crates/xdremux-heif/**"
+      - "crates/xdremux-motion-photo/**"
+      - "crates/xdremux-runtime/**"
       - "Sources/XDRemuxAppleAdapter/**"
       - "Sources/XDTextureNative/**"
       - "Package.swift"
+      - "fixtures/proxdr/**"
+      - "fixtures/motion-photo/**"
       - "benchmarks/macos26-arm64-product-baseline.json"
       - "benchmarks/macos27-arm64-product-baseline.json"
       - "tests/test_performance_design.py"
@@ -16,10 +25,16 @@ on:
       - "tests/test_product_benchmark.py"
       - "scripts/performance/benchmark_rust_product.py"
       - "scripts/performance/compare_apple_styles_revisions.py"
+      - "scripts/diagnostics/inspect_oppo_heif.py"
       - "tests/test_styles_revision_comparison.py"
       - "scripts/performance/benchmark_apple_videotoolbox_primitive.py"
       - "scripts/performance/characterize_apple_adapter_launches.py"
       - "scripts/performance/check_performance_budget.py"
+      - "crates/xdremux-cli/examples/performance_numeric.rs"
+      - "crates/xdremux-cli/examples/performance_measure.rs"
+      - "crates/xdremux-cli/examples/performance_support/**"
+      - ".github/actions/setup-rust-ci/**"
+      - "scripts/ci/rust/**"
       - ".github/workflows/performance.yml"
   push:
     branches:
@@ -31,6 +46,8 @@ on:
       - "Sources/XDRemuxAppleAdapter/**"
       - "Sources/XDTextureNative/**"
       - "Package.swift"
+      - "fixtures/proxdr/**"
+      - "fixtures/motion-photo/**"
       - "benchmarks/macos26-arm64-product-baseline.json"
       - "benchmarks/macos27-arm64-product-baseline.json"
       - "tests/test_performance_design.py"
@@ -38,12 +55,29 @@ on:
       - "tests/test_product_benchmark.py"
       - "scripts/performance/benchmark_rust_product.py"
       - "scripts/performance/compare_apple_styles_revisions.py"
+      - "scripts/diagnostics/inspect_oppo_heif.py"
       - "tests/test_styles_revision_comparison.py"
       - "scripts/performance/benchmark_apple_videotoolbox_primitive.py"
       - "scripts/performance/characterize_apple_adapter_launches.py"
       - "scripts/performance/check_performance_budget.py"
+      - "crates/xdremux-cli/examples/performance_numeric.rs"
+      - "crates/xdremux-cli/examples/performance_measure.rs"
+      - ".github/actions/setup-rust-ci/**"
+      - "scripts/ci/rust/**"
       - ".github/workflows/performance.yml"
   workflow_dispatch:
+    inputs:
+      comparison_base:
+        description: Exact commit SHA for strict native output equivalence
+        type: string
+      strict_raw_bytes:
+        description: Disallow even equivalent MakerNote tag 84 serialization
+        type: boolean
+        default: false
+      profile_reference:
+        description: Collect stage timings from the reference build too
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -84,14 +118,18 @@ jobs:
           brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: ./.github/actions/setup-rust-ci
         with:
-          toolchain: stable
+          cache-group: system-hevc-release
 
       - name: Build optimized Rust product
         shell: bash
         run: |
-          cargo build --locked --workspace --all-targets --release \
+          targets=(-p xdremux-cli --bin xdremux --example performance_numeric --example performance_measure)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            targets=(--workspace --all-targets)
+          fi
+          cargo build --locked --release "${targets[@]}" \
             2>&1 | tee artifacts/performance/rust-release-build.log
 
       - name: Build release Apple primitive adapter
@@ -101,8 +139,19 @@ jobs:
             2>&1 | tee artifacts/performance/apple-adapter-build.log
           echo "XDREMUX_PERF_APPLE_ADAPTER=$(swift build -c release --show-bin-path)/xdremux-apple-adapter" >> "$GITHUB_ENV"
 
-      - name: Check performance policy
+      - name: Test the Rust performance helpers
         shell: bash
+        run: |
+          cargo test --locked --release -p xdremux-cli \
+            --example performance_numeric --example performance_measure
+          test -x target/release/examples/performance_numeric
+          test -x target/release/examples/performance_measure
+
+      - name: Check performance policy and Rust parity
+        shell: bash
+        env:
+          XDREMUX_PERF_NUMERIC: ${{ github.workspace }}/target/release/examples/performance_numeric
+          XDREMUX_PERF_MEASURE: ${{ github.workspace }}/target/release/examples/performance_measure
         run: |
           python3 -m unittest \
             tests.test_performance_design \
@@ -173,26 +222,59 @@ jobs:
 
       - name: Enforce stable-runner performance regression budget
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
+          advisory_args=()
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            advisory_args+=(--advisory-timing)
+          fi
           python3 scripts/performance/check_performance_budget.py \
             --baseline benchmarks/macos27-arm64-product-baseline.json \
             --benchmark artifacts/performance/product-benchmark.json \
             --launches artifacts/performance/apple-adapter-launches.json \
             --expected-head "$(git rev-parse HEAD)" \
+            "${advisory_args[@]}" \
             2>&1 | tee artifacts/performance/regression-budget.log
+          target/release/examples/performance_numeric \
+            --baseline benchmarks/macos27-arm64-product-baseline.json \
+            --benchmark artifacts/performance/product-benchmark.json \
+            --launches artifacts/performance/apple-adapter-launches.json \
+            --expected-head "$(git rev-parse HEAD)" \
+            "${advisory_args[@]}" \
+            2>&1 | tee artifacts/performance/regression-budget-rust.log
 
       - name: Compare exact Styles revisions on the same runner
-        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
         shell: bash
         env:
           XDREMUX_PERF_PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          COMPARISON_BASE: ${{ inputs.comparison_base || '' }}
+          PROFILE_REFERENCE: ${{ inputs.profile_reference }}
+          STRICT_RAW_BYTES: ${{ inputs.strict_raw_bytes }}
         run: |
+          baseline="${XDREMUX_PERF_PR_BASE_SHA:-refs/remotes/origin/main}"
+          comparison_args=()
+          if [[ -n "$COMPARISON_BASE" ]]; then
+            [[ "$COMPARISON_BASE" =~ ^[[:xdigit:]]{40}$ ]]
+            baseline="$COMPARISON_BASE"
+          fi
+          if [[ "$STRICT_RAW_BYTES" == true ]]; then
+            comparison_args+=(--require-byte-identical)
+          elif [[ "${{ github.event_name }}" == pull_request || -n "$COMPARISON_BASE" ]]; then
+            comparison_args+=(--require-equivalent)
+          fi
+          if [[ "$PROFILE_REFERENCE" == true ]]; then
+            comparison_args+=(--profile-reference)
+          fi
           python3 scripts/performance/compare_apple_styles_revisions.py \
             --cli "$GITHUB_WORKSPACE/target/release/xdremux" \
             --apple-adapter "$XDREMUX_PERF_APPLE_ADAPTER" \
-            --baseline-ref "${XDREMUX_PERF_PR_BASE_SHA:-refs/remotes/origin/main}" \
+            --baseline-ref "$baseline" \
             --expected-head "$(git rev-parse HEAD)" \
+            --include-portrait \
             --output-dir artifacts/performance/styles-revision-comparison \
+            "${comparison_args[@]}" \
             2>&1 | tee artifacts/performance/styles-revision-comparison.log
 
       - name: Write performance summary
@@ -299,6 +381,16 @@ jobs:
           for name, count in report["cases"].items():
               print(f"| {name} | {count} |")
           PY
+          fi
+          if [[ -s artifacts/performance/regression-budget.log ]] && grep -q "performance advisory warnings" artifacts/performance/regression-budget.log; then
+            {
+              echo
+              echo "### Performance advisory warnings (non-blocking on pull_request)"
+              echo
+              echo '```'
+              sed -n '/performance advisory warnings/,$p' artifacts/performance/regression-budget.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload performance measurements

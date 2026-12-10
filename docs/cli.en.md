@@ -18,7 +18,7 @@ The Swift package provides the Apple adapter. Python tools support research and 
 | `inspect` | Parsed source facts. No conversion. |
 | `validate` | Supported ISO HDR HEIF, a Live Photo member, or a PVT directory. No conversion. |
 | `reconstruct-styles` | Reconstruct relative scene HDR from embedded Apple Styles data while preserving SDR (macOS). |
-| `hdr-look` | Generate HDR HEIC photos from original Styles photos or folders (macOS). |
+| `hdr-look` | Render HDR stills and Apple Live Photos with De-LTM or the original look. |
 
 ```bash
 xdremux --help
@@ -30,28 +30,48 @@ The option definitions are in [the CLI source](../crates/xdremux-cli/src/lib.rs)
 ## `hdr-look`
 
 ```bash
-xdremux hdr-look '/path/to/photo.HEIC'
-xdremux hdr-look '/path/to/folder' --recursive --output-dir '/path/to/results'
+xdremux hdr-look capture.HEIC capture.MOV --live-photo-output pvt --output-dir results
+xdremux hdr-look /path/to/folder --recursive --output-dir results
+xdremux hdr-look capture.HEIC --no-de-ltm --hdr-upconvert --output-dir native-look
 ```
 
-Accepts multiple photo or folder paths. The default uses original pixels and
-8× headroom; `--headroom` accepts 2, 4 or 8. A new `HDR-Look-<id>` directory
-beside the first input is used unless `--output-dir` is supplied. The output
-contains only `.hdr-look.heic` photos, with path-derived suffixes to avoid
-same-name collisions. No report, manifest or EXR sidecar is retained. Results
-and failures are displayed in the terminal; `--json` emits them to stdout.
-`--dry-run` lists inputs and destinations without native calls or file writes.
+Both `--de-ltm` and `--hdr-upconvert` default to enabled.
 
-Originals and existing destinations are preserved. Folder discovery skips
-symlinks and generated HDR-look files. A failed photo does not stop the batch;
-any failure produces a nonzero exit status. Requires supported embedded Styles
-data, Apple Silicon and macOS 27 or newer. Missing data fails explicitly. The
-macOS app's **摄影风格 HDR** workspace uses this same command for photo/folder
-selection, headroom and output-directory choices.
+- **De-LTM** renders stills from the embedded Photographic Styles resources.
+  Stills keep their compressed SDR primary and use an ISO 21496-1 RGB Gain
+  Map for HDR. Live Photo video uses unstyled color, a 203-nit diffuse white
+  and a 1000-nit shoulder.
+- **Original look** with `--no-de-ltm --hdr-upconvert` copies a still with a valid
+  ISO or Apple HDR Gain Map byte for byte. Live Photo video keeps its styled
+  color and diffuse tone mapping. Its gain follows the paired still's own gain
+  at each object point, measured against the video's physical scene luminance,
+  so a sunlit diffuse surface stays diffuse and only the still's highlights
+  brighten.
 
-See [Styles HDR reconstruction](styles-reconstruction.en.md) for algorithm and
-native-readback limits. The separate research command below retains its full
-intermediate outputs.
+De-LTM produces the same result with either upconvert setting. Disabling both
+options exits with usage status 2. De-LTM and Live Photo HLG require Apple
+silicon, macOS 27 or newer, and the Apple adapter. Missing LinearThumbnail or
+required Styles data fails the item. The original-look mode requires a valid
+still Gain Map.
+
+Live Photo video uses Main 10 HEVC with BT.2020 HLG at the source coded size
+and presentation timestamps, encoded with frame reordering at the clip's own
+frame rate. The target video bitrate is 2.2 times the source rate, bounded to
+28–60 Mb/s. The source aperture, display matrix, companion tracks, and pairing
+identifier travel with the output. `--live-photo-output pair` creates sibling
+HEIC and MOV files by default. `pvt` publishes a package. Standalone photos
+produce a single HEIC in either setting.
+
+Directory discovery visits HEIC/HEIF files and their MOV companions.
+`--recursive` includes subdirectories and skips symlinks, PVT packages, and
+generated outputs. `--max-edge` caps the still's De-LTM Gain Map long edge.
+The default value of 0 uses half the coded primary size. Without
+`--output-dir`, XDRemux creates an `HDR-Look-<id>` directory beside the first
+input. Output publication preserves source files and existing destinations.
+
+`--dry-run` emits a JSON plan without writing files or invoking the adapter.
+`--json` emits a batch receipt, including the movie frame count, still anchor, and bitrate facts
+for successful Live Photos. The batch continues after an item fails.
 
 ## `reconstruct-styles`
 
@@ -180,7 +200,7 @@ The following options are available to both `convert` and `batch`.
 | `--apple-portrait-oppo` | Uses OPPO depth and available masks. Requires macOS ImageIO and Core Image. Effects are reduced. |
 | `--apple-styles` | Generates Photographic Styles and Texture Styles on macOS 27. Supports ProXDR stills and single-file `convert` for compatible Motion Photos with Apple output. |
 | `--apple-cinematic` | Generates pending Cinematic metadata for ordinary video on macOS 27. Experimental. |
-| `--focal-length-35mm MM` | Requires `--apple-cinematic`. Overrides automatic recorded-metadata or GeoCalib focal selection. |
+| `--focal-length-35mm MM` | Requires `--apple-cinematic`. Overrides automatic focal selection. |
 | `--cinematic-camera-estimate PATH` | `convert` only. Supplies explicit source-bound camera observations below explicit focal input and above automatic selection. |
 | `--aperture F` | Requires `--apple-cinematic`. Defaults to `2.8`. Supplies an assumed capture aperture. |
 
@@ -245,7 +265,7 @@ This profile generates no skin, teeth, or glasses masks and makes no Vision requ
 
 The profile still requires public ImageIO and Core Image APIs on macOS. It is not a Linux or Windows Portrait writer. Photos editing depends on the consumer and OS version.
 
-`--apple-portrait` requests the complete resource set with Vision semantics. It uses OPPO depth when present. Supported 4:3 and 3:4 ProXDR and ISO Gain Map stills can also use locally installed Depth Pro 2 weights. Set `XDREMUX_DEPTHPRO2_PYTORCH` to the PyTorch launcher path to select that backend. [Depth Pro 2 installation](../model_adapters/depthpro2/README.en.md)
+`--apple-portrait` requests the complete resource set with Vision semantics. It uses the OPPO Portrait capture data when present. For 4:3 and 3:4 ProXDR and ISO Gain Map stills without OPPO Portrait capture data, `convert` can use locally installed Depth Pro 2 weights. This route requires a recorded physical focal length, a valid HDR Gain Map, and a credible Vision foreground. Set `XDREMUX_DEPTHPRO2_PYTORCH` to the PyTorch launcher path to select that depth backend. [Depth Pro 2 installation](../model_adapters/depthpro2/README.en.md)
 
 ### Apple Styles on a Motion Photo
 
@@ -362,7 +382,7 @@ Import the pending MOV into Photos and enable Cinematic for native processing. T
 
 The command preserves encoded media without resizing or transcoding. AVFoundation decides whether discovered video candidates can be decoded. Batch results use kind `cinematic` and reserve unique MOV names.
 
-Both entry points choose focal input automatically: explicit `--focal-length-35mm MM`, then a fixed recorded 35mm-equivalent tag read by ExifTool, then the installed GeoCalib helper when the tag is absent or unknown. Physical focal length alone is insufficient. There is no default 24 mm substitution. Missing dependencies, conflicting metadata or rejected model observations fail before output publication. `--aperture F` remains a separate assumption with default 2.8. Either explicit parameter requires `--apple-cinematic`. See the [Cinematic envelope contract](cinematic.en.md) for admitted tags, limits and native verification.
+Both entry points use an explicit `--focal-length-35mm MM` or a fixed recorded 35mm-equivalent tag read by ExifTool. When the tag is absent or unknown, Rust can estimate the effective focal length with an installed model. Physical focal length alone is insufficient. Missing dependencies, conflicting metadata or rejected observations fail before output publication. `--aperture F` remains a separate assumption with default 2.8. Either explicit parameter requires `--apple-cinematic`. See the [Cinematic envelope contract](cinematic.en.md) for model selection, admitted tags and native verification.
 
 
 `convert --cinematic-camera-estimate camera.json` remains an explicit observation override above automatic selection. An explicit `--focal-length-35mm` takes priority. Normal use needs no JSON argument, and `batch` resolves each source independently. The [GeoCalib model adapter](../model_adapters/geocalib/README.en.md) requires one-time local setup and currently supports fixed-view SDR video. Rust owns admission and focal selection. It does not recover capture aperture, focus distance or unknown EIS crop, and low model uncertainty does not establish physical accuracy.

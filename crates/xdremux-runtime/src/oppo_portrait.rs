@@ -21,8 +21,7 @@ use xdremux_container::{extract_oppo_portrait_source, parse_oppo_portrait_depth}
 use xdremux_format::{jpeg_image_end, probe_jpeg_frame_profile};
 
 #[cfg(target_os = "macos")]
-use std::io::Write;
-#[cfg(target_os = "macos")]
+use std::{fs, path::Path};
 #[cfg(target_os = "macos")]
 use xdremux_engine::{
     build_apple_portrait_disparity, derive_apple_portrait_camera_calibration,
@@ -418,36 +417,43 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
     input: &[u8],
     semantic_profile: ApplePortraitSemanticProfile,
 ) -> Result<ApplePortraitSourcePreflight> {
+    let staging = tempfile::Builder::new()
+        .prefix("xdremux-portrait-preflight-")
+        .tempdir()
+        .map_err(|error| RuntimeError::external("Portrait input temporary directory", error))?;
+    let input_path = staging.path().join("input.heic");
+    fs::write(&input_path, input)
+        .map_err(|error| RuntimeError::external("Portrait input temporary write", error))?;
+    prepare_staged_apple_portrait_source(
+        adapter,
+        input,
+        &input_path,
+        &staging.path().join("source-image.jpg"),
+        semantic_profile,
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn prepare_staged_apple_portrait_source(
+    adapter: &AppleAdapterClient,
+    input: &[u8],
+    input_path: &Path,
+    source_image_path: &Path,
+    semantic_profile: ApplePortraitSemanticProfile,
+) -> Result<ApplePortraitSourcePreflight> {
+    let mut timing =
+        crate::apple_profile::StageProfile::new("portrait_preflight", "XDREMUX_PORTRAIT_PROFILE");
     let source = extract_oppo_portrait_source(input)
         .map_err(|error| RuntimeError::external("OPPO Portrait source extraction", error))?;
     let split = split_portrait_source_image(&source.source_image)?;
     let depth = decode_oppo_portrait_depth(&source.compressed_depth)?;
+    timing.mark("source_extract");
 
-    let mut source_image_file = tempfile::Builder::new()
-        .prefix("xdremux-portrait-src-")
-        .suffix(".jpg")
-        .tempfile()
-        .map_err(|error| RuntimeError::external("Portrait src.image temporary file", error))?;
-    source_image_file
-        .write_all(&source.source_image)
+    // The split slices cover the entire resource, including any bytes after
+    // the Gain Map JPEG. ImageIO can use this same file for the carrier.
+    fs::write(source_image_path, &source.source_image)
         .map_err(|error| RuntimeError::external("Portrait src.image temporary write", error))?;
-    source_image_file
-        .flush()
-        .map_err(|error| RuntimeError::external("Portrait src.image temporary flush", error))?;
-
-    let mut input_file = tempfile::Builder::new()
-        .prefix("xdremux-portrait-input-")
-        .suffix(".heic")
-        .tempfile()
-        .map_err(|error| RuntimeError::external("Portrait input temporary file", error))?;
-    input_file
-        .write_all(input)
-        .map_err(|error| RuntimeError::external("Portrait input temporary write", error))?;
-    input_file
-        .flush()
-        .map_err(|error| RuntimeError::external("Portrait input temporary flush", error))?;
-
-    let gain_map = adapter.imageio_gain_map_facts(source_image_file.path())?;
+    let gain_map = adapter.imageio_gain_map_facts(source_image_path)?;
     if !gain_map.supports_portrait_source() {
         return Err(RuntimeError::new(
             "Apple Portrait source",
@@ -467,8 +473,8 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
         ));
     }
 
-    let input_properties = adapter.imageio_image_properties(input_file.path())?;
-    let base_properties = adapter.imageio_image_properties(source_image_file.path())?;
+    let input_properties = adapter.imageio_image_properties(input_path)?;
+    let base_properties = adapter.imageio_image_properties(source_image_path)?;
     if base_properties.width != split.base_width || base_properties.height != split.base_height {
         return Err(RuntimeError::new(
             "Apple Portrait source",
@@ -478,6 +484,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
             ),
         ));
     }
+    timing.mark("source_properties");
 
     let physical_focal_length_mm = positive(
         input_properties.focal_length_mm,
@@ -548,6 +555,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
         depth.header.disparity_exponentiation,
     )
     .map_err(|error| RuntimeError::external("Apple Portrait disparity", error))?;
+    timing.mark("focus_disparity");
 
     let target_width = split.base_width / 2;
     let target_height = split.base_height / 2;
@@ -571,7 +579,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
         )
         .map_err(|error| RuntimeError::external("OPPO Portrait subject prior", error))?;
         Some(adapter.coreimage_edge_preserve_upsample_l8(
-            source_image_file.path(),
+            source_image_path,
             &small_mask,
             target_width,
             target_height,
@@ -590,7 +598,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
             AppleL8Mask::new(depth.header.width, depth.header.height, hair_plane.clone())
                 .map_err(|error| RuntimeError::external("OPPO Portrait hair prior", error))?;
         Some(adapter.coreimage_edge_preserve_upsample_l8(
-            source_image_file.path(),
+            source_image_path,
             &small_mask,
             target_width,
             target_height,
@@ -600,6 +608,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
     } else {
         None
     };
+    timing.mark("prior_upsampling");
 
     let (
         portrait_effects_matte,
@@ -614,10 +623,11 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
             // Vision reports native semantic observations only for the complete
             // profile. Rust retains all product policy and OPPO-prior fusion.
             let mut vision_masks = adapter.vision_semantic_mattes(
-                source_image_file.path(),
+                source_image_path,
                 &APPLE_PORTRAIT_SEMANTIC_ROLES,
                 Some(u32::from(base_orientation)),
             )?;
+            timing.mark("vision_mattes");
             let native_person =
                 vision_masks
                     .remove(&AppleSemanticRole::Person)
@@ -653,6 +663,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
             let rendered_hair = render_role(AppleSemanticRole::Hair)?;
             let rendered_teeth = render_role(AppleSemanticRole::Teeth)?;
             let rendered_glasses = render_role(AppleSemanticRole::Glasses)?;
+            timing.mark("matte_render");
 
             let person_fusion =
                 fuse_apple_portrait_person_mask(&rendered_person, subject_prior.as_ref()).map_err(
@@ -691,6 +702,7 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
         input_properties.f_number,
         base_properties.f_number,
     );
+    timing.mark("mask_fusion_and_metadata");
 
     Ok(ApplePortraitSourcePreflight {
         base_jpeg: split.base_jpeg,
@@ -718,7 +730,22 @@ pub(crate) fn prepare_apple_portrait_source_with_profile(
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn is_depthpro2_portrait_source(source: &[u8]) -> bool {
+    match xdremux_container::extract(source) {
+        Ok(extracted) => !extracted
+            .manifest_info
+            .entries
+            .iter()
+            .any(|entry| xdremux_container::is_oppo_portrait_editing_tail_entry(&entry.name)),
+        Err(xdremux_container::ContainerError::ManifestNotFound) => {
+            crate::analyze_iso_heif(source).is_ok()
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn decode_f16_le(bytes: [u8; 2]) -> f32 {
     let bits = u16::from_le_bytes(bytes);
     let sign = u32::from((bits >> 15) & 1);
@@ -744,54 +771,14 @@ fn decode_f16_le(bytes: [u8; 2]) -> f32 {
     f32::from_bits(f32_bits)
 }
 
-#[cfg(target_os = "macos")]
-fn synthesize_disparity_foreground_mask(
-    disparity: &ApplePortraitDisparity,
-    target_width: u32,
-    target_height: u32,
-    threshold: f32,
-) -> Result<AppleL8Mask> {
-    let disp_w = disparity.width as usize;
-    let disp_h = disparity.height as usize;
-    let out_w = target_width as usize;
-    let out_h = target_height as usize;
-    let mut pixels = vec![0_u8; out_w * out_h];
-    let span = (disparity.near - disparity.far).max(1e-4);
-    let mut any_foreground = false;
-    for y in 0..out_h {
-        let sy = (y * disp_h / out_h).min(disp_h.saturating_sub(1));
-        for x in 0..out_w {
-            let sx = (x * disp_w / out_w).min(disp_w.saturating_sub(1));
-            let idx = (sy * disp_w + sx) * 2;
-            let value = decode_f16_le([
-                disparity.pixels_le_f16[idx],
-                disparity.pixels_le_f16[idx + 1],
-            ]);
-            let normalized = ((value - threshold) / span.max(1e-4)).clamp(0.0, 1.0);
-            let luma = if normalized > 0.0 {
-                ((normalized * 255.0).round() as u8).max(180)
-            } else {
-                0
-            };
-            if luma >= 128 {
-                any_foreground = true;
-            }
-            pixels[y * out_w + x] = luma;
-        }
+#[cfg(any(target_os = "macos", test))]
+fn foreground_focus_region(mask: &AppleL8Mask) -> Result<OppoPortraitFocusRegion> {
+    if !mask.has_credible_foreground() {
+        return Err(RuntimeError::new(
+            "Apple Portrait semantic matte",
+            "Vision did not detect a credible foreground",
+        ));
     }
-    if !any_foreground {
-        for y in (out_h / 4)..((out_h * 3) / 4) {
-            for x in (out_w / 4)..((out_w * 3) / 4) {
-                pixels[y * out_w + x] = 255;
-            }
-        }
-    }
-    AppleL8Mask::new(target_width, target_height, pixels)
-        .map_err(|error| RuntimeError::external("Apple Portrait disparity foreground mask", error))
-}
-
-#[cfg(target_os = "macos")]
-fn foreground_focus_region(mask: &AppleL8Mask) -> OppoPortraitFocusRegion {
     let width = mask.width as usize;
     let height = mask.height as usize;
     let mut sum_x = 0.0_f64;
@@ -816,32 +803,23 @@ fn foreground_focus_region(mask: &AppleL8Mask) -> OppoPortraitFocusRegion {
             }
         }
     }
-    if weight_sum > 0.0 && width > 0 && height > 0 {
-        let cx = (sum_x / weight_sum / width as f64).clamp(0.05, 0.95);
-        let cy = (sum_y / weight_sum / height as f64).clamp(0.05, 0.95);
-        let rw = ((max_x.saturating_sub(min_x) + 1) as f64 / width as f64).clamp(0.06, 0.50);
-        let rh = ((max_y.saturating_sub(min_y) + 1) as f64 / height as f64).clamp(0.06, 0.50);
-        OppoPortraitFocusRegion {
-            x: cx,
-            y: cy,
-            width: rw,
-            height: rh,
-        }
-    } else {
-        OppoPortraitFocusRegion {
-            x: 0.5,
-            y: 0.5,
-            width: 0.2,
-            height: 0.2,
-        }
-    }
+    let cx = (sum_x / weight_sum / width as f64).clamp(0.05, 0.95);
+    let cy = (sum_y / weight_sum / height as f64).clamp(0.05, 0.95);
+    let rw = ((max_x - min_x + 1) as f64 / width as f64).clamp(0.06, 0.50);
+    let rh = ((max_y - min_y + 1) as f64 / height as f64).clamp(0.06, 0.50);
+    Ok(OppoPortraitFocusRegion {
+        x: cx,
+        y: cy,
+        width: rw,
+        height: rh,
+    })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn sample_focus_disparity(
     disparity: &ApplePortraitDisparity,
     region: OppoPortraitFocusRegion,
-) -> f64 {
+) -> Result<f64> {
     let w = disparity.width as usize;
     let h = disparity.height as usize;
     let cx = region.x.clamp(0.0, 1.0) * w as f64;
@@ -866,11 +844,14 @@ fn sample_focus_disparity(
         }
     }
     if samples.is_empty() {
-        return f64::from((disparity.near - disparity.far) * 0.5);
+        return Err(RuntimeError::new(
+            "Apple Portrait focus",
+            "no valid Depth Pro 2 disparity samples in the foreground focus region",
+        ));
     }
     samples.sort_by(f64::total_cmp);
     let median = samples[samples.len() / 2];
-    (median - f64::from(disparity.far)).clamp(0.0, f64::from(disparity.near - disparity.far))
+    Ok((median - f64::from(disparity.far)).clamp(0.0, f64::from(disparity.near - disparity.far)))
 }
 
 #[cfg(target_os = "macos")]
@@ -903,13 +884,13 @@ pub(crate) fn convert_depthpro2_apple_portrait_file(
         ));
     }
     let gain_map = adapter.imageio_gain_map_facts(&metadata_carrier_path)?;
-    let supported_gain_map = gain_map.width > 0
-        && gain_map.height > 0
-        && matches!(
+    if gain_map.width == 0
+        || gain_map.height == 0
+        || !matches!(
             gain_map.pixel_format.as_bytes(),
             b"420f" | b"444f" | b"L008"
-        );
-    if !supported_gain_map {
+        )
+    {
         return Err(RuntimeError::new(
             "Apple Portrait source",
             format!(
@@ -918,6 +899,10 @@ pub(crate) fn convert_depthpro2_apple_portrait_file(
             ),
         ));
     }
+    let carrier_bytes = fs::read(&metadata_carrier_path)
+        .map_err(|error| RuntimeError::external("Apple Portrait carrier read", error))?;
+    let carrier_gain_map = xdremux_heif::validate_gain_map_semantics(&carrier_bytes)
+        .map_err(|error| RuntimeError::external("Apple Portrait source Gain Map", error))?;
 
     let properties = adapter.imageio_image_properties(&metadata_carrier_path)?;
     let max_edge = f64::from(properties.width.max(properties.height));
@@ -942,6 +927,12 @@ pub(crate) fn convert_depthpro2_apple_portrait_file(
     )
     .map_err(|error| RuntimeError::external("Apple Portrait orientation", error))?;
 
+    let physical_focal_length_mm = positive(properties.focal_length_mm, None).ok_or_else(|| {
+        RuntimeError::new(
+            "Apple Portrait calibration",
+            "EXIF FocalLength is required to select a calibrated optical profile",
+        )
+    })?;
     let recorded_focal = properties
         .focal_length_in_35mm_film
         .filter(|value| value.is_finite() && *value > 0.0);
@@ -976,11 +967,6 @@ pub(crate) fn convert_depthpro2_apple_portrait_file(
             };
             (focal, None)
         };
-    let physical_focal_length_mm = properties
-        .focal_length_mm
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or_else(|| (equivalent_focal_length_mm / 3.9).clamp(2.0, 35.0));
-
     let capture_facts = ApplePortraitCaptureFacts {
         physical_focal_length_mm,
         equivalent_focal_length_mm,
@@ -992,7 +978,7 @@ pub(crate) fn convert_depthpro2_apple_portrait_file(
     let camera_calibration = derive_apple_portrait_camera_calibration(&capture_facts)
         .map_err(|error| RuntimeError::external("Apple Portrait calibration", error))?;
 
-    let (disparity, disparity_facts) = match torch_disparity {
+    let (disparity, _) = match torch_disparity {
         Some(result) => result,
         None => {
             let (width, height) = if properties.width >= properties.height {
@@ -1045,36 +1031,17 @@ pub(crate) fn convert_depthpro2_apple_portrait_file(
     } else {
         let fg = adapter
             .vision_foreground_matte(&metadata_carrier_path, Some(u32::from(base_orientation)))?;
-        let rendered_fg =
-            adapter.coreimage_render_l8(&fg, target_width, target_height, base_orientation)?;
-        if rendered_fg.has_credible_foreground() {
-            rendered_fg
-        } else {
-            synthesize_disparity_foreground_mask(
-                &disparity,
-                target_width,
-                target_height,
-                disparity_facts.p50_disparity,
-            )?
-        }
+        adapter.coreimage_render_l8(&fg, target_width, target_height, base_orientation)?
     };
 
-    let focus_region = foreground_focus_region(&portrait_effects_matte);
-    let focus_disparity = sample_focus_disparity(&disparity, focus_region);
+    let focus_region = foreground_focus_region(&portrait_effects_matte)?;
+    let focus_disparity = sample_focus_disparity(&disparity, focus_region)?;
     let disparity_span = f64::from(disparity.near - disparity.far);
-    let carrier_bytes = std::fs::read(&metadata_carrier_path)
-        .map_err(|error| RuntimeError::external("Apple Portrait carrier read", error))?;
-    let gain_map_headroom = xdremux_heif::derived_tmap_payload(&carrier_bytes)
-        .ok()
-        .and_then(|tmap| xdremux_metadata::parse_heif_tmap_metadata(&tmap).ok())
-        .map(|meta| meta.hdr_capacity_max)
-        .filter(|value| value.is_finite() && *value >= 0.0)
-        .unwrap_or(2.0);
     let rend = build_apple_portrait_rendering_parameters(
         camera_calibration.profile,
         focus_disparity,
         disparity_span,
-        gain_map_headroom,
+        carrier_gain_map.metadata.hdr_capacity_max,
         None,
         true,
     )
@@ -1152,8 +1119,17 @@ pub(crate) fn convert_depthpro2_apple_portrait_file(
     }
     let bytes = std::fs::read(&validated_path)
         .map_err(|error| RuntimeError::external("Apple Portrait output read", error))?;
-    xdremux_heif::validate_gain_map_structure(&bytes)
+    let output_gain_map = xdremux_heif::validate_gain_map_semantics(&bytes)
         .map_err(|error| RuntimeError::external("Apple Portrait structural validation", error))?;
+    if output_gain_map.metadata != carrier_gain_map.metadata
+        || output_gain_map.output_color != carrier_gain_map.output_color
+        || adapter.imageio_gain_map_facts(&validated_path)? != gain_map
+    {
+        return Err(RuntimeError::new(
+            "Apple Portrait Gain Map",
+            "the published result would change the source carrier's Gain Map facts",
+        ));
+    }
 
     let mut publisher = crate::AtomicFilePublisher::new(output.to_path_buf());
     let published = publisher.publish_bytes(bytes)?;
@@ -1188,6 +1164,10 @@ mod tests {
         assert!(split.gain_map_height > 0);
         assert_eq!(split.base_jpeg.get(..2), Some(&[0xff, 0xd8][..]));
         assert_eq!(split.gain_map_jpeg.get(..2), Some(&[0xff, 0xd8][..]));
+        assert_eq!(
+            [split.base_jpeg.as_slice(), split.gain_map_jpeg.as_slice()].concat(),
+            source.source_image
+        );
     }
 
     #[test]
@@ -1310,9 +1290,29 @@ mod tests {
         assert!(decode_oppo_portrait_depth(&[]).is_err());
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn depthpro2_f16_decode_focus_region_and_mask_synthesis_stay_bounded() {
+    fn depthpro2_portrait_does_not_replace_existing_oppo_portrait_metadata() {
+        let complete = portrait_fixture();
+        assert!(!is_depthpro2_portrait_source(&complete));
+        let mut incomplete = complete;
+        let name = b"rear.depth.config";
+        let offset = incomplete
+            .windows(name.len())
+            .rposition(|window| window == name)
+            .expect("fixture contains an OPPO portrait configuration entry");
+        incomplete[offset] = b'_';
+        assert!(extract_oppo_portrait_source(&incomplete).is_err());
+        assert!(!is_depthpro2_portrait_source(&incomplete));
+
+        let non_portrait = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/proxdr/oppo/find-x9-ultra/uhdr-hr-01.heic");
+        assert!(is_depthpro2_portrait_source(
+            &fs::read(non_portrait).unwrap()
+        ));
+    }
+
+    #[test]
+    fn depthpro2_focus_uses_observed_foreground_and_finite_disparity() {
         assert!((decode_f16_le([0x00, 0x3c]) - 1.0).abs() < 1e-6);
         assert!((decode_f16_le([0x00, 0x40]) - 2.0).abs() < 1e-6);
         assert_eq!(decode_f16_le([0x00, 0x00]), 0.0);
@@ -1324,7 +1324,7 @@ mod tests {
             }
         }
         let mask = AppleL8Mask::new(40, 30, pixels).unwrap();
-        let region = foreground_focus_region(&mask);
+        let region = foreground_focus_region(&mask).unwrap();
         assert!((region.x - 26.0 / 40.0).abs() < 0.05, "{region:?}");
         assert!((region.y - 12.0 / 30.0).abs() < 0.05, "{region:?}");
         assert!((0.06..=0.50).contains(&region.width));
@@ -1342,9 +1342,14 @@ mod tests {
             near: 1.0,
             pixels_le_f16: disp_bytes,
         };
-        let synth = synthesize_disparity_foreground_mask(&disp, 16, 12, 0.5).unwrap();
-        assert!(synth.has_credible_foreground());
-        let focused = sample_focus_disparity(&disp, region);
+        let focused = sample_focus_disparity(&disp, region).unwrap();
         assert!(focused.is_finite() && focused >= 0.0);
+        let empty_mask = AppleL8Mask::new(40, 30, vec![0; 40 * 30]).unwrap();
+        assert!(foreground_focus_region(&empty_mask).is_err());
+        let invalid_disparity = ApplePortraitDisparity {
+            pixels_le_f16: [0x00, 0x7e].repeat(8 * 6),
+            ..disp
+        };
+        assert!(sample_focus_disparity(&invalid_disparity, region).is_err());
     }
 }

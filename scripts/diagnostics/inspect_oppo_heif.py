@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import plistlib
 import struct
 import sys
 from pathlib import Path
@@ -273,7 +274,44 @@ def parse_iprp(data: bytes, box: dict[str, Any]) -> tuple[list[dict[str, Any]], 
     return props, associations
 
 
-def parse_exif_markers(payload: bytes) -> dict[str, Any]:
+TIFF_TYPE_SIZE = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2,
+                  9: 4, 10: 8, 11: 4, 12: 8, 13: 4}
+
+
+def tiff_field(data: bytes, entry: int, order: str) -> tuple[int, int, int, bytes]:
+    tag, kind, count, offset = struct.unpack_from(order + "HHII", data, entry)
+    size = TIFF_TYPE_SIZE.get(kind, 1) * count
+    start = entry + 8 if size <= 4 else offset
+    raw = data[start : start + size] if start + size <= len(data) else b""
+    return tag, kind, count, raw
+
+
+def field_digest(tag: int, kind: int, count: int, raw: bytes) -> dict[str, Any]:
+    receipt = {"tag": tag, "type": kind, "count": count, "sha256": hashlib.sha256(raw).hexdigest()}
+    if raw.startswith(b"bplist00"):
+        try:
+            value = plistlib.loads(raw)
+            canonical = plistlib.dumps(value, fmt=plistlib.FMT_BINARY, sort_keys=True)
+        except (plistlib.InvalidFileException, OverflowError, TypeError, ValueError):
+            pass
+        else:
+            receipt["sorted_plist_sha256"] = hashlib.sha256(canonical).hexdigest()
+    return receipt
+
+
+def apple_makernote_fields(note: bytes) -> list[dict[str, Any]]:
+    if not note.startswith(b"Apple iOS\0\0\x01") or len(note) < 20:
+        return []
+    order = {b"II": "<", b"MM": ">"}.get(note[12:14])
+    if order is None:
+        return []
+    count, = struct.unpack_from(order + "H", note, 14)
+    if 20 + count * 12 > len(note):
+        return []
+    return [field_digest(*tiff_field(note, 16 + index * 12, order)) for index in range(count)]
+
+
+def parse_exif_markers(payload: bytes, *, include_field_hashes: bool = False) -> dict[str, Any]:
     # HEIF Exif item convention: 4-byte offset to TIFF header, then TIFF/IFD.
     result: dict[str, Any] = {"present": bool(payload), "user_comment": False, "maker_note": False}
     if len(payload) < 8:
@@ -299,17 +337,9 @@ def parse_exif_markers(payload: bytes) -> dict[str, Any]:
     def read32(p: int) -> int:
         return struct.unpack_from(order + "I", tiff, p)[0]
 
-    type_sizes = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8}
+    field_hashes = []
 
-    def value_bytes(entry: int, kind: int) -> bytes:
-        count = read32(entry + 4)
-        size = type_sizes.get(kind, 1) * count
-        start = entry + 8 if size <= 4 else read32(entry + 8)
-        if start < 0 or start + size > len(tiff):
-            return b""
-        return tiff[start : start + size]
-
-    def scan_ifd(offset_ifd: int, depth: int = 0) -> None:
+    def scan_ifd(offset_ifd: int, directory: str, depth: int = 0) -> None:
         if depth > 4 or offset_ifd + 2 > len(tiff):
             return
         count = read16(offset_ifd)
@@ -317,11 +347,14 @@ def parse_exif_markers(payload: bytes) -> dict[str, Any]:
             entry = offset_ifd + 2 + i * 12
             if entry + 12 > len(tiff):
                 return
-            tag = read16(entry)
-            kind = read16(entry + 2)
+            tag, kind, length, raw = tiff_field(tiff, entry, order)
+            if include_field_hashes:
+                field = {"directory": directory, **field_digest(tag, kind, length, raw)}
+                if tag == 0x927C:
+                    field["apple_makernote_fields"] = apple_makernote_fields(raw)
+                field_hashes.append(field)
             if tag == 0x9286:
                 result["user_comment"] = True
-                raw = value_bytes(entry, kind)
                 for prefix in (b"ASCIIOplus_", b"ASCIIoppo_", b"Oplus_", b"oplus_", b"oppo_"):
                     marker = raw.find(prefix)
                     if marker >= 0:
@@ -332,17 +365,21 @@ def parse_exif_markers(payload: bytes) -> dict[str, Any]:
                         break
             elif tag == 0x927C:
                 result["maker_note"] = True
-                raw = value_bytes(entry, kind)
                 result["maker_note_length"] = len(raw)
                 result["maker_note_sha256"] = hashlib.sha256(raw).hexdigest()
-            if tag == 0x8769 or tag == 0x8825:
+            if tag in (0x8769, 0x8825) or (include_field_hashes and tag == 0xA005):
                 value = read32(entry + 8)
-                scan_ifd(value, depth + 1)
-            # A MakerNote may itself contain a nested TIFF, but presence is enough.
+                scan_ifd(value, f"{directory}/{tag:04x}", depth + 1)
+        if include_field_hashes and offset_ifd + 6 + count * 12 <= len(tiff):
+            next_offset = read32(offset_ifd + 2 + count * 12)
+            if next_offset:
+                scan_ifd(next_offset, f"{directory}/next", depth + 1)
 
     result["tiff_offset"] = tiff_start
     result["byte_order"] = endian.decode()
-    scan_ifd(read32(4))
+    scan_ifd(read32(4), "ifd0")
+    if include_field_hashes:
+        result["field_hashes"] = field_hashes
     return result
 
 
@@ -429,7 +466,7 @@ def parse_extension_tail(data: bytes, mdat_end: int) -> dict[str, Any]:
     return result
 
 
-def inspect(path: Path) -> dict[str, Any]:
+def inspect(path: Path, *, include_exif_fields: bool = False) -> dict[str, Any]:
     data = path.read_bytes()
     top = []
     for top_box in boxes(data, 0, len(data)):
@@ -471,7 +508,7 @@ def inspect(path: Path) -> dict[str, Any]:
                 for value in item_assoc["properties"]
             ]
         if info.get("type") == "Exif":
-            row["exif_markers"] = parse_exif_markers(payload)
+            row["exif_markers"] = parse_exif_markers(payload, include_field_hashes=include_exif_fields)
         if info.get("type") == "mime" and payload:
             row["payload_prefix"] = payload[:96].decode("utf-8", "replace")
             row["xmp_namespaces"] = [

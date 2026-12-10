@@ -6,7 +6,8 @@ use xdremux_format::isobmff::{
 };
 use xdremux_format::FourCC;
 
-use crate::error::{HeifError, Result};
+use crate::error::Result;
+use crate::graph::invalid;
 
 const STYLE_URI: &[u8] = b"tag:apple.com,2023:photo:metadata:styles\0";
 const LINEAR_URI: &[u8] = b"tag:apple.com,2023:photo:aux:linearthumbnail\0";
@@ -99,10 +100,6 @@ pub struct StyleReconstructionResources {
     pub metadata_item_id: u32,
     pub linear_thumbnail_item_id: u32,
     pub delta_map_item_id: u32,
-}
-
-fn invalid(message: impl Into<String>) -> HeifError {
-    HeifError::invalid(message)
 }
 
 fn unique(mut ids: impl Iterator<Item = u32>, context: &str) -> Result<u32> {
@@ -283,6 +280,53 @@ pub fn primary_image_signature(source: &[u8]) -> Result<Vec<u8>> {
         }
     }
     Ok(result)
+}
+
+/// Validate the coded thumbnail that supplies Route A's Apple Log samples.
+pub fn validate_deltm_linear_thumbnail(
+    thumbnail: &[u8],
+    primary: crate::PrimaryCodedGeometry,
+) -> Result<crate::PrimaryCodedGeometry> {
+    use crate::graph::{property_index_of_kind, HVC1, HVCC};
+    use xdremux_format::isobmff::META;
+    let boxes = parse_boxes(thumbnail, 0..thumbnail.len())?;
+    let header = crate::graph::one_top_level(&boxes, META, "LinearThumbnail meta")?;
+    let meta = parse_meta_box(thumbnail, header)?;
+    let size = crate::orientation::coded_geometry(thumbnail, &meta)?;
+    if !matches!((size.width, size.height), (1024, 768) | (768, 1024)) {
+        return Err(invalid(format!(
+            "LinearThumbnail must be 1024×768 in the coded orientation, got {}×{}",
+            size.width, size.height
+        )));
+    }
+    crate::orientation::require_coded_aspect(
+        primary.width,
+        primary.height,
+        size.width,
+        size.height,
+        "LinearThumbnail",
+    )?;
+    let images = image_ids(&meta, meta.primary_item_id);
+    let mut coded = false;
+    for item in &meta.iinf.entries {
+        if item.item_type != Some(HVC1) || !images.contains(&item.item_id) {
+            continue;
+        }
+        let hvcc = property_index_of_kind(&meta, item.item_id, HVCC)
+            .and_then(|index| meta.properties.iter().find(|p| p.index == u32::from(index)))
+            .ok_or_else(|| invalid("LinearThumbnail has no HEVC configuration"))?;
+        let boxes = parse_boxes(thumbnail, hvcc.box_range.clone())?;
+        let header = crate::graph::one_top_level(&boxes, HVCC, "LinearThumbnail hvcC")?;
+        let profile = xdremux_format::parse_hvcc_profile(&thumbnail[header.payload_range()])?;
+        if profile.luma_bit_depth != 10 || profile.chroma_bit_depth != 10 {
+            return Err(invalid("LinearThumbnail requires 10-bit Apple Log samples"));
+        }
+        coded = true;
+    }
+    if !coded {
+        return Err(invalid("LinearThumbnail has no coded HEVC image"));
+    }
+    Ok(size)
 }
 
 pub fn extract_style_reconstruction_resources(

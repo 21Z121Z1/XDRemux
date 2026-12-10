@@ -663,24 +663,11 @@ fn fill_mono_plane(
     origin_x: u32,
     origin_y: u32,
 ) -> Result<()> {
-    for y in 0..tile_size {
-        let source_y = origin_y.saturating_add(y).min(source.height - 1);
-        let output_row = usize::try_from(y)
-            .map_err(|_| CodecError::invalid("tile y exceeds usize"))?
-            .checked_mul(output_stride)
-            .ok_or_else(|| CodecError::invalid("output row offset overflows"))?;
-        let source_row = usize::try_from(source_y)
-            .map_err(|_| CodecError::invalid("source y exceeds usize"))?
-            .checked_mul(source.bytes_per_row)
-            .ok_or_else(|| CodecError::invalid("source row offset overflows"))?;
-        for x in 0..tile_size {
-            let source_x = origin_x.saturating_add(x).min(source.width - 1);
-            output[output_row
-                + usize::try_from(x).map_err(|_| CodecError::invalid("tile x exceeds usize"))?] =
-                source.data[source_row
-                    + usize::try_from(source_x)
-                        .map_err(|_| CodecError::invalid("source x exceeds usize"))?];
-        }
+    for (row, samples) in tile_source_rows(source, tile_size, origin_x, origin_y).enumerate() {
+        let destination = tile_plane_row(output, output_stride, row, tile_size as usize)?;
+        let (active, edge) = destination.split_at_mut(samples.len());
+        active.copy_from_slice(samples);
+        edge.fill(samples[samples.len() - 1]);
     }
     Ok(())
 }
@@ -698,40 +685,50 @@ fn fill_rgb_planes(
     origin_x: u32,
     origin_y: u32,
 ) -> Result<()> {
-    for y in 0..tile_size {
-        let source_y = origin_y.saturating_add(y).min(source.height - 1);
-        let source_row = usize::try_from(source_y)
-            .map_err(|_| CodecError::invalid("source y exceeds usize"))?
-            .checked_mul(source.bytes_per_row)
-            .ok_or_else(|| CodecError::invalid("source row offset overflows"))?;
-        let ry = usize::try_from(y).map_err(|_| CodecError::invalid("tile y exceeds usize"))?;
-        let r_row = ry
-            .checked_mul(r_stride)
-            .ok_or_else(|| CodecError::invalid("R row offset overflows"))?;
-        let g_row = ry
-            .checked_mul(g_stride)
-            .ok_or_else(|| CodecError::invalid("G row offset overflows"))?;
-        let b_row = ry
-            .checked_mul(b_stride)
-            .ok_or_else(|| CodecError::invalid("B row offset overflows"))?;
-        for x in 0..tile_size {
-            let source_x = origin_x.saturating_add(x).min(source.width - 1);
-            let source_pixel = source_row
-                .checked_add(
-                    usize::try_from(source_x)
-                        .map_err(|_| CodecError::invalid("source x exceeds usize"))?
-                        .checked_mul(3)
-                        .ok_or_else(|| CodecError::invalid("source pixel offset overflows"))?,
-                )
-                .ok_or_else(|| CodecError::invalid("source pixel offset overflows"))?;
-            let output_x =
-                usize::try_from(x).map_err(|_| CodecError::invalid("tile x exceeds usize"))?;
-            r[r_row + output_x] = source.data[source_pixel];
-            g[g_row + output_x] = source.data[source_pixel + 1];
-            b[b_row + output_x] = source.data[source_pixel + 2];
+    let size = tile_size as usize;
+    for (row, samples) in tile_source_rows(source, tile_size, origin_x, origin_y).enumerate() {
+        let pixels = samples.as_chunks::<3>().0;
+        let (red, red_edge) = tile_plane_row(r, r_stride, row, size)?.split_at_mut(pixels.len());
+        let (green, green_edge) =
+            tile_plane_row(g, g_stride, row, size)?.split_at_mut(pixels.len());
+        let (blue, blue_edge) = tile_plane_row(b, b_stride, row, size)?.split_at_mut(pixels.len());
+        for (((red, green), blue), &[r_code, g_code, b_code]) in
+            red.iter_mut().zip(green).zip(blue).zip(pixels)
+        {
+            *red = r_code;
+            *green = g_code;
+            *blue = b_code;
         }
+        let [r_code, g_code, b_code] = pixels[pixels.len() - 1];
+        red_edge.fill(r_code);
+        green_edge.fill(g_code);
+        blue_edge.fill(b_code);
     }
     Ok(())
+}
+
+fn tile_source_rows(
+    source: &Raster8,
+    tile_size: u32,
+    origin_x: u32,
+    origin_y: u32,
+) -> impl Iterator<Item = &[u8]> {
+    // The raster and tile grid are already validated. Slice the in-bounds
+    // pixels and replicate the last row/column only at the image edges.
+    let pixel_bytes = source.format.bytes_per_pixel();
+    let x_offset = origin_x as usize * pixel_bytes;
+    let active_bytes = (source.width - origin_x).min(tile_size) as usize * pixel_bytes;
+    (0..tile_size).map(move |row| {
+        let source_y = origin_y.saturating_add(row).min(source.height - 1);
+        let start = source_y as usize * source.bytes_per_row + x_offset;
+        &source.data[start..start + active_bytes]
+    })
+}
+
+fn tile_plane_row(plane: &mut [u8], stride: usize, row: usize, size: usize) -> Result<&mut [u8]> {
+    row.checked_mul(stride)
+        .and_then(|start| plane.get_mut(start..)?.get_mut(..size))
+        .ok_or_else(|| CodecError::invalid("encoded tile plane row exceeds its storage"))
 }
 
 fn admitted_nclx_sdr(handle: &libheif_rs::ImageHandle) -> Result<xdremux_metadata::SdrColorSpace> {
@@ -1250,6 +1247,33 @@ mod tests {
             .tiles
             .iter()
             .all(|tile| (tile.width, tile.height) == (256, 256)));
+    }
+
+    #[test]
+    fn prepared_tile_rows_preserve_stride_and_replicate_edge_pixels() {
+        let codes = vec![1, 2, 3, 0, 4, 5, 6, 0];
+        let mono = Raster8::new(3, 2, 4, RasterPixelFormat::Mono8, codes.clone()).unwrap();
+        let rgb = Raster8::new(
+            3,
+            2,
+            12,
+            RasterPixelFormat::Rgb8,
+            codes
+                .into_iter()
+                .flat_map(|code| [code, code + 10, code + 20])
+                .collect(),
+        )
+        .unwrap();
+        let expected = [2_u8, 3, 3, 255, 5, 6, 6, 255, 5, 6, 6, 255];
+        let mut mono_output = [255; 12];
+        fill_mono_plane(&mut mono_output, 4, &mono, 3, 1, 0).unwrap();
+        assert_eq!(mono_output, expected);
+
+        let [mut red, mut green, mut blue] = [[255; 12]; 3];
+        fill_rgb_planes(&mut red, 4, &mut green, 4, &mut blue, 4, &rgb, 3, 1, 0).unwrap();
+        assert_eq!(red, expected);
+        assert_eq!(green, expected.map(|value| value.saturating_add(10)));
+        assert_eq!(blue, expected.map(|value| value.saturating_add(20)));
     }
 
     #[test]

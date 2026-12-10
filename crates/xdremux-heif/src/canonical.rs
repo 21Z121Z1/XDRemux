@@ -1,32 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use xdremux_format::isobmff::{
-    make_box, make_iloc_box, make_iref_box, parse_boxes, parse_meta_box, scan_top_level_boxes,
-    BoxHeader, IlocEntry, IrefBox, IrefEntry, ParsedMeta, ILOC, IPMA, IPRP, IREF, IROT, ISPE, MDAT,
-    META,
+    make_box, make_iref_box, parse_boxes, parse_meta_box, scan_top_level_boxes, BoxHeader, IrefBox,
+    IrefEntry, ParsedMeta, ILOC, IPMA, IPRP, IREF, IROT, ISPE, MDAT, META,
 };
 use xdremux_format::FourCC;
 
-use crate::error::{HeifError, Result};
+use crate::error::Result;
+use crate::graph::{
+    invalid, raw_box, rewrite_meta_and_relocate_iloc, ALTR, AUXC, AUXL, COLR, GRPL, PIXI,
+};
 use crate::native::{self, IsoGainMapAssembly};
 use crate::validation::GainMapStructure;
-
-const PIXI: FourCC = FourCC::new(*b"pixi");
-const AUXC: FourCC = FourCC::new(*b"auxC");
-const COLR: FourCC = FourCC::new(*b"colr");
-const AUXL: FourCC = FourCC::new(*b"auxl");
-const GRPL: FourCC = FourCC::new(*b"grpl");
-const ALTR: FourCC = FourCC::new(*b"altr");
-
-fn invalid(message: impl Into<String>) -> HeifError {
-    HeifError::invalid(message)
-}
-
-fn raw_box<'a>(source: &'a [u8], header: &BoxHeader, context: &str) -> Result<&'a [u8]> {
-    source
-        .get(header.box_range())
-        .ok_or_else(|| invalid(format!("{context} box is outside source")))
-}
 
 fn read_u16(data: &[u8], offset: &mut usize, end: usize, context: &str) -> Result<u16> {
     let next = offset
@@ -434,50 +419,6 @@ fn rebuild_meta(
     make_box(META, &payload).map_err(|error| invalid(format!("canonical meta: {error}")))
 }
 
-fn shifted(value: u64, delta: i128, context: &str) -> Result<u64> {
-    let shifted = i128::from(value)
-        .checked_add(delta)
-        .ok_or_else(|| invalid(format!("{context} overflows")))?;
-    u64::try_from(shifted).map_err(|_| invalid(format!("{context} becomes negative or too large")))
-}
-
-fn relocated_iloc_entries(
-    meta: &ParsedMeta,
-    mdat: &BoxHeader,
-    delta: i128,
-) -> Result<Vec<IlocEntry>> {
-    let mdat_start =
-        u64::try_from(mdat.data_start).map_err(|_| invalid("mdat data offset exceeds u64"))?;
-    let mdat_end =
-        u64::try_from(mdat.data_end).map_err(|_| invalid("mdat end offset exceeds u64"))?;
-    let mut entries = meta.iloc.entries.clone();
-
-    for entry in &mut entries {
-        if entry.construction_method != 0 {
-            continue;
-        }
-        for extent in &mut entry.extents {
-            let absolute = entry
-                .base_offset
-                .checked_add(extent.offset)
-                .ok_or_else(|| {
-                    invalid(format!("item {} extent offset overflows", entry.item_id))
-                })?;
-            let end = absolute
-                .checked_add(extent.length)
-                .ok_or_else(|| invalid(format!("item {} extent end overflows", entry.item_id)))?;
-            if absolute < mdat_start || end > mdat_end {
-                return Err(invalid(format!(
-                    "item {} has file-backed data outside the primary mdat; consumer canonicalization refuses to guess",
-                    entry.item_id
-                )));
-            }
-            extent.offset = shifted(extent.offset, delta, "iloc file-backed extent offset")?;
-        }
-    }
-    Ok(entries)
-}
-
 fn normalize_consumer_graph(source: &[u8]) -> Result<Vec<u8>> {
     let structure = crate::validation::validate_gain_map_structure(source)?;
     let top = scan_top_level_boxes(source)?;
@@ -513,87 +454,15 @@ fn normalize_consumer_graph(source: &[u8]) -> Result<Vec<u8>> {
         structure.tmap_item_id,
     )?;
     let grpl = build_consumer_grpl(source, &meta, &meta_children, &structure)?;
-    let original_iloc = raw_box(source, iloc_header, "iloc")?;
-    let preliminary_meta = rebuild_meta(
+    let output = rewrite_meta_and_relocate_iloc(
         source,
-        meta_header,
-        &meta_children,
-        original_iloc,
-        &iref,
-        &grpl,
+        &top,
+        &meta,
+        mdat,
+        iloc_header,
+        "consumer",
+        |iloc| rebuild_meta(source, meta_header, &meta_children, iloc, &iref, &grpl),
     )?;
-
-    let new_mdat_box_start = top
-        .boxes
-        .iter()
-        .take_while(|header| header.box_start != mdat.box_start)
-        .try_fold(0_usize, |offset, header| {
-            let replacement_len = if header.kind == META {
-                preliminary_meta.len()
-            } else {
-                header.size
-            };
-            offset
-                .checked_add(replacement_len)
-                .ok_or_else(|| invalid("canonical mdat file offset overflows"))
-        })?;
-    let mdat_header_size = mdat
-        .data_start
-        .checked_sub(mdat.box_start)
-        .ok_or_else(|| invalid("mdat header geometry is invalid"))?;
-    let new_mdat_data_start = new_mdat_box_start
-        .checked_add(mdat_header_size)
-        .ok_or_else(|| invalid("canonical mdat data offset overflows"))?;
-    let delta = i128::try_from(new_mdat_data_start)
-        .map_err(|_| invalid("new mdat data offset exceeds i128"))?
-        - i128::try_from(mdat.data_start)
-            .map_err(|_| invalid("old mdat data offset exceeds i128"))?;
-
-    let relocated = relocated_iloc_entries(&meta, mdat, delta)?;
-    let final_iloc = make_iloc_box(
-        meta.iloc.version,
-        meta.iloc.offset_size,
-        meta.iloc.length_size,
-        meta.iloc.base_offset_size,
-        meta.iloc.index_size,
-        &relocated,
-    )
-    .map_err(|error| invalid(format!("canonical relocated iloc: {error}")))?;
-    let final_meta = rebuild_meta(
-        source,
-        meta_header,
-        &meta_children,
-        &final_iloc,
-        &iref,
-        &grpl,
-    )?;
-    if final_meta.len() != preliminary_meta.len() {
-        return Err(invalid(
-            "canonical iloc rewrite changed meta size unexpectedly",
-        ));
-    }
-
-    let trailing = source
-        .get(top.trailing_range.clone())
-        .ok_or_else(|| invalid("top-level trailing bytes are outside source"))?;
-    let output_capacity = top.boxes.iter().try_fold(trailing.len(), |total, header| {
-        total
-            .checked_add(if header.kind == META {
-                final_meta.len()
-            } else {
-                header.size
-            })
-            .ok_or_else(|| invalid("canonical HEIF output size overflows"))
-    })?;
-    let mut output = Vec::with_capacity(output_capacity);
-    for header in &top.boxes {
-        if header.kind == META {
-            output.extend_from_slice(&final_meta);
-        } else {
-            output.extend_from_slice(raw_box(source, header, "top-level")?);
-        }
-    }
-    output.extend_from_slice(trailing);
 
     validate_consumer_graph(&output, &structure)?;
     crate::validation::validate_gain_map_structure(&output)?;

@@ -3,7 +3,7 @@
 use crate::{CinematicFocalLength, Result, RuntimeError};
 use std::fs::File;
 use std::io::Read;
-use std::os::unix::process::CommandExt;
+use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -101,11 +101,10 @@ pub(crate) fn resolve(
                     CinematicFocalLengthSource::DepthPro2,
                 );
             }
-            if std::env::var_os("XDREMUX_GEOCALIB").is_some()
-                || sibling_exists(adapter, "xdremux-geocalib")
-            {
+            let geocalib = tool_path(adapter, "XDREMUX_GEOCALIB", "xdremux-geocalib");
+            let estimate_geocalib = || {
                 run_tool(
-                    Command::new(tool_path(adapter, "XDREMUX_GEOCALIB", "xdremux-geocalib"))
+                    Command::new(&geocalib)
                         .arg("--input")
                         .arg(input)
                         .arg("--output")
@@ -113,7 +112,19 @@ pub(crate) fn resolve(
                     "Cinematic GeoCalib (install xdremux-geocalib beside xdremux or set XDREMUX_GEOCALIB)",
                     Duration::from_secs(600),
                 )?;
-                return read_estimate(&estimate, source_hash, CinematicFocalLengthSource::GeoCalib);
+                read_estimate(&estimate, source_hash, CinematicFocalLengthSource::GeoCalib)
+            };
+            if std::env::var_os("XDREMUX_GEOCALIB").is_some()
+                || geocalib.is_file()
+                || std::env::var_os("PATH").is_some_and(|path| {
+                    std::env::split_paths(&path).any(|directory| {
+                        directory.join(&geocalib).metadata().is_ok_and(|metadata| {
+                            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                        })
+                    })
+                })
+            {
+                return estimate_geocalib();
             }
             if sibling_exists(adapter, "xdremux-depthpro2") {
                 run_tool(
@@ -176,16 +187,7 @@ pub(crate) fn resolve(
                     CinematicFocalLengthSource::DepthPro2,
                 );
             }
-            run_tool(
-                Command::new(tool_path(adapter, "XDREMUX_GEOCALIB", "xdremux-geocalib"))
-                    .arg("--input")
-                    .arg(input)
-                    .arg("--output")
-                    .arg(&estimate),
-                "Cinematic GeoCalib (install xdremux-geocalib beside xdremux or set XDREMUX_GEOCALIB)",
-                Duration::from_secs(600),
-            )?;
-            read_estimate(&estimate, source_hash, CinematicFocalLengthSource::GeoCalib)
+            estimate_geocalib()
         }
     }
 }

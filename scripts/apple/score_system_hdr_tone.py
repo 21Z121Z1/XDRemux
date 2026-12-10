@@ -20,12 +20,16 @@ Y_WEIGHTS = np.array([0.22897456, 0.69173852, 0.07928691], dtype=np.float64)
 def load_native_rgb(renderer: Path) -> np.ndarray:
     trace = json.loads((renderer / "trace.json").read_text())
     texture = trace["textures"]["_outputImageTexture"]
-    width = int(texture["width"])
-    height = int(texture["height"])
-    raw = np.fromfile(renderer / "_outputImageTexture.bin", dtype="<f2")
-    expected = height * width * 4
-    if raw.size != expected:
-        raise ValueError(f"{renderer}: expected {expected} half values, got {raw.size}")
+    width, height = texture["width"], texture["height"]
+    if any(type(value) is not int or value <= 0 for value in (width, height)):
+        raise ValueError(f"{renderer}: invalid texture geometry")
+    # Check the actual bytes being decoded, not NumPy's rounded-down sample
+    # count or a separate stat that might race with a changing file.
+    data = (renderer / "_outputImageTexture.bin").read_bytes()
+    expected = height * width * 8
+    if len(data) != expected:
+        raise ValueError(f"{renderer}: expected {expected} texture bytes, got {len(data)}")
+    raw = np.frombuffer(data, dtype="<f2")
     return raw.reshape(height, width, 4)[:, :, :3].astype(np.float32)
 
 
@@ -36,9 +40,7 @@ def renderer_for(root: Path, tone: float) -> Path:
     return matches[0].parent
 
 
-def main() -> None:
-    root = Path(sys.argv[1])
-    destination = Path(sys.argv[2])
+def score(root: Path) -> dict:
     images = {tone: load_native_rgb(renderer_for(root, tone)) for tone in (-1.0, 0.0, 1.0)}
     luminance = {
         tone: float((image.astype(np.float64) @ Y_WEIGHTS).mean()) for tone, image in images.items()
@@ -47,16 +49,22 @@ def main() -> None:
     signed_plus = luminance[1.0] - luminance[0.0]
     activated = abs(signed_plus) > 1.0e-4
     shape_matches = signed_plus > 0.0 and abs(signed_minus) < abs(signed_plus)
-    report = {
+    return {
         "mean_luminance": {f"{tone:g}": value for tone, value in luminance.items()},
         "signed_luminance_at_minus_1": signed_minus,
         "signed_luminance_at_plus_1": signed_plus,
         "tone_changes_render": activated,
         "matches_earlier_asymmetric_shape": shape_matches,
     }
+
+
+def main() -> None:
+    root = Path(sys.argv[1])
+    destination = Path(sys.argv[2])
+    report = score(root)
     destination.write_text(json.dumps(report, indent=2) + "\n")
     print(destination.read_text(), end="")
-    if not activated or not shape_matches:
+    if not report["tone_changes_render"] or not report["matches_earlier_asymmetric_shape"]:
         raise SystemExit("system gain-map Styles tone sweep did not keep the earlier shape")
 
 

@@ -18,7 +18,7 @@ Swift 包提供 Apple 适配器，Python 工具用于研究和训练。两者不
 | `inspect` | 报告解析到的源数据，不转换媒体。 |
 | `validate` | 检查支持的 ISO HDR HEIF、Live Photo 成员或 PVT 目录，不转换媒体。 |
 | `reconstruct-styles` | 保留 SDR，使用内嵌 Apple Styles 数据重建相对场景 HDR（macOS）。 |
-| `hdr-look` | 从原始摄影风格照片或文件夹生成 HDR HEIC 照片（macOS）。 |
+| `hdr-look` | 为静态照片和 Apple 实况照片生成 De-LTM 或保留原观感的 HDR。 |
 
 ```bash
 xdremux --help
@@ -30,25 +30,38 @@ xdremux convert --help
 ## `hdr-look`
 
 ```bash
-xdremux hdr-look '/path/to/photo.HEIC'
-xdremux hdr-look '/path/to/folder' --recursive --output-dir '/path/to/results'
+xdremux hdr-look capture.HEIC capture.MOV --live-photo-output pvt --output-dir results
+xdremux hdr-look /path/to/folder --recursive --output-dir results
+xdremux hdr-look capture.HEIC --no-de-ltm --hdr-upconvert --output-dir native-look
 ```
 
-接受多个照片或文件夹路径。默认保留原图尺寸，使用 8× HDR 亮度余量；
-`--headroom` 支持 2、4、8。不指定 `--output-dir` 时，在首个输入旁创建新的
-`HDR-Look-<id>` 文件夹。输出仅有 `.hdr-look.heic` 照片，文件名包含根据源路径
-生成的后缀，避免不同文件夹内的同名照片冲突。不保留报告、清单或 EXR。
-完成和失败信息显示在终端；`--json` 仅向标准输出返回结果。
-`--dry-run` 只列出输入与目标，不调用原生处理，也不写文件。
+`--de-ltm` 和 `--hdr-upconvert` 默认开启。
 
-保留原图和已有目标文件。扫描文件夹时跳过符号链接和已生成的 HDR-look 文件。
-某张失败后继续处理其余照片；任何失败都会返回非零退出码。输入需包含受支持的
-摄影风格内嵌数据，并要求 Apple Silicon、macOS 27 或更新版本；缺少数据会明确
-报错。macOS 应用的 **摄影风格 HDR** 工作区使用同一命令，提供照片／文件夹选择、
-HDR 亮度余量与输出目录设置。
+- **De-LTM** 通过内嵌摄影风格资源恢复静图亮度，保留压缩 SDR 主图，
+  以 ISO 21496-1 RGB Gain Map 保存 HDR。实况照片视频使用去风格化色彩、
+  203 nit 漫反射白点和 1000 nit 肩部。
+- **原始观感** 使用 `--no-de-ltm --hdr-upconvert`，逐字节复制带有效 ISO
+  或 Apple HDR Gain Map 的静图。实况视频保留摄影风格色彩及漫反射色调映射，
+  逐点按配对静图自身的增益跟随高光：增益以视频的物理场景亮度衡量，
+  阳光下漫反射表面保持漫反射，只有静图判定为高光的像素被提亮。
 
-算法与原生回读边界见[摄影风格 HDR 重建](styles-reconstruction.md)。
-下方独立研究命令仍保留完整中间结果。
+开启 De-LTM 时，两种 HDR 升转换设置的结果相同。关闭两个选项会以用法错误退出，
+退出码为 2。De-LTM 和实况照片 HLG 需要 Apple 芯片、macOS 27 或更新版本以及
+Apple 适配器。缺少 LinearThumbnail 或必需的 Styles 数据会使该项失败。
+原始观感模式需要有效的静图 Gain Map。
+
+实况视频使用 BT.2020 HLG HEVC Main 10，沿用源视频编码尺寸和呈现时间戳，
+以帧重排序按片段自身帧率编码。目标码率为源码率的 2.2 倍，范围为 28–60 Mb/s。
+输出保留源画幅、显示矩阵、伴随轨和配对标识。`--live-photo-output pair` 默认输出同名 HEIC 和 MOV 文件，
+`pvt` 输出 PVT 包。独立静图在两种设置下都输出单个 HEIC。
+
+目录扫描识别 HEIC/HEIF 和对应的 MOV。`--recursive` 递归扫描，跳过符号链接、
+PVT 包和已生成的输出。`--max-edge` 限制静图 De-LTM Gain Map 长边，默认值 0
+使用编码主图长边的一半。省略 `--output-dir` 时，命令会在首个输入旁新建
+`HDR-Look-<id>` 目录。命令保留原件和已有目标。
+
+`--dry-run` 输出 JSON 计划，无需写文件或调用适配器。`--json` 输出批处理回执，
+包含成功实况照片的帧数、静图锚点和码率数据。单项失败时批次继续处理。
 
 ## `reconstruct-styles`
 
@@ -177,7 +190,7 @@ Google 目标通过 LibLivePhoto 的 `plan → execute` 写入器输出一个自
 | `--apple-portrait-oppo` | 使用 OPPO 深度和已有有效蒙版，仍需 macOS ImageIO 与 Core Image，人像效果有所减少。 |
 | `--apple-styles` | 在 macOS 27 上为受支持的 ProXDR 照片生成摄影风格与纹理风格。单文件 `convert` 也可用于受支持的 Motion Photo 转 Apple 实况。 |
 | `--apple-cinematic` | 在 macOS 27 上为普通视频生成待处理的电影效果元数据，属于实验性功能。 |
-| `--focal-length-35mm MM` | 需要 `--apple-cinematic`，覆盖自动记录元数据或 GeoCalib 焦距选择。 |
+| `--focal-length-35mm MM` | 需要 `--apple-cinematic`，覆盖自动焦距选择。 |
 | `--cinematic-camera-estimate PATH` | 仅用于 `convert`。提供绑定源视频的显式相机观测，优先级低于显式焦距、高于自动选择。 |
 | `--aperture F` | 需要 `--apple-cinematic`，默认为 `2.8`，提供假定拍摄光圈。 |
 
@@ -242,7 +255,7 @@ OPPO 模式将源深度转换为视差，保留焦点元数据、光圈、Rust �
 
 此模式仍需 macOS 上公开的 ImageIO 和 Core Image API，不能在 Linux 或 Windows 上写入人像资源。Photos 编辑行为取决于消费端和系统版本。
 
-`--apple-portrait` 请求含 Vision 语义的完整资源集。源文件含有 OPPO 深度时优先使用源深度。受支持的 4:3 和 3:4 ProXDR 或 ISO Gain Map 照片也可以使用本地安装的 Depth Pro 2 权重。将 `XDREMUX_DEPTHPRO2_PYTORCH` 设为 PyTorch 启动器路径即可选择该后端。[Depth Pro 2 安装方法](../model_adapters/depthpro2/README.md)
+`--apple-portrait` 请求含 Vision 语义的完整资源集。源文件含有 OPPO 人像拍摄数据时，使用这些数据。对于没有 OPPO 人像拍摄数据的 4:3 和 3:4 ProXDR 或 ISO Gain Map 静态照片，`convert` 可使用本地安装的 Depth Pro 2 权重。此路径需要已记录的物理焦距、有效的 HDR Gain Map 和 Vision 检出的可信前景。将 `XDREMUX_DEPTHPRO2_PYTORCH` 设为 PyTorch 启动器路径即可选择该深度后端。[Depth Pro 2 安装方法](../model_adapters/depthpro2/README.md)
 
 ### Motion Photo 的 Apple 风格
 
@@ -359,7 +372,7 @@ xdremux batch --input-dir videos/ --output-dir converted/ --apple-cinematic --jo
 
 命令保留压缩媒体，不缩放或转码。候选视频能否解码由 AVFoundation 判断。批处理结果使用 `cinematic` 类型，并预留不冲突的 MOV 名称。
 
-两个入口都自动选择焦距：显式 `--focal-length-35mm MM` 优先，然后是 ExifTool 读取的固定 35mm 等效焦距，字段缺失或未知时调用已安装的 GeoCalib helper。只有物理焦距还不够，不再默认代入 24 mm。依赖缺失、元数据冲突或模型观测被拒绝时，在发布输出前失败。`--aperture F` 仍是独立假设，默认为 2.8。显式传入任一参数都需要 `--apple-cinematic`。支持的标签、限制和原生验证见 [Cinematic 元数据封装约定](cinematic.md)。
+两个入口都优先使用显式 `--focal-length-35mm MM`，其次是 ExifTool 读取的固定 35mm 等效焦距。字段缺失或未知时，Rust 可使用已安装的模型估计有效焦距。仅有物理焦距不足以生成输出。依赖缺失、元数据冲突或观测被拒绝时，在发布前失败。`--aperture F` 仍是独立假设，默认为 2.8。显式传入任一参数都需要 `--apple-cinematic`。模型选择、支持的标签和原生验证见 [Cinematic 元数据封装约定](cinematic.md)。
 
 
 `convert --cinematic-camera-estimate camera.json` 保留为高于自动选择的显式观测输入，显式 `--focal-length-35mm` 优先。正常使用不需要 JSON 参数，`batch` 会逐个解析输入。[GeoCalib 模型适配器](../model_adapters/geocalib/README.md) 需要一次性本地安装，目前支持固定视角 SDR 视频。准入和焦距选择由 Rust 持有。它不能恢复拍摄光圈、对焦距离或未知 EIS 裁切；模型不确定度较低也不等于物理精度已验证。

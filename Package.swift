@@ -21,7 +21,8 @@ let package = Package(
             publicHeadersPath: "include",
             linkerSettings: [
                 .linkedFramework("CoreImage"), .linkedFramework("ImageIO"),
-                .linkedFramework("Metal"), .linkedFramework("CoreMedia")
+                .linkedFramework("Metal"), .linkedFramework("CoreMedia"),
+                .linkedFramework("AVFoundation")
             ]
         ),
         // Process boundary for Apple-only framework calls. The adapter is

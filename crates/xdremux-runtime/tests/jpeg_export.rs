@@ -1,7 +1,5 @@
 //! The JPEG output container must publish a two-image JPEG whose carriers and
 //! pixels match the source operation. The source is a public ProXDR fixture.
-use std::fs;
-use std::path::PathBuf;
 
 use xdremux_codec::{
     JpegRasterDecodeRequest, LibHeifProvider, RasterPixelFormat, ZuneJpegProvider,
@@ -11,14 +9,9 @@ use xdremux_format::dual_jpeg::index_dual_layer_jpeg;
 use xdremux_metadata::parse_ultrahdr_gain_map_metadata;
 use xdremux_runtime::PortableRuntime;
 
-fn fixture(path: &str) -> Vec<u8> {
-    fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures")
-            .join(path),
-    )
-    .unwrap()
-}
+#[path = "../../test_support/fixture_bytes.rs"]
+mod fixture_bytes;
+use fixture_bytes::fixture;
 
 fn jpeg_request() -> ConversionRequest {
     ConversionRequest {
