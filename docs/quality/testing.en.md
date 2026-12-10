@@ -37,15 +37,17 @@ When practical, add a regression assertion that fails for the original source de
 
 ### CI execution owners
 
-[`ci.yml`](../../.github/workflows/ci.yml) owns the required `exact-head` check and runs the product checks once through the existing completion gate. The [product plan](../../scripts/ci/product-plan.json) retains Rust tests, native consumers, orientation readback, app models, component conformance, and real Motion Photo checks. Each result belongs to the same checked-out commit and completion receipt.
+[`ci.yml`](../../.github/workflows/ci.yml) owns the required `exact-head` check and runs the product checks once through the completion gate. The [product plan](../../scripts/ci/product-plan.json) covers Rust tests, native consumers, orientation readback, Texture, component conformance, and real Motion Photo checks. Each result belongs to the same checked-out commit and completion receipt.
 
 Changes containing only Markdown use the [documentation plan](../../scripts/ci/documentation-plan.json) on `ubuntu-latest`. They retain documentation, link, and CI-policy checks without installing Rust, libheif, or Apple tools. Both paths publish an exact-HEAD receipt. A failed change selector fails the required check.
 
-The [change selector](../../scripts/ci/select_checks.py) uses the completion gate's NUL-delimited Git diff, including both sides of moves and deletions. Research jobs run for their source/test dependencies or shared build inputs. A manual research replay runs every experiment; it accepts no alternate source or secrets. Keep dependency rules beside this selector rather than adding a workflow for each experiment.
+The [Rust change selector](../../scripts/ci/rust/src/select_checks.rs) reads a NUL-delimited Git diff that includes both sides of moves and deletions. [Path rules](../../scripts/ci/check-selection.tsv) select research jobs for their source, tests, and shared build inputs. In GitHub Actions, **Research evidence** accepts a single `job` and **Rust CLI portability** accepts a platform or the macOS package as `target`. Both manual inputs default to `all`.
 
 `rust-proxdr-real-fixtures.yml` owns fixture hashes, inspection, and representative real conversions. The portability workflow owns the Linux unit suite; the fixture job does not repeat it. Cross-platform Rust tests and relocated macOS package checks remain in `rust-cli-core.yml`.
 
-`performance.yml` retains automatic product timing, RSS, helper-launch limits, and the native release RGB8 check. Isolated codec/VideoToolbox measurements and the full cross-revision Styles comparison run on manual replay. They supplement the budget checks and do not replace them.
+Compatible workflows share Cargo dependency caches keyed by platform, host ABI, toolchain, manifests, build profile, and native provider. Windows vcpkg and macOS packaging reuse native dependency build inputs. Every job builds the checked-out workspace and records fresh verification evidence.
+
+`performance.yml` retains automatic product timing, RSS, helper-launch limits, and the native release RGB8 check. Isolated codec/VideoToolbox measurements run on manual replay. Pull requests also compare Styles and Portrait against the exact PR base on the same runner. Portrait must remain byte-identical. Styles accepts matching sets of observed complete-file hashes (including each arm's profile within its timed set), or requires the typed MakerNote tag 84 binary-plist serialization proof with every byte outside that field unchanged. Matching sampled sets establish exact cross-revision counterparts, not determinism of every future render. Manual replay supports an explicit comparison base and a raw-byte-only mode. These comparisons supplement the unchanged performance budgets and do not establish real-device Photos behavior.
 
 ### Preserve performance reference values
 

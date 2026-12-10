@@ -1,0 +1,55 @@
+name: Set up Rust CI build cache
+description: Reuse compatible Cargo dependencies across workflows
+inputs:
+  cache-group:
+    description: Shared build profile and dependency provider
+    required: true
+  components:
+    description: Additional Rust components
+    default: ""
+  native-provider:
+    description: System libheif or checksum-pinned packaging dependencies
+    default: system
+  native-manifest:
+    description: Fingerprint of the pinned native dependency inputs
+    default: ""
+  save-cache:
+    description: Allow this job to publish a cache after success
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: actions-rust-lang/setup-rust-toolchain@v2
+      with:
+        toolchain: stable
+        components: ${{ inputs.components }}
+        cache: false
+    - name: Fingerprint the native provider
+      id: native
+      shell: bash
+      env:
+        PROVIDER: ${{ inputs.native-provider }}
+        XDREMUX_NATIVE_MANIFEST: ${{ inputs.native-manifest }}
+      run: |
+        if version=$(CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" cargo run --quiet --offline --locked \
+          --manifest-path scripts/ci/rust/Cargo.toml --bin cache-environment -- "$PROVIDER"); then
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+        else
+          echo "::warning::Native provider fingerprint unavailable. Building without a shared Cargo cache."
+        fi
+    # The cache action adds OS, architecture, Rust version, build flags and Cargo manifests.
+    # The provider fingerprint also captures the host ABI across runner image refreshes.
+    # Workspace crates and CI evidence are rebuilt from the checked-out commit.
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: steps.native.outputs.version != ''
+      env:
+        CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        XDREMUX_NATIVE_PROVIDER: ${{ inputs.native-provider }}
+        XDREMUX_NATIVE_VERSION: ${{ steps.native.outputs.version }}
+      with:
+        shared-key: xdremux-${{ inputs.cache-group }}
+        env-vars: ImageOS XDREMUX_NATIVE_ XDREMUX_VCPKG_PORTS PKG_CONFIG_ VCPKG_ MACOSX_DEPLOYMENT_TARGET
+        cache-bin: false
+        cache-workspace-crates: false
+        cache-on-failure: false
+        save-if: ${{ inputs.save-cache }}

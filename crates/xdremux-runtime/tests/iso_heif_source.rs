@@ -1,20 +1,13 @@
 //! A standalone ISO dual-layer HEIF must convert through the standard graph
 //! path: its compressed base is preserved, its tone-map payload keeps its bytes,
 //! and the reconstructed HDR image survives a profile change.
-use std::fs;
-use std::path::PathBuf;
 
 use xdremux_engine::{ConversionRequest, HdrExportProfile};
 use xdremux_runtime::{analyze_iso_heif, reconstruct_hdr_gain_map, HdrTransfer, PortableRuntime};
 
-fn fixture(path: &str) -> Vec<u8> {
-    fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures")
-            .join(path),
-    )
-    .unwrap()
-}
+#[path = "../../test_support/fixture_bytes.rs"]
+mod fixture_bytes;
+use fixture_bytes::fixture;
 
 fn request(profile: HdrExportProfile) -> ConversionRequest {
     ConversionRequest {
@@ -152,4 +145,48 @@ fn oppo_compatibility_from_an_iso_source_is_refused() {
             .contains("OPPO Gallery compatibility requires a ProXDR source"),
         "unexpected error: {error}"
     );
+}
+
+#[test]
+fn hdr_look_copies_a_valid_iso_heif_and_reports_a_no_map_photo() {
+    use std::fs;
+
+    let source = fixture("proxdr/oppo/find-x7-ultra/lhdr-v2-05.heic");
+    let iso = PortableRuntime::new()
+        .convert_proxdr_bytes(&source, request(HdrExportProfile::Bt2020Pq), |_| {})
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let with_map = tmp.path().join("with-map.heic");
+    let no_map = tmp.path().join("without-iso-or-apple-map.heic");
+    fs::write(&with_map, &iso.bytes).unwrap();
+    fs::write(&no_map, &source).unwrap();
+
+    let dir = tmp.path().join("out");
+    let plan = xdremux_runtime::plan_hdr_look(
+        &[with_map.clone(), no_map.clone()],
+        Some(&dir),
+        false,
+        false,
+        true,
+        256,
+    )
+    .unwrap();
+    let receipt = xdremux_runtime::render_hdr_look(&plan, None, |_, _| {}).unwrap();
+    assert!(!receipt.de_ltm && receipt.hdr_upconvert);
+    assert_eq!(receipt.failures, 1);
+    for row in receipt.results {
+        if row.item.input.ends_with(with_map.file_name().unwrap()) {
+            assert_eq!(row.status, xdremux_runtime::HdrLookStatus::Success);
+            assert_eq!(fs::read(row.item.output).unwrap(), iso.bytes);
+        } else {
+            assert_eq!(row.status, xdremux_runtime::HdrLookStatus::Failed);
+            assert!(row
+                .error
+                .unwrap()
+                .contains("no valid ISO or Apple HDR Gain Map"));
+            assert!(!row.item.output.exists());
+        }
+    }
+    assert_eq!(fs::read(with_map).unwrap(), iso.bytes);
+    assert_eq!(fs::read(no_map).unwrap(), source);
 }

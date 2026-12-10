@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -130,7 +131,7 @@ class PerformanceBudgetTests(unittest.TestCase):
             write_json(baseline_path, baseline() if baseline_value is None else baseline_value)
             write_json(benchmark_path, benchmark_value)
             write_json(launches_path, launch_value)
-            return subprocess.run(
+            result = subprocess.run(
                 [
                     sys.executable,
                     str(CHECKER),
@@ -150,6 +151,51 @@ class PerformanceBudgetTests(unittest.TestCase):
                 capture_output=True,
                 check=False,
             )
+            if binary := os.environ.get("XDREMUX_PERF_NUMERIC"):
+                rust = subprocess.run([binary, *result.args[2:]], cwd=ROOT,
+                                      text=True, capture_output=True, timeout=30)
+                self.assertEqual(rust.returncode, result.returncode,
+                                 f"Rust: {rust.stderr}\nPython: {result.stderr}")
+            return result
+
+    def test_rust_numeric_budget_parity(self) -> None:
+        binary = os.environ.get("XDREMUX_PERF_NUMERIC")
+        if not binary:
+            self.skipTest("Rust numeric example is built by the performance workflow")
+        scenarios = [
+            (benchmark(), launches(), baseline(), False, False),
+            (benchmark(large_wall=14.0), launches(), baseline(), False, False),
+            (benchmark(large_wall=14.0), launches(), baseline(), False, True),
+            (benchmark(), launches(styles=2), baseline(), False, True),
+            (benchmark(), launches(head="wrong-head"), baseline(), False, False),
+        ]
+        override = baseline()
+        override["cases"]["hdr-uhdr-rgb444"]["wall_fraction"] = 1.0
+        scenarios.append((benchmark(large_wall=18.0), launches(), override, False, False))
+        forged = benchmark()
+        forged["cases"][0]["p95_wall_seconds"] = 0.01
+        scenarios.append((forged, launches(), baseline(), False, False))
+        historical = benchmark()
+        historical["schema_version"] = 1
+        scenarios.append((historical, launches(), baseline(), True, False))
+        for i, (current, launch, reference, replay, advisory) in enumerate(scenarios):
+            with self.subTest(scenario=i), tempfile.TemporaryDirectory() as raw:
+                root = Path(raw)
+                for name, value in (("benchmark", current), ("launches", launch), ("baseline", reference)):
+                    write_json(root / f"{name}.json", value)
+                original = self.run_checker(current, launch, reference,
+                                            historical=replay, advisory_timing=advisory)
+                result = subprocess.run(
+                    [binary, "--baseline", str(root / "baseline.json"),
+                     "--benchmark", str(root / "benchmark.json"),
+                     "--launches", str(root / "launches.json"), "--expected-head", HEAD,
+                     *(["--historical-replay"] if replay else []),
+                     *(["--advisory-timing"] if advisory else [])],
+                    text=True, capture_output=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, original.returncode, result.stderr)
+                self.assertEqual("performance advisory warnings" in result.stdout,
+                                 "performance advisory warnings" in original.stdout)
 
     def test_accepts_metrics_inside_relative_and_absolute_headroom(self) -> None:
         completed = self.run_checker(benchmark(), launches())

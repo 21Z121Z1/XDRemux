@@ -6,6 +6,8 @@ mod apple_adapter;
 #[cfg(target_os = "macos")]
 mod apple_live_styles;
 #[cfg(target_os = "macos")]
+mod apple_profile;
+#[cfg(target_os = "macos")]
 mod apple_styles;
 #[cfg(target_os = "macos")]
 mod apple_texture;
@@ -61,10 +63,9 @@ pub use android_motion_photo::{
 pub use categorize::{
     CategorizeDisposition, CategorizeItemReceipt, CategorizeMode, CategorizeReceipt,
 };
-#[cfg(target_os = "macos")]
-pub use hdr_look::render_hdr_look;
 pub use hdr_look::{
-    plan_hdr_look, HdrLookItem, HdrLookPlan, HdrLookReceipt, HdrLookResult, HdrLookStatus,
+    plan_hdr_look, plan_hdr_look_with_live_output, render_hdr_look, HdrLookItem, HdrLookPlan,
+    HdrLookReceipt, HdrLookResult, HdrLookStatus, HdrLookVideoReceipt,
 };
 pub use live_photo::LivePhotoFileReceipt;
 pub use live_photo_package::validate_still_output_path;
@@ -574,6 +575,7 @@ impl PortableRuntime {
         output: impl AsRef<Path>,
         profile: ApplePortraitSemanticProfile,
     ) -> Result<ApplePortraitFileReceipt> {
+        let mut timing = apple_profile::StageProfile::new("portrait", "XDREMUX_PORTRAIT_PROFILE");
         let output = output.as_ref();
         let parent = publication_parent(output);
         if !parent.is_dir() {
@@ -590,22 +592,20 @@ impl PortableRuntime {
         let input_path = staging.path().join("input.heic");
         fs::write(&input_path, source)
             .map_err(|error| RuntimeError::external("Apple Portrait input staging", error))?;
+        timing.mark("input_staging");
 
         let adapter = apple_adapter::AppleAdapterClient::new(executable.as_ref().to_path_buf());
-        let preflight =
-            oppo_portrait::prepare_apple_portrait_source_with_profile(&adapter, source, profile)?;
-        let expected_gain_map = preflight.gain_map;
-        let mut source_image = preflight.base_jpeg.clone();
-        source_image.extend_from_slice(&preflight.gain_map_jpeg);
-        if source_image.is_empty() {
-            return Err(RuntimeError::new(
-                "Apple Portrait source",
-                "extracted adjacent base/Gain Map JPEG source is empty",
-            ));
-        }
         let source_image_path = staging.path().join("source-image.jpg");
-        fs::write(&source_image_path, source_image)
-            .map_err(|error| RuntimeError::external("Apple Portrait source staging", error))?;
+        let preflight = oppo_portrait::prepare_staged_apple_portrait_source(
+            &adapter,
+            source,
+            &input_path,
+            &source_image_path,
+            profile,
+        )?;
+        timing.mark("source_preflight");
+        let expected_gain_map = preflight.gain_map;
+        timing.mark("carrier_input");
 
         let carrier_path = staging.path().join("carrier.heic");
         adapter.imageio_encode_source_image(
@@ -613,10 +613,14 @@ impl PortableRuntime {
             &carrier_path,
             APPLE_PORTRAIT_BASE_QUALITY,
         )?;
+        timing.mark("carrier_encoding");
 
         let metadata_carrier_path = staging.path().join("carrier-metadata.heic");
         adapter.imageio_merge_metadata(&carrier_path, &input_path, &metadata_carrier_path)?;
+        timing.mark("carrier_metadata");
 
+        // ImageIO returns geometry and pixel format from the ISO Gain Map
+        // auxiliary resource itself, so this also verifies that it is exposed.
         let carrier_gain_map = adapter.imageio_gain_map_facts(&metadata_carrier_path)?;
         if carrier_gain_map != expected_gain_map {
             return Err(RuntimeError::new(
@@ -627,13 +631,7 @@ impl PortableRuntime {
                 ),
             ));
         }
-        let carrier_facts = adapter.imageio_auxiliary_facts(&metadata_carrier_path)?;
-        if !carrier_facts.iso_gain_map {
-            return Err(RuntimeError::new(
-                "Apple Portrait Gain Map carrier",
-                "ImageIO did not expose the encoded carrier as an ISO Gain Map",
-            ));
-        }
+        timing.mark("carrier_readback");
 
         let focus_xmp = make_apple_portrait_focus_xmp(
             preflight.base_width,
@@ -647,11 +645,14 @@ impl PortableRuntime {
         let expected_portrait = preflight.portrait_effects_matte.is_some();
         let expected_hair = preflight.hair_matte.is_some();
         let payloads = preflight.into_auxiliary_payloads()?;
+        timing.mark("auxiliary_payloads");
         let assembled_path = staging.path().join("assembled.heic");
         adapter.imageio_write_auxiliary(&metadata_carrier_path, &assembled_path, &payloads)?;
+        timing.mark("auxiliary_write");
 
         let output_path = staging.path().join("validated.heic");
         adapter.imageio_merge_xmp_metadata(&assembled_path, &focus_xmp, &output_path)?;
+        timing.mark("focus_metadata");
 
         let facts = adapter.imageio_auxiliary_facts(&output_path)?;
         let accepted = match profile {
@@ -673,9 +674,11 @@ impl PortableRuntime {
         validate_gain_map_structure(&bytes).map_err(|error| {
             RuntimeError::external("Apple Portrait structural validation", error)
         })?;
+        timing.mark("final_validation");
 
         let mut publisher = AtomicFilePublisher::new(output.to_path_buf());
         let published = publisher.publish_bytes(bytes)?;
+        timing.mark("publication");
         Ok(ApplePortraitFileReceipt {
             output: published,
             auxiliary: facts,
@@ -696,15 +699,28 @@ impl PortableRuntime {
         Observe: FnMut(ExecutionStage),
     {
         let prepared = self.analyze_proxdr(source)?;
+        self.convert_prepared_proxdr_bytes(source, &prepared, request, observe)
+    }
+
+    fn convert_prepared_proxdr_bytes<Observe>(
+        &self,
+        source: &[u8],
+        prepared: &PreparedProXdr,
+        request: ConversionRequest,
+        observe: Observe,
+    ) -> Result<ByteConversionReceipt>
+    where
+        Observe: FnMut(ExecutionStage),
+    {
         let capabilities = self.capability_inventory()?;
         let mut builder = ProXdrArtifactBuilder {
             source,
-            prepared: &prepared,
+            prepared,
             jpeg: &self.jpeg,
             heif: &self.heif,
         };
         let mut validator = IsoGainMapValidator {
-            expected_gain_map: Some(planned_gain_map_metadata(&prepared)?),
+            expected_gain_map: Some(planned_gain_map_metadata(prepared)?),
         };
         let mut publisher = MemoryPublisher;
         let receipt = execute_conversion(

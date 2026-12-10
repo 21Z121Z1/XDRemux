@@ -7,22 +7,13 @@
 use xdremux_format::isobmff::{
     parse_boxes, parse_meta_box, scan_top_level_boxes, ParsedMeta, PropertyInfo, META,
 };
-use xdremux_format::FourCC;
 use xdremux_metadata::{
     ContentLightLevel, HdrStaticMetadata, MasteringDisplay, RegisteredHdrMetadata,
 };
 
-use crate::error::{HeifError, Result};
+use crate::error::Result;
+use crate::graph::{invalid, CDSC, DIMG, IT35, TMAP};
 use crate::validation::{item_payload, one_top_level, validate_meta_integrity, MetaIndex};
-
-const TMAP: FourCC = FourCC::new(*b"tmap");
-const DIMG: FourCC = FourCC::new(*b"dimg");
-const CDSC: FourCC = FourCC::new(*b"cdsc");
-const IT35: FourCC = FourCC::new(*b"it35");
-
-fn invalid(message: impl Into<String>) -> HeifError {
-    HeifError::invalid(message)
-}
 
 /// Where each declared value came from, so a report can distinguish a source
 /// declaration from an absent one and from an ignored carrier.

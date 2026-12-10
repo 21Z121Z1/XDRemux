@@ -4,11 +4,8 @@ use xdremux_format::isobmff::{
 };
 use xdremux_format::FourCC;
 
-use crate::error::{HeifError, Result};
-
-const ISPE: FourCC = FourCC::new(*b"ispe");
-const IROT: FourCC = FourCC::new(*b"irot");
-const IMIR: FourCC = FourCC::new(*b"imir");
+use crate::error::Result;
+use crate::graph::{invalid, IMIR, IROT, ISPE};
 
 /// Relative aspect tolerance. A one-pixel rounding error on a half-resolution
 /// map stays inside this bound. A display-oriented transpose of a 4:3 primary
@@ -26,10 +23,6 @@ pub struct PrimaryCodedGeometry {
     pub mirror_axis: Option<u8>,
     /// Transformative properties apply in their ipma association order.
     pub mirror_before_rotation: bool,
-}
-
-fn invalid(message: impl Into<String>) -> HeifError {
-    HeifError::invalid(message)
 }
 
 pub fn display_dimensions(width: u32, height: u32, quarter_turns_ccw: u8) -> (u32, u32) {

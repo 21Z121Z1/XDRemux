@@ -260,6 +260,35 @@ class CompletionGateTests(unittest.TestCase):
         )
         self.assertEqual(verify.returncode, 0, verify.stderr + verify.stdout)
 
+    def test_rust_receipt_parity_rejects_forged_builtins_and_checks(self) -> None:
+        if not os.environ.get("XDREMUX_RECEIPT_VERIFY"):
+            self.skipTest("Rust verifier is built by the product workflow")
+        self.add_tracked_file('a\n"quoted".md', "changed\n")
+        receipt = self.repo / "receipt.json"
+        result = self.run_gate(self.write_plan([self.passing_check("docs", "static")]), receipt)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        original = json.loads(receipt.read_text())
+        for mutation in ("valid", "checks", "paths", "builtins", "head"):
+            with self.subTest(mutation=mutation):
+                candidate = json.loads(json.dumps(original))
+                if mutation == "checks":
+                    candidate["checks"][0]["passed"] = False
+                elif mutation == "paths":
+                    candidate["changed_files"] = ["different.md"]
+                elif mutation == "builtins":
+                    candidate["builtins"]["head_unchanged"] = False
+                elif mutation == "head":
+                    candidate["head_commit"] = self.base
+                receipt.write_text(json.dumps(candidate))
+                verified = subprocess.run(
+                    [sys.executable, str(GATE), "verify", str(receipt)], cwd=self.repo,
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(verified.returncode, 0 if mutation == "valid" else 1,
+                                 verified.stdout + verified.stderr)
+                self.assertNotIn("disagrees", verified.stderr)
+                self.assertIn("Rust", verified.stdout)
+
     def test_source_change_requires_regression_check(self) -> None:
         source = self.repo / "scripts" / "tool.py"
         source.parent.mkdir()
