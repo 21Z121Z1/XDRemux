@@ -1359,7 +1359,7 @@ fn run_convert(
                             "{}",
                             message!(language, "error: {err}", "错误：{err}")
                         );
-                        return 1;
+                        return CliOutcome::Failure;
                     }
                 }
                 let adapter = match resolve_apple_adapter_executable() {
@@ -1370,7 +1370,7 @@ fn run_convert(
                             "{}",
                             message!(language, "error: {adapter_error}", "错误：{adapter_error}")
                         );
-                        return 1;
+                        return CliOutcome::Failure;
                     }
                 };
                 let output = output.unwrap_or_else(|| input.clone());
@@ -1380,8 +1380,8 @@ fn run_convert(
                     &output,
                     apple_portrait_profile,
                 ) {
-                    Ok(receipt) if receipt.output == input => {
-                        if writeln!(
+                    Ok(receipt) if receipt.output == input => CliOutcome::from_success(
+                        writeln!(
                             stdout,
                             "{}",
                             message!(
@@ -1391,15 +1391,10 @@ fn run_convert(
                                 input.display()
                             )
                         )
-                        .is_err()
-                        {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    Ok(receipt) => {
-                        if writeln!(
+                        .is_ok(),
+                    ),
+                    Ok(receipt) => CliOutcome::from_success(
+                        writeln!(
                             stdout,
                             "{}",
                             message!(
@@ -1410,13 +1405,8 @@ fn run_convert(
                                 receipt.output.display()
                             )
                         )
-                        .is_err()
-                        {
-                            1
-                        } else {
-                            0
-                        }
-                    }
+                        .is_ok(),
+                    ),
                     Err(portrait_error) => {
                         let _ = writeln!(
                             stderr,
@@ -1427,7 +1417,7 @@ fn run_convert(
                                 "错误：{portrait_error}"
                             )
                         );
-                        1
+                        CliOutcome::Failure
                     }
                 };
             }
