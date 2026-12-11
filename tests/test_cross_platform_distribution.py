@@ -196,6 +196,7 @@ class LinuxDistributionTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, pattern):
                         linux.audit(package, "x86_64")
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX path resolution for LD_DEBUG paths")
     def test_ld_debug_loaded_libraries_rejects_host_heif_and_non_bundled_libs(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             package = Path(temporary) / "relocated package"
