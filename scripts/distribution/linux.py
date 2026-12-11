@@ -224,20 +224,24 @@ def build_native(args: argparse.Namespace) -> None:
     run_logged("cmake", "--install", de265)
 
     # Preserve 8/10/12-bit x265 support without host libnuma linkage.
-    # GCC 15 no longer transitively includes <cstdint> in x265's dynamicHDR10 json11.cpp.
-    x265_cxx = ["-DCMAKE_CXX_FLAGS=-include cstdint", "-DENABLE_LIBNUMA=OFF"]
+    # GCC 15 no longer transitively includes <cstdint> in x265's dynamicHDR10 json11.cpp
+    # (compiled only with ENABLE_HDR10_PLUS=ON under -std=gnu++11; 12-bit/8-bit use -std=gnu++98).
     high = [
         "-DHIGH_BIT_DEPTH=ON", "-DEXPORT_C_API=OFF", "-DENABLE_SHARED=OFF",
-        "-DENABLE_CLI=OFF", *x265_cxx,
+        "-DENABLE_CLI=OFF", "-DENABLE_LIBNUMA=OFF",
     ]
-    ten = configure(work / "src/x265/source", "x265-10", [*high, "-DENABLE_HDR10_PLUS=ON"])
+    ten = configure(
+        work / "src/x265/source",
+        "x265-10",
+        [*high, "-DENABLE_HDR10_PLUS=ON", "-DCMAKE_CXX_FLAGS=-include cstdint"],
+    )
     twelve = configure(work / "src/x265/source", "x265-12", [*high, "-DMAIN12=ON"])
     eight = work / "build/x265-8"
     eight.mkdir(parents=True)
     shutil.copy2(ten / "libx265.a", eight / "libx265_main10.a")
     shutil.copy2(twelve / "libx265.a", eight / "libx265_main12.a")
     configure(work / "src/x265/source", "x265-8", [
-        "-DENABLE_SHARED=ON", "-DENABLE_CLI=OFF", *x265_cxx,
+        "-DENABLE_SHARED=ON", "-DENABLE_CLI=OFF", "-DENABLE_LIBNUMA=OFF",
         "-DLINKED_10BIT=ON", "-DLINKED_12BIT=ON",
         "-DEXTRA_LINK_FLAGS=-L.", "-DEXTRA_LIB=x265_main10.a;x265_main12.a",
     ])
