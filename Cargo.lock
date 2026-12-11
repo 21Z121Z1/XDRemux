@@ -870,7 +870,7 @@ checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
 
 [[package]]
 name = "xdremux-classification"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "xdremux-cli"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "clap",
  "half",
@@ -900,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "xdremux-codec"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "libheif-rs",
  "xdremux-engine",
@@ -912,14 +912,14 @@ dependencies = [
 
 [[package]]
 name = "xdremux-container"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "xdremux-engine"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "half",
  "serde",
@@ -930,21 +930,21 @@ dependencies = [
 
 [[package]]
 name = "xdremux-format"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "liblivephoto-format",
 ]
 
 [[package]]
 name = "xdremux-hdr"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "xdremux-metadata",
 ]
 
 [[package]]
 name = "xdremux-heif"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "xdremux-format",
  "xdremux-metadata",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "xdremux-metadata"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "moxcms",
  "quick-xml",
@@ -961,7 +961,7 @@ dependencies = [
 
 [[package]]
 name = "xdremux-motion-photo"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "liblivephoto",
  "serde_json",
@@ -971,7 +971,7 @@ dependencies = [
 
 [[package]]
 name = "xdremux-runtime"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "atomic-write-file",
  "half",
@@ -999,7 +999,7 @@ dependencies = [
 
 [[package]]
 name = "xdremux-source"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "serde",
  "xdremux-container",

@@ -240,7 +240,7 @@ PVT selection affects Motion Photo items only. A mixed batch retains normal HDR 
 
 Reuse requires matching source provenance and the requested container. An old flat pair or an unrelated valid package cannot satisfy a PVT request. Existing PVT packages and their members are not input assets for `convert`, `batch`, or `categorize`.
 
-Directory discovery skips PVT directories. Output and checkpoint writers reject destinations inside an existing package, including paths through aliases. The app exposes the same choice and delegates creation to Rust. Structural validity alone does not permit the app to adopt an existing package.
+Directory discovery skips PVT directories. Output and checkpoint writers reject destinations inside an existing package, including paths through aliases.
 
 Package generation and validation do not establish Photos import or dynamic wallpaper support. See [Live Photo integration](liblivephoto-integration.en.md).
 
@@ -328,7 +328,7 @@ xdremux categorize --input photo_dump/ --output-dir categorized/ --dry-run --jso
 
 The command copies assets into folders by asset type and primary capture mode. A validated Live Photo still and MOV are one asset. Explicit symbolic-link inputs are rejected. Directory discovery skips symbolic links and PVT directories.
 
-The JSON preview includes a `plan_id`. Supply it as `--require-plan ID` on the copy command with the same inputs and destination to reject a changed source, layout, or plan before copying. The App uses this check and invalidates the preview when its inputs or destination change.
+The JSON preview includes a `plan_id`. Supply it as `--require-plan ID` on the copy command with the same inputs and destination to reject a changed source, layout, or plan before copying.
 
 ## `inspect`
 
@@ -363,7 +363,7 @@ A two-image JPEG is checked for two complete images, an MPF index that reaches b
 
 PVT validation also checks the XML plist's string version and unambiguous regular member files. It rejects missing, nested, symbolic-link, duplicate, or malformed members without changing them. This check is structural validation, not Photos import.
 
-`validate STYLES_OUTPUT --apple-styles` additionally requires native Photographic Styles and Texture readback on macOS 27. The app uses this check before it skips an existing static Styles output. For an existing flat Live Photo pair or PVT it asks for a new path. A plain HDR file fails the feature check.
+`validate STYLES_OUTPUT --apple-styles` additionally requires native Photographic Styles and Texture readback on macOS 27. A plain HDR file fails the feature check.
 
 ## Cinematic video on macOS
 

@@ -10,8 +10,8 @@ Rust `xdremux` CLI 自动识别源类型、HDR 结构和转换方式。能否转
 
 | 任务 | 结果或命令 |
 | --- | --- |
-| 转换 ProXDR 静态照片 | 含 ISO 增益图的 HDR HEIC。 |
-| 转换支持的 Motion Photo | 标识和时间匹配的 HEIC 与 MOV 文件对。 |
+| 转换 ProXDR 或双层 HDR 静图 | ISO/TS 21496-1 HDR HEIC（无损 HEVC 重封装）或双图 HDR JPEG（`.jpg`/`.jpeg`），可选 `--hdr-profile bt2020-pq\|bt2020-hlg`。 |
+| 转换支持的 Motion Photo | 标识和时间匹配的 Apple Live Photo 文件对，或通过 `--target` / `--motion-target` 导出目标 Android/Google Motion Photo。 |
 | 封装 Live Photo | `--live-photo-output pvt` 创建包含已验证文件对和元数据的目录包。 |
 | 请求 OPPO 相册兼容输出 | `--oppo-compatible` 适用于 ProXDR 静态照片。 |
 | 添加 Apple 编辑资源 | 人像、摄影风格和纹理风格需要文档规定的源数据及 macOS 能力。 |
@@ -20,13 +20,13 @@ Rust `xdremux` CLI 自动识别源类型、HDR 结构和转换方式。能否转
 | 整理资产 | `categorize` 或 `batch --categorize` 按资产类型和拍摄模式分类。 |
 | 检查文件 | `inspect` 报告源数据；`validate` 检查支持的输出。 |
 
-完整 Mac 产品面向 Apple silicon（`arm64`）和 macOS 27。Rust 核心另有 Linux、Windows、macOS 构建及可移植测试。可移植构建通过，不代表 Apple 框架或 Photos 编辑功能可用。
+完整 Mac 产品面向 Apple silicon（`arm64`）和 macOS 27。项目同时为 Linux（`x86_64`）和 Windows（`x86_64`）提供内置固定版本原生 HEVC 库的预编译 CLI 压缩包，以及跨平台源码构建与可移植测试。可移植构建通过，不代表 Apple 框架或 Photos 编辑功能可用。
 
 选择编辑功能前，先查看[支持设备与源文件证据](docs/supported-devices.md)和 [Apple 功能要求](docs/apple-features.md)。
 
-## 构建 Rust CLI
+## 构建或下载 Rust CLI
 
-可移植转换需要当前 Rust 工具链及支持 HEVC 的 libheif。完整 Mac 包还需要 Apple 适配器，构建时使用 Xcode 27，部署目标为 macOS 27。
+从源码进行可移植转换需要当前 Rust 工具链及支持 HEVC 的 libheif。完整 Mac 包还需要 Apple 适配器，构建时使用 Xcode 27，部署目标为 macOS 27。
 
 ```bash
 git clone https://github.com/21Z121Z1/XDRemux.git
@@ -43,7 +43,7 @@ cargo build --locked --release -p xdremux-cli
 cargo run --locked -p xdremux-cli -- --help
 ```
 
-App、适配器和可迁移安装目录的打包方法见[开发文档](docs/development.md)。
+Apple 适配器以及 macOS、Linux、Windows 可迁移压缩包的打包方法见[开发文档](docs/development.md)。
 
 ## 转换单张照片
 

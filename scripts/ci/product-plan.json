@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "scope": "Canonical Rust product, Apple adapter, native consumers, app, and repository contracts",
+  "scope": "Canonical Rust product, Apple adapter, native consumers, and repository contracts",
   "checks": [
     {
       "name": "rust-workspace-lock",

@@ -10,8 +10,8 @@ The Rust `xdremux` CLI detects source type, HDR structure, and conversion routin
 
 | Task | Result or command |
 | --- | --- |
-| Convert a ProXDR still | HDR HEIC with an ISO Gain Map. |
-| Convert a supported Motion Photo | A matched HEIC and MOV Live Photo pair. |
+| Convert a ProXDR or dual-layer HDR still | ISO/TS 21496-1 HDR HEIC (lossless HEVC remux) or two-image HDR JPEG (`.jpg`/`.jpeg`), with optional `--hdr-profile bt2020-pq\|bt2020-hlg`. |
+| Convert a supported Motion Photo | A matched Apple Live Photo pair, or a target Android/Google Motion Photo via `--target` / `--motion-target`. |
 | Package a Live Photo | `--live-photo-output pvt` creates a directory with the validated pair and metadata. |
 | Request OPPO Gallery compatibility | `--oppo-compatible` applies to ProXDR stills. |
 | Add Apple editing resources | Portrait, Photographic Styles, and Texture Styles require the documented source and macOS capabilities. |
@@ -20,13 +20,13 @@ The Rust `xdremux` CLI detects source type, HDR structure, and conversion routin
 | Sort assets | `categorize` or `batch --categorize` uses asset type and capture mode. |
 | Examine files | `inspect` reports source facts. `validate` checks supported outputs. |
 
-The complete Mac product targets Apple silicon (`arm64`) and macOS 27. The Rust core also has Linux, Windows, and macOS builds and portable tests. A portable build does not establish Apple framework support or Photos editing behavior.
+The complete Mac product targets Apple silicon (`arm64`) and macOS 27. Prebuilt CLI archives are also produced for Linux (`x86_64`) and Windows (`x86_64`) with pinned native HEVC libraries, alongside portable source builds and tests. A portable build does not establish Apple framework support or Photos editing behavior.
 
 See [supported devices and source evidence](docs/supported-devices.en.md) and [Apple feature requirements](docs/apple-features.en.md) before selecting an editing feature.
 
-## Build the Rust CLI
+## Build or download the Rust CLI
 
-Install a current Rust toolchain and libheif with HEVC support for portable conversion. The complete Mac package also requires the Apple adapter. Its build uses Xcode 27 and a macOS 27 deployment target.
+Install a current Rust toolchain and libheif with HEVC support for portable source builds. The complete Mac package also requires the Apple adapter. Its build uses Xcode 27 and a macOS 27 deployment target.
 
 ```bash
 git clone https://github.com/21Z121Z1/XDRemux.git
@@ -43,7 +43,7 @@ For development, invoke the CLI through Cargo:
 cargo run --locked -p xdremux-cli -- --help
 ```
 
-For the app, adapter, and relocatable package, use the [development guide](docs/development.en.md).
+For the Apple adapter and relocatable packages on macOS, Linux, and Windows, use the [development guide](docs/development.en.md).
 
 ## Convert one photo
 

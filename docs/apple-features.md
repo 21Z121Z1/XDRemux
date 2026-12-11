@@ -8,7 +8,7 @@ XDRemux 通过 Rust `xdremux` CLI 提供 Apple 编辑功能。Rust 负责产品�
 
 ## 可用范围与命令
 
-完整产品、App 和 Apple 适配器要求 Apple silicon（`arm64`）和 macOS 27 或更新版本。适配器不提供 Intel 构建，并在报告能力或执行操作前检查运行环境。
+完整产品和 Apple 适配器要求 Apple silicon（`arm64`）和 macOS 27 或更新版本。适配器不提供 Intel 构建，并在报告能力或执行操作前检查运行环境。
 
 可移植的 Rust 核心仍保留 Linux、Windows 和 macOS 测试。这些检查不能证明各平台均可使用 Apple 功能。即使系统和架构受支持，仍需验证具体 API、源资源、GPU 执行结果和最终文件。
 
@@ -60,7 +60,7 @@ XDRemux 将运动视频的每个展示帧解码为缩小的线性 BT.2020 图像
 
 ### 同一开关生成纹理风格
 
-`--apple-styles` 和 App 的「Apple 摄影风格」开关在同一次操作中生成纹理风格，不增加独立纹理选项。App 复用已有输出前会运行 `validate --apple-styles`。普通 HDR 输出不能通过这项检查。
+`--apple-styles` 在同一次操作中生成纹理风格，不增加独立纹理选项。使用 `validate --apple-styles` 检查摄影风格输出；普通 HDR 输出不能通过这项检查。
 
 纹理生成需要已在 macOS 27 测试的私有 Vision 和 CMImaging API。API 缺失或原生操作失败时，整个风格事务在发布前失败。
 
@@ -263,6 +263,6 @@ python3 scripts/apple/check_rust_cli_oppo_portrait.py
 
 完成检查要求 Rust 工作区及真实的 Rust 与适配器握手在 macOS 上通过。功能检查调用 Rust CLI，再检查原生消费端结果。结构和原生检查不能证明视觉等同或 Photos 设备验收。
 
-CLI 验收覆盖命令、媒体转换、与源文件匹配的资源契约和 Apple 适配器。App 集成属于独立范围。源数据模式的效果限制仍是产品取舍，Photos 交互式编辑需要单独证据。
+CLI 验收覆盖命令、媒体转换、与源文件匹配的资源契约和 Apple 适配器。源数据模式的效果限制仍是产品取舍，Photos 交互式编辑需要单独证据。
 
 `ReverseKey1Ensemble` 等研究模型属于训练资产，不是产品模式。详见[模型卡](../research/oppo_styles/models/ReverseKey1Ensemble.model-card.md)。
