@@ -200,7 +200,7 @@ The following options are available to both `convert` and `batch`.
 | `--apple-portrait-oppo` | Uses OPPO depth and available masks. Requires macOS ImageIO and Core Image. Effects are reduced. |
 | `--apple-styles` | Generates Photographic Styles and Texture Styles on macOS 27. Supports ProXDR stills and single-file `convert` for compatible Motion Photos with Apple output. |
 | `--apple-cinematic` | Generates pending Cinematic metadata for ordinary video on macOS 27. Experimental. |
-| `--focal-length-35mm MM` | Requires `--apple-cinematic`. Overrides automatic recorded-metadata or GeoCalib focal selection. |
+| `--focal-length-35mm MM` | Requires `--apple-cinematic`. Overrides automatic focal selection. |
 | `--cinematic-camera-estimate PATH` | `convert` only. Supplies explicit source-bound camera observations below explicit focal input and above automatic selection. |
 | `--aperture F` | Requires `--apple-cinematic`. Defaults to `2.8`. Supplies an assumed capture aperture. |
 
@@ -265,7 +265,7 @@ This profile generates no skin, teeth, or glasses masks and makes no Vision requ
 
 The profile still requires public ImageIO and Core Image APIs on macOS. It is not a Linux or Windows Portrait writer. Photos editing depends on the consumer and OS version.
 
-`--apple-portrait` requests the complete resource set with Vision semantics for supported ProXDR stills. Missing required OPPO depth or source data causes failure before publication.
+`--apple-portrait` requests the complete resource set with Vision semantics. It uses the OPPO Portrait capture data when present. For 4:3 and 3:4 ProXDR and ISO Gain Map stills without OPPO Portrait capture data, `convert` can use locally installed Depth Pro 2 weights. This route requires a recorded physical focal length, a valid HDR Gain Map, and a credible Vision foreground. Set `XDREMUX_DEPTHPRO2_PYTORCH` to the PyTorch launcher path to select that depth backend. [Depth Pro 2 installation](../model_adapters/depthpro2/README.en.md)
 
 ### Apple Styles on a Motion Photo
 
@@ -382,7 +382,7 @@ Import the pending MOV into Photos and enable Cinematic for native processing. T
 
 The command preserves encoded media without resizing or transcoding. AVFoundation decides whether discovered video candidates can be decoded. Batch results use kind `cinematic` and reserve unique MOV names.
 
-Both entry points choose focal input automatically: explicit `--focal-length-35mm MM`, then a fixed recorded 35mm-equivalent tag read by ExifTool, then the installed GeoCalib helper when the tag is absent or unknown. Physical focal length alone is insufficient. There is no default 24 mm substitution. Missing dependencies, conflicting metadata or rejected model observations fail before output publication. `--aperture F` remains a separate assumption with default 2.8. Either explicit parameter requires `--apple-cinematic`. See the [Cinematic envelope contract](cinematic.en.md) for admitted tags, limits and native verification.
+Both entry points use an explicit `--focal-length-35mm MM` or a fixed recorded 35mm-equivalent tag read by ExifTool. When the tag is absent or unknown, Rust can estimate the effective focal length with an installed model. Physical focal length alone is insufficient. Missing dependencies, conflicting metadata or rejected observations fail before output publication. `--aperture F` remains a separate assumption with default 2.8. Either explicit parameter requires `--apple-cinematic`. See the [Cinematic envelope contract](cinematic.en.md) for model selection, admitted tags and native verification.
 
 
 `convert --cinematic-camera-estimate camera.json` remains an explicit observation override above automatic selection. An explicit `--focal-length-35mm` takes priority. Normal use needs no JSON argument, and `batch` resolves each source independently. The [GeoCalib model adapter](../model_adapters/geocalib/README.en.md) requires one-time local setup and currently supports fixed-view SDR video. Rust owns admission and focal selection. It does not recover capture aperture, focus distance or unknown EIS crop, and low model uncertainty does not establish physical accuracy.

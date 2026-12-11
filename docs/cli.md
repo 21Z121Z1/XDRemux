@@ -190,7 +190,7 @@ Google 目标通过 LibLivePhoto 的 `plan → execute` 写入器输出一个自
 | `--apple-portrait-oppo` | 使用 OPPO 深度和已有有效蒙版，仍需 macOS ImageIO 与 Core Image，人像效果有所减少。 |
 | `--apple-styles` | 在 macOS 27 上为受支持的 ProXDR 照片生成摄影风格与纹理风格。单文件 `convert` 也可用于受支持的 Motion Photo 转 Apple 实况。 |
 | `--apple-cinematic` | 在 macOS 27 上为普通视频生成待处理的电影效果元数据，属于实验性功能。 |
-| `--focal-length-35mm MM` | 需要 `--apple-cinematic`，覆盖自动记录元数据或 GeoCalib 焦距选择。 |
+| `--focal-length-35mm MM` | 需要 `--apple-cinematic`，覆盖自动焦距选择。 |
 | `--cinematic-camera-estimate PATH` | 仅用于 `convert`。提供绑定源视频的显式相机观测，优先级低于显式焦距、高于自动选择。 |
 | `--aperture F` | 需要 `--apple-cinematic`，默认为 `2.8`，提供假定拍摄光圈。 |
 
@@ -255,7 +255,7 @@ OPPO 模式将源深度转换为视差，保留焦点元数据、光圈、Rust �
 
 此模式仍需 macOS 上公开的 ImageIO 和 Core Image API，不能在 Linux 或 Windows 上写入人像资源。Photos 编辑行为取决于消费端和系统版本。
 
-`--apple-portrait` 为受支持的 ProXDR 静态照片请求含 Vision 语义的完整资源集。缺少必需的 OPPO 深度或源数据时，在发布前失败。
+`--apple-portrait` 请求含 Vision 语义的完整资源集。源文件含有 OPPO 人像拍摄数据时，使用这些数据。对于没有 OPPO 人像拍摄数据的 4:3 和 3:4 ProXDR 或 ISO Gain Map 静态照片，`convert` 可使用本地安装的 Depth Pro 2 权重。此路径需要已记录的物理焦距、有效的 HDR Gain Map 和 Vision 检出的可信前景。将 `XDREMUX_DEPTHPRO2_PYTORCH` 设为 PyTorch 启动器路径即可选择该深度后端。[Depth Pro 2 安装方法](../model_adapters/depthpro2/README.md)
 
 ### Motion Photo 的 Apple 风格
 
@@ -372,7 +372,7 @@ xdremux batch --input-dir videos/ --output-dir converted/ --apple-cinematic --jo
 
 命令保留压缩媒体，不缩放或转码。候选视频能否解码由 AVFoundation 判断。批处理结果使用 `cinematic` 类型，并预留不冲突的 MOV 名称。
 
-两个入口都自动选择焦距：显式 `--focal-length-35mm MM` 优先，然后是 ExifTool 读取的固定 35mm 等效焦距，字段缺失或未知时调用已安装的 GeoCalib helper。只有物理焦距还不够，不再默认代入 24 mm。依赖缺失、元数据冲突或模型观测被拒绝时，在发布输出前失败。`--aperture F` 仍是独立假设，默认为 2.8。显式传入任一参数都需要 `--apple-cinematic`。支持的标签、限制和原生验证见 [Cinematic 元数据封装约定](cinematic.md)。
+两个入口都优先使用显式 `--focal-length-35mm MM`，其次是 ExifTool 读取的固定 35mm 等效焦距。字段缺失或未知时，Rust 可使用已安装的模型估计有效焦距。仅有物理焦距不足以生成输出。依赖缺失、元数据冲突或观测被拒绝时，在发布前失败。`--aperture F` 仍是独立假设，默认为 2.8。显式传入任一参数都需要 `--apple-cinematic`。模型选择、支持的标签和原生验证见 [Cinematic 元数据封装约定](cinematic.md)。
 
 
 `convert --cinematic-camera-estimate camera.json` 保留为高于自动选择的显式观测输入，显式 `--focal-length-35mm` 优先。正常使用不需要 JSON 参数，`batch` 会逐个解析输入。[GeoCalib 模型适配器](../model_adapters/geocalib/README.md) 需要一次性本地安装，目前支持固定视角 SDR 视频。准入和焦距选择由 Rust 持有。它不能恢复拍摄光圈、对焦距离或未知 EIS 裁切；模型不确定度较低也不等于物理精度已验证。

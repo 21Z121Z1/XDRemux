@@ -16,7 +16,7 @@ xdremux convert --input ordinary.mp4 --output pending.mov --apple-cinematic
 
 当前实现需要 macOS 27 或更新版本、macOS 27 SDK 构建及可用的 Apple 推理资源。它还需要[原生适配器](../Sources/XDCinematicNative/cinematic_envelope.m)使用的 Portrait/Cinematic 私有方法。适配器在调用每个必要的私有 Objective-C 方法前检查其类型编码。方法、SDK、系统或资源不受支持时，命令会失败。旧 SDK 构建保留其他适配器操作，但会在推理前拒绝 Cinematic 生成。
 
-`convert` 和 `batch` 都会自动选择焦距输入。显式 `--focal-length-35mm MM` 优先；否则 Rust 通过 ExifTool 读取固定的已记录 35mm 等效焦距，没有已知值时运行已安装的 GeoCalib helper。不再默认填入 24 mm。只有主资源上明确的等效焦距标签合格：EXIF/XMP `FocalLengthIn35mmFormat` 和 QuickTime `camera.focal_length.35mm_equivalent`。物理 `FocalLength`、镜头名称、合成字段和嵌入缩略图信息不合格。EXIF 零值表示未知。多个已知值须在 0.001 mm 内一致；格式错误或冲突会失败，需显式指定焦距。
+`convert` 和 `batch` 都会自动选择焦距输入。显式 `--focal-length-35mm MM` 优先。否则，Rust 通过 ExifTool 读取固定的已记录 35mm 等效焦距。只接受主资源的 EXIF/XMP `FocalLengthIn35mmFormat` 和 QuickTime `camera.focal_length.35mm_equivalent` 标签。物理 `FocalLength`、镜头名称、合成字段和嵌入缩略图信息不合格。EXIF 零值表示未知。多个已知值须在 0.001 mm 内一致。格式错误或冲突时，需显式指定焦距。
 
 接受已记录焦距前，Rust 还要求 ExifTool 确认主资源恰好有一条视频轨道。`VideoKeys` 是元数据命名空间，不标识所属轨道，而原生 adapter 处理第一条视频轨道。因此，多视频轨或轨道事实缺失时，会在模型或原生执行前拒绝已记录元数据选择；焦距值一致也不能证明轨道绑定。显式焦距输入绕过此检查。没有已知记录值时，保留现有的 GeoCalib 回退路径。
 
@@ -24,7 +24,9 @@ xdremux convert --input ordinary.mp4 --output pending.mov --apple-cinematic
 
 GeoCalib 独立估计五个采样帧，再拟合共享固定视角相机。Rust 在原生生成前检查来源、源哈希、不确定度和跨帧一致性。依赖缺失、模型错误或估计被拒绝时会失败，不发布 MOV，也不代入猜测焦距。首版模型路径支持正方形像素的固定视角 SDR 视频，不估计变焦时间线。批量处理中每个输入独立解析。仅供 `convert` 的 `--cinematic-camera-estimate camera.json` 仍是高于自动元数据/模型选择的显式源绑定观测；显式焦距优先级更高，且此时不读取 JSON。
 
-安装 ExifTool；需要模型回退时，再安装 FFmpeg/FFprobe 和 [GeoCalib helper](../model_adapters/geocalib/README.md)。Rust 从 Apple adapter 同目录或 `PATH` 查找 helper；`XDREMUX_EXIFTOOL` 和 `XDREMUX_GEOCALIB` 可指定可执行文件路径。runtime 将 ExifTool 限时 30 秒、GeoCalib 限时 600 秒、stdout/JSON 限为 1 MiB、诊断限为 64 KiB。结束或失败时终止所持进程组并回收子进程。正常命令不需要手工生成 JSON。`convert` 输出的 `focal-length-source` 为 `explicit`、`recorded-metadata`、`geocalib` 或 `camera-estimate`。
+安装 ExifTool。使用 GeoCalib 时还需安装 FFmpeg/FFprobe 和 [GeoCalib helper](../model_adapters/geocalib/README.md)。在模型步骤中，`XDREMUX_DEPTHPRO2` 可显式指定已安装的 Depth Pro 2 启动器。否则，Rust 按顺序从 `XDREMUX_GEOCALIB`、Apple 适配器同目录和 `PATH` 查找 GeoCalib。GeoCalib 不可用时，Rust 可使用同目录的 Depth Pro 2 启动器或已安装且取得许可的 Core ML 视场模型。这些观测用于估计有效视场。[Depth Pro 2 指南](../model_adapters/depthpro2/README.md)列出所需模型。
+
+可用 `XDREMUX_EXIFTOOL` 指定 ExifTool 可执行文件。ExifTool 限时 30 秒，模型启动器进程限时 600 秒，stdout/JSON 限为 1 MiB，诊断限为 64 KiB。运行结束或失败时回收所持进程。`convert` 输出的 `focal-length-source` 为 `explicit`、`recorded-metadata`、`geocalib`、`depthpro2` 或 `camera-estimate`。
 
 ### 已记录的兼容性结果
 

@@ -596,6 +596,18 @@ impl PortableRuntime {
         timing.mark("input_staging");
 
         let adapter = apple_adapter::AppleAdapterClient::new(executable.as_ref().to_path_buf());
+        if profile == ApplePortraitSemanticProfile::Complete
+            && oppo_portrait::is_depthpro2_portrait_source(source)
+        {
+            return oppo_portrait::convert_depthpro2_apple_portrait_file(
+                self,
+                &adapter,
+                source,
+                &input_path,
+                output,
+                staging.path(),
+            );
+        }
         let source_image_path = staging.path().join("source-image.jpg");
         let carrier_path = staging.path().join("carrier.heic");
         let preflight = oppo_portrait::prepare_staged_apple_portrait_source(
