@@ -22,7 +22,7 @@ Specify a separate output path to retain the ProXDR source. Omitting `--output` 
 
 The package smoke test covers Motion Photo and standard HDR conversion, pair validation, and unchanged inputs. Apple editing features still require their documented SDK, OS, frameworks, and hardware. Styles, Texture, and Cinematic require macOS 27 and separate native evidence.
 
-A successful build or package test does not establish private API availability, native processing, interactive Photos editing, or app acceptance.
+A successful build or package test does not establish private API availability, native processing, or interactive Photos editing.
 
 ### Select a language
 
@@ -60,7 +60,7 @@ The binaries have ad-hoc signatures. They do not have Developer ID signatures or
 
 包冒烟测试覆盖 Motion Photo、标准 HDR 转换、文件对验证及输入不变检查。Apple 编辑功能仍需文档规定的 SDK、系统、框架和硬件。摄影风格、纹理风格及电影效果需要 macOS 27 和独立原生证据。
 
-构建或包测试通过，不证明私有 API 可用、原生处理成功、Photos 交互编辑或 App 验收通过。
+构建或包测试通过，不证明私有 API 可用、原生处理成功或 Photos 交互编辑通过。
 
 ### 选择语言
 

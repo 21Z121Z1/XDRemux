@@ -230,7 +230,7 @@ PVT 选项只影响 Motion Photo 项。混合批次中的静态照片保持原�
 
 复用要求来源记录和请求容器匹配。已有文件对或来源无关的有效包不能满足 PVT 请求。`convert`、`batch` 和 `categorize` 不把已有 PVT 或包内成员视为输入资产。
 
-目录扫描跳过 PVT 目录。输出和检查点写入拒绝包内目标，也拒绝通过路径别名写入。App 提供相同选项并交给 Rust 创建；仅结构有效不足以接管已有包。
+目录扫描跳过 PVT 目录。输出和检查点写入拒绝包内目标，也拒绝通过路径别名写入。
 
 包生成和验证不证明 Photos 导入或动态墙纸可用，详见 [Live Photo 集成](liblivephoto-integration.md)。
 
@@ -314,7 +314,7 @@ Google 目标逐项拒绝 ProXDR 静态照片、JPEG/HEIC 格式不匹配及无�
 xdremux categorize --input photo_dump/ --output-dir categorized/ --dry-run --json
 ```
 
-JSON 预览包含 `plan_id`。正式复制时对相同的输入和目标传入 `--require-plan ID`，来源、布局或计划变化时会在复制前报错。App 会验证计划，并在输入或目标变化时清除旧预览。
+JSON 预览包含 `plan_id`。正式复制时对相同的输入和目标传入 `--require-plan ID`，来源、布局或计划变化时会在复制前报错。
 
 `--input PATH` 至少提供一次，可以重复。`--output-dir DIR` 必填。输入目录递归扫描，`--dry-run` 只报告计划，不发布文件，`--json` 输出结构化回执。
 
@@ -353,7 +353,7 @@ xdremux validate capture.pvt --json
 
 PVT 验证还检查 XML plist 的字符串版本及无歧义的普通成员文件。成员缺失、嵌套、符号链接、重复或损坏时拒绝验证，且不改变文件。这是结构验证，不是 Photos 导入验证。
 
-`validate STYLES_OUTPUT --apple-styles` 额外要求在 macOS 27 上完成摄影风格与纹理风格原生回读。App 在跳过已有静态摄影风格输出前执行此检查。遇到已有实况文件对或 PVT 时会要求选择新路径。普通 HDR 文件不能通过这项功能检查。
+`validate STYLES_OUTPUT --apple-styles` 额外要求在 macOS 27 上完成摄影风格与纹理风格原生回读。普通 HDR 文件不能通过这项功能检查。
 
 ## macOS 电影效果视频
 

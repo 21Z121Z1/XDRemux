@@ -20,7 +20,7 @@
 | --- | --- |
 | [架构说明](architecture.md) | 实现模块和媒体约定。 |
 | [双层 HDR 转换](dual-layer-hdr.md) | 支持的源文件与输出、保留的源信息、未完成事项。 |
-| [开发与构建](development.md) | Rust 工作区、Apple 适配器、App 和打包。 |
+| [开发与构建](development.md) | Rust 工作区、Apple 适配器和打包。 |
 | [测试政策](quality/testing.md) | 必需证据及各类测试的证明边界。 |
 | [回归与样本检查](quality/evals.md) | 可复用检查和真实文件验证。 |
 | [输出政策](quality/logging.md) | 标准输出、标准错误、JSON 和错误信息。 |
@@ -57,5 +57,6 @@
 | HDR Log 多样本检查，2026 年 10 月 14 日 | [验证记录](validation/20261014-hdr-log-multisample.md)。 |
 | HDR Log 缩略图检查，2026 年 10 月 14 日 | [验证记录](validation/20261014-hdr-log-thumbnail.md)。 |
 | 1.4 版本 | [发布记录](releases/v1.4.md)。 |
+| 1.5 版本 | [发布记录](releases/v1.5.md)。 |
 
 当前行为以当前参考文档为准。阅读旧结果时，保留历史路径、数值和结论的原有含义。
