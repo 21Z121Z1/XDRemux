@@ -2,17 +2,37 @@
 """Assemble, relocate, and audit the macOS package's complete Mach-O closure."""
 from __future__ import annotations
 import argparse
-import gzip
-import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import posixpath
-import re
 import shutil
-import subprocess
-import tarfile
+
+if __package__:
+    from .common import (
+        archive_tar_gz as archive,
+        call,
+        extract_tar_gz as extract_archive,
+        output,
+        rust_metadata as _rust_metadata,
+        sha256,
+        stage_native_licenses_and_sources,
+        stage_project_licenses,
+        stage_rust_dependency_licenses,
+    )
+else:
+    from common import (
+        archive_tar_gz as archive,
+        call,
+        extract_tar_gz as extract_archive,
+        output,
+        rust_metadata as _rust_metadata,
+        sha256,
+        stage_native_licenses_and_sources,
+        stage_project_licenses,
+        stage_rust_dependency_licenses,
+    )
 
 LOAD_COMMANDS = {"LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB", "LC_LOAD_UPWARD_DYLIB", "LC_LAZY_LOAD_DYLIB"}
 LIBRARIES = ("libheif.", "libde265.", "libx265.", "libsharpyuv.")
@@ -25,104 +45,10 @@ def require_native_host(arch: str) -> None:
             or not version.isdecimal() or int(version) < int(MINIMUM_MACOS.split(".")[0])):
         raise ValueError("Product packaging requires native arm64 on macOS 27 or later")
 
-def output(*args: object) -> str:
-    return subprocess.check_output([str(arg) for arg in args], text=True)
-
-def call(*args: object) -> None:
-    subprocess.run([str(arg) for arg in args], check=True)
-
-def sha256(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-def stage_project_licenses(package: Path, head: str, checkout: Path) -> None:
-    """Include the project's license and immutable source location in an exported package."""
-    if re.fullmatch(r"[0-9a-f]{40}", head) is None:
-        raise ValueError("Product source revision must be an exact 40-character Git SHA")
-    destination = package / "share/licenses/xdremux"
-    destination.mkdir(parents=True, exist_ok=True)
-    for name in ("LICENSE", "LICENSING.md", "LICENSING.zh-CN.md"):
-        shutil.copy2(checkout / name, destination / name)
-    (package / "CORRESPONDING_SOURCE.md").write_text(
-        "# Corresponding source for XDRemux\n\n"
-        f"Product source revision: `{head}`\n\n"
-        f"Repository source snapshot: https://github.com/21Z121Z1/XDRemux/tree/{head}\n\n"
-        "Build scripts, Rust workspace, Swift adapter source, Cargo.lock, and dependency "
-        "declarations live in that snapshot. See `docs/development.en.md` and "
-        "`scripts/distribution/` in that exact revision.\n\n"
-        "The matching native dependency source archives are in `share/sources/`, "
-        "with license notices under `share/licenses/`. Cargo dependency versions "
-        "and source identities are recorded in `share/licenses/rust-dependencies.json`. "
-        "The source archive is not a claim of patent or Apple SDK rights.\n"
-    )
-
 
 def rust_metadata(checkout: Path) -> dict:
-    return json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--locked", "--format-version", "1",
-         "--filter-platform", "aarch64-apple-darwin"],
-        cwd=checkout, text=True,
-    ))
+    return _rust_metadata(checkout, "aarch64-apple-darwin")
 
-
-def stage_rust_dependency_licenses(package: Path, metadata: dict) -> list[dict]:
-    """Preserve resolved Rust dependencies' original license texts and identities."""
-    resolved = {node["id"] for node in metadata["resolve"]["nodes"]}
-    destination = package / "share/licenses/rust"
-    destination.mkdir(parents=True, exist_ok=True)
-    records = []
-    packages = sorted(
-        (entry for entry in metadata["packages"]
-         if entry["id"] in resolved and entry.get("source") is not None),
-        key=lambda entry: (entry["name"], entry["version"], entry["id"]),
-    )
-    for entry in packages:
-        origin = Path(entry["manifest_path"]).parent
-        candidates = {
-            file for file in origin.iterdir()
-            if file.is_file() and file.name.upper().startswith(
-                ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT", "PATENTS")
-            )
-        }
-        if entry.get("license_file"):
-            specified = origin / entry["license_file"]
-            if specified.is_file():
-                candidates.add(specified)
-        # Git workspace crates (e.g. LibLivePhoto) can inherit a repository-root
-        # license without storing a second copy beside the individual crate.
-        if not candidates and entry["source"].startswith("git+"):
-            for ancestor in origin.parents:
-                if ancestor.name == "checkouts":
-                    break
-                if (ancestor / "Cargo.toml").is_file() and (ancestor / "crates").is_dir():
-                    candidates.update(
-                        file for file in ancestor.iterdir()
-                        if file.is_file() and file.name.upper().startswith(
-                            ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT", "PATENTS")
-                        )
-                    )
-                    if candidates:
-                        break
-        if not candidates:
-            raise ValueError(f"No Rust dependency license text: {entry['name']} {entry['version']}")
-        target = destination / f"{entry['name']}-{entry['version']}"
-        target.mkdir()
-        notices = []
-        for file in sorted(candidates):
-            filename = file.name
-            if (target / filename).exists():
-                raise ValueError(f"Duplicate Rust license filename: {entry['name']} {filename}")
-            shutil.copy2(file, target / filename)
-            notices.append({"file": filename, "sha256": sha256(target / filename)})
-        records.append({
-            "name": entry["name"], "version": entry["version"],
-            "license": entry.get("license"), "source": entry["source"],
-            "notices": notices,
-        })
-    (package / "share/licenses/rust-dependencies.json").write_text(
-        json.dumps({"schema_version": 1, "packages": records}, indent=2) + "\n"
-    )
-    return records
 
 
 def system_reference(value: str) -> bool:
@@ -244,17 +170,7 @@ def stage(args: argparse.Namespace) -> None:
             if not system_reference(rpath):
                 call("/usr/bin/install_name_tool", "-delete_rpath", rpath, destination)
         call("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", destination)
-    manifest = json.loads((args.native / "native-dependencies.json").read_text())
-    for name in manifest["packages"]:
-        destination = package / "share/licenses" / name
-        destination.mkdir()
-        licenses = [path for path in (args.native / "src" / name).iterdir() if path.is_file() and (path.name.startswith(("COPYING", "LICENSE")) or path.name in ("PATENTS", "AUTHORS"))]
-        if not licenses:
-            raise ValueError(f"No upstream license text found: {name}")
-        for path in licenses:
-            shutil.copy2(path, destination / path.name)
-    for path in (args.native / "sources").iterdir():
-        shutil.copy2(path, package / "share/sources" / path.name)
+    manifest = stage_native_licenses_and_sources(package, args.native)
     checkout = Path(__file__).resolve().parents[2]
     stage_project_licenses(package, args.head, checkout)
     rust_dependencies = stage_rust_dependency_licenses(package, rust_metadata(checkout))
@@ -269,47 +185,6 @@ def stage(args: argparse.Namespace) -> None:
     report["head"] = args.head
     (package.parent / f"{package.name}-linkage.json").write_text(json.dumps(report, indent=2) + "\n")
 
-def archive(package: Path, destination: Path, epoch: int) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with destination.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=epoch) as compressed:
-        with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as tar:
-            for path in [package, *sorted(package.rglob("*"))]:
-                info = tar.gettarinfo(str(path), arcname=path.relative_to(package.parent).as_posix())
-                if not (info.isfile() or info.isdir()):
-                    raise ValueError(f"Only ordinary files/directories belong in the package: {path}")
-                info.uid = info.gid = 0
-                info.uname = info.gname = ""
-                info.mtime = epoch
-                info.pax_headers = {}
-                if info.isfile():
-                    with path.open("rb") as stream:
-                        tar.addfile(info, stream)
-                else:
-                    tar.addfile(info)
-    destination.with_suffix(destination.suffix + ".sha256").write_text(f"{sha256(destination)}  {destination.name}\n")
-
-def extract_archive(source: Path, destination: Path) -> Path:
-    """Extract a single ordinary package tree into a new directory."""
-    if destination.exists():
-        raise ValueError(f"Refusing to reuse extraction directory: {destination}")
-    with tarfile.open(source) as package:
-        members = package.getmembers()
-        names = set()
-        roots = set()
-        for member in members:
-            path = Path(member.name)
-            if path.is_absolute() or ".." in path.parts or not path.parts:
-                raise ValueError(f"Unsafe archive path: {member.name}")
-            identity = path.as_posix().casefold()
-            if not (member.isfile() or member.isdir()) or identity in names:
-                raise ValueError(f"Unsupported or duplicate archive member: {member.name}")
-            names.add(identity)
-            roots.add(path.parts[0])
-        if len(roots) != 1:
-            raise ValueError("Archive must contain one package tree")
-        destination.mkdir(parents=True)
-        package.extractall(destination, members=members, filter="data")
-    return destination / roots.pop()
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
