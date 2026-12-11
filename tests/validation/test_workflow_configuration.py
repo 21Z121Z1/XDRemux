@@ -174,6 +174,8 @@ class WorkflowConfigurationTests(unittest.TestCase):
             # One reusable research-evidence workflow, not a product gate or
             # another per-hypothesis writer. Historical one-shot workflows stay out.
             "research.yml",
+            # One reusable Draft Release workflow for tagged or manually dispatched releases.
+            "release.yml",
         }
         actual = {path.name for path in WORKFLOW_ROOT.glob("*.yml")}
         self.assertEqual(actual, expected,
@@ -211,7 +213,10 @@ class WorkflowConfigurationTests(unittest.TestCase):
     def test_manual_selection_only_accepts_supported_jobs_and_defaults_to_all(self):
         for name, field, supported in (
             ("research.yml", "job", RESEARCH),
-            ("rust-cli-core.yml", "target", ("ubuntu-latest", "macos-latest", "windows-latest", "macos-package")),
+            ("rust-cli-core.yml", "target", (
+                "ubuntu-latest", "macos-latest", "windows-latest",
+                "linux-package", "windows-package", "macos-package",
+            )),
         ):
             with self.subTest(workflow=name):
                 workflow = self.workflow(name)
@@ -437,6 +442,38 @@ class WorkflowConfigurationTests(unittest.TestCase):
         gate_step = workflow.split("- name: Run exact-HEAD completion gate", 1)[1].split("- name:", 1)[0]
         self.assertIn("XDREMUX_DERIVED_DATA:", gate_step)
         self.assertIn("runner.temp", gate_step)
+
+    def test_portable_packages_run_relocated_smoke_before_upload(self) -> None:
+        workflow = self.workflow("rust-cli-core.yml")
+        linux_job = workflow.split("  linux-package:\n", 1)[1].split("\n  windows-package:\n", 1)[0]
+        windows_job = workflow.split("  windows-package:\n", 1)[1].split("\n  macos-package:\n", 1)[0]
+        self.assertIn("scripts/distribution/linux.py build-native --arch x86_64", linux_job)
+        self.assertIn("scripts/distribution/linux.py archive", linux_job)
+        self.assertIn("scripts/distribution/linux.py smoke", linux_job)
+        self.assertLess(linux_job.index("scripts/distribution/linux.py smoke"), linux_job.index("actions/upload-artifact@"))
+        self.assertIn("scripts/distribution/windows.py build-native --arch x86_64", windows_job)
+        self.assertIn("scripts/distribution/windows.py archive", windows_job)
+        self.assertIn("scripts/distribution/windows.py smoke", windows_job)
+        self.assertLess(windows_job.index("scripts/distribution/windows.py smoke"), windows_job.index("actions/upload-artifact@"))
+        for job in (linux_job, windows_job):
+            self.assertNotIn("continue-on-error", job)
+            self.assertNotIn("|| true", job)
+
+    def test_release_workflow_is_exact_head_draft_only_and_verified(self) -> None:
+        workflow = self.workflow("release.yml")
+        self.assertIn("permissions:\n  contents: read", workflow)
+        self.assertIn("scripts/distribution/release.py validate-tag", workflow)
+        self.assertIn("scripts/distribution/release.py verify-smoke", workflow)
+        self.assertIn("scripts/distribution/linux.py smoke", workflow)
+        self.assertIn("scripts/distribution/windows.py smoke", workflow)
+        self.assertIn("scripts/distribution/smoke_macos.py", workflow)
+        self.assertIn("ref: ${{ env.EXPECTED_HEAD }}", workflow)
+        self.assertIn('test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"', workflow)
+        self.assertIn("--draft", workflow)
+        self.assertIn("Refusing to modify an already-published release", workflow)
+        self.assertNotIn("continue-on-error", workflow)
+        self.assertNotIn("|| true", workflow)
+        self.assertNotIn("pull_request_target", workflow)
 
 
 if __name__ == "__main__":
