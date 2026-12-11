@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -29,6 +30,7 @@ private struct AdapterRequest: Decodable {
     let makerAppleIntegerDictionaries: [String: [String: Int64]]?
     let edgePreserveUpsample: EdgePreserveUpsampleRequest?
     let renderL8: RenderL8Request?
+    let portraitCarrierPath: String?
     let metadataSourcePath: String?
     let lossyQuality: Double?
     let primaryMetadataXMPPath: String?
@@ -48,6 +50,7 @@ private struct AdapterRequest: Decodable {
         case makerAppleIntegerDictionaries = "maker_apple_integer_dictionaries"
         case edgePreserveUpsample = "edge_preserve_upsample"
         case renderL8 = "render_l8"
+        case portraitCarrierPath = "portrait_carrier_path"
         case metadataSourcePath = "metadata_source_path"
         case lossyQuality = "lossy_quality"
         case primaryMetadataXMPPath = "primary_metadata_xmp_path"
@@ -645,7 +648,7 @@ private func imageIOEncodeSourceImage(
     inputPath: String,
     outputPath: String,
     lossyQuality: Double
-) throws {
+) {
     guard lossyQuality.isFinite, (0.0...1.0).contains(lossyQuality) else {
         fail("imageio-encode-source-image requires lossy_quality from 0 through 1")
     }
@@ -946,6 +949,24 @@ private func encodedResponse(for input: Data) throws -> Data {
               let roles = request.roles, !roles.isEmpty else {
             fail("vision-semantic-mattes requires input_path, output_path, and roles")
         }
+        let carrierWork = DispatchGroup()
+        if let carrierPath = request.portraitCarrierPath {
+            guard !carrierPath.isEmpty, let quality = request.lossyQuality else {
+                fail("portrait_carrier_path requires an output path and lossy_quality")
+            }
+            // The source JPEG is immutable. ImageIO creates its own source
+            // and destination while Vision reads the same photo.
+            DispatchQueue.global(qos: .userInitiated).async(group: carrierWork) {
+                autoreleasepool {
+                    imageIOEncodeSourceImage(
+                        inputPath: inputPath,
+                        outputPath: carrierPath,
+                        lossyQuality: quality
+                    )
+                }
+            }
+        }
+        defer { carrierWork.wait() }
         response = AdapterResponse(
             schemaVersion: schemaVersion,
             capabilities: nil,
@@ -1047,7 +1068,7 @@ private func encodedResponse(for input: Data) throws -> Data {
               let lossyQuality = request.lossyQuality else {
             fail("imageio-encode-source-image requires input_path, output_path, and lossy_quality")
         }
-        try imageIOEncodeSourceImage(
+        imageIOEncodeSourceImage(
             inputPath: inputPath,
             outputPath: outputPath,
             lossyQuality: lossyQuality
