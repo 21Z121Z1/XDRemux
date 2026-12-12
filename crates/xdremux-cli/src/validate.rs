@@ -485,7 +485,6 @@ fn run_portrait_validation(
     let outcome = validate_portable_portrait_file(&arguments.input)
         .map_err(|e| e.to_string())
         .and_then(|report| {
-            let mut evidence = VerificationEvidenceClass::PortableStructural;
             let use_apple = match arguments.inference_backend {
                 InferenceBackendPreference::Portable => false,
                 InferenceBackendPreference::Apple => {
@@ -524,10 +523,10 @@ fn run_portrait_validation(
                             report.has_hdr_gain_map
                         ));
                     }
-                    evidence = VerificationEvidenceClass::NativeFramework;
+                    return Ok((report, VerificationEvidenceClass::NativeFramework));
                 }
             }
-            Ok((report, evidence))
+            Ok((report, VerificationEvidenceClass::PortableStructural))
         });
 
     match outcome {

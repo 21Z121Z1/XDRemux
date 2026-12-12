@@ -264,6 +264,7 @@ impl ProductConversionArgs {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn has_portable_override(&self) -> bool {
         self.models_dir.is_some()
             || self.allow_research_models

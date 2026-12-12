@@ -1,9 +1,11 @@
 use crate::{Result, RuntimeError};
 use ruzstd::decoding::StreamingDecoder;
 use std::io::Read;
+#[cfg(any(target_os = "macos", test))]
+use xdremux_container::extract_oppo_portrait_source;
 use xdremux_container::{
-    extract_oppo_portrait_source, parse_oppo_portrait_depth, select_oppo_portrait_focus,
-    OppoPortraitConfig, OppoPortraitDepth, OppoPortraitFocusRegion, OppoPortraitFocusSelection,
+    parse_oppo_portrait_depth, select_oppo_portrait_focus, OppoPortraitConfig, OppoPortraitDepth,
+    OppoPortraitFocusRegion, OppoPortraitFocusSelection,
 };
 use xdremux_engine::{
     build_apple_portrait_disparity, build_apple_portrait_disparity_payload,
