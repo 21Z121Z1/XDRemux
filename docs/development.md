@@ -27,6 +27,7 @@ CLI 将任务交给运行时。运行时根据引擎生成的计划，调用输�
 | Crate | 职责 |
 | --- | --- |
 | `xdremux-cli` | 公开命令及其用户可见行为。 |
+| `xdremux-infer` | 跨平台 ONNX Runtime 辅助二进制，向 `xdremux-runtime` 返回有界模型观测（蒙版、度量深度、人脸、关键点、手部与场景得分）。 |
 | `xdremux-runtime` | 文件系统操作、输出发布、批处理执行、恢复和平台能力协调。 |
 | `xdremux-engine` | 用户意图、源信息、确定性策略、能力要求和转换计划。 |
 | `xdremux-source` 与 `xdremux-classification` | 输入检查、资产身份和分类。 |
@@ -65,7 +66,7 @@ Swift package 对外提供一个可执行产品 `xdremux-apple-adapter`，其 Sw
 
 完整 macOS 产品面向 Apple silicon（`arm64`）和 macOS 27 或更新版本。Swift package 和 macOS 产品归档使用 macOS 27.0 部署目标。适配器在报告能力前拒绝不支持的主机。
 
-[`rust-cli-core.yml`](../.github/workflows/rust-cli-core.yml) 工作流在保留可移植 Rust 核心测试的同时，分别构建并测试 macOS（`xcode-27` 上的 `arm64`）、Linux（`ubuntu-latest` 上的 `x86_64`）和 Windows（`windows-latest` 上的 `x86_64`）可迁移压缩包。专用的 [`release.yml`](../.github/workflows/release.yml) 工作流复用 [`scripts/distribution/`](../scripts/distribution/) 脚本生成带版本号的归档，并创建或更新 GitHub Draft Release。
+[`rust-cli-core.yml`](../.github/workflows/rust-cli-core.yml) 工作流在保留可移植 Rust 核心与 `xdremux-infer` 测试的同时，分别构建并测试 macOS（`xcode-27` 上的 `arm64`）、Linux（`ubuntu-latest` 上的 `x86_64`）和 Windows（`windows-latest` 上的 `x86_64`）可迁移压缩包。专用的 [`release.yml`](../.github/workflows/release.yml) 工作流复用 [`scripts/distribution/`](../scripts/distribution/) 脚本生成带版本号的归档，并创建或更新 GitHub Draft Release。可移植检查建立的是 `portable-structural` 证据；macOS 原生框架检查与实机 Apple Photos 验收仍是独立证据级别。
 
 每个压缩包包含：
 
@@ -105,7 +106,8 @@ python -m unittest tests.test_apple_reverse_key1_training
 
 | 路径 | 用途 |
 | --- | --- |
-| `crates/` | Rust 产品实现与 Rust 测试。 |
+| `crates/` | Rust 产品实现、跨平台 `xdremux-infer` 辅助程序与 Rust 测试。 |
+| `models/` | 本地 ONNX 清单示例（`manifest.example.json`），记录模型角色、许可与研究用途显式准入字段。 |
 | `Sources/XDRemuxAppleAdapter/` | 运行时调用的 Swift Apple 框架适配器。 |
 | `Sources/XDCinematicNative/` 与 `Sources/XDTextureNative/` | 适配器使用的原生操作。 |
 | `model_adapters/` | 向 Rust 返回观测的本地模型原语。 |

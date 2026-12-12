@@ -14,8 +14,8 @@ The portable Rust core retains Linux, Windows, and macOS tests. These checks do 
 
 | `convert` or `batch` option | Requested result |
 | --- | --- |
-| `--apple-styles` | Photographic Styles and Texture Styles for supported ProXDR stills and Apple Live Photo output. |
-| `--apple-portrait` | Apple Portrait with the complete semantic resource set. |
+| `--apple-styles` | Photographic Styles and Texture Styles for HDR Gain Map stills (macOS Apple adapter or cross-platform `--inference-backend portable`), plus macOS Apple Live Photo output. |
+| `--apple-portrait` | Apple Portrait with the complete 5-matte semantic resource set, supporting OPPO Portrait HEIC and arbitrary HDR or pure SDR stills via `--inference-backend portable` (pure SDR never fabricates an HDR Gain Map). |
 | `--apple-portrait-oppo` | Apple Portrait from OPPO depth and available source masks, without Vision. |
 | `--apple-cinematic` | Experimental pending Cinematic metadata for ordinary video. See the [Cinematic guide](cinematic.en.md). |
 
@@ -253,13 +253,22 @@ Ordinary Motion Photo to Live Photo conversion belongs to Rust and does not use 
 
 Product compatibility decisions remain in Rust. These include source-resource requirements, conflicts with OPPO-compatible output, and publication rules for supported requests. Extending the adapter protocol must not move these decisions into the adapter.
 
+## Cross-platform Apple-SPI-free inference (`--inference-backend portable`)
+
+On Linux, Windows, and macOS without Apple SPI, `--inference-backend portable` (or `auto` when `xdremux-apple-adapter` is absent) executes still-photo Apple Portrait, Photographic Styles, and Texture Styles entirely through the portable Rust stack plus the local `xdremux-infer` ONNX Runtime helper binary:
+
+- **Portrait (`--apple-portrait`)**: Supports both OPPO Portrait HEIC (`src.image` + zstd `rear.depth`, retaining unblurred primary, HDR Gain Map, captured depth, and priors) and arbitrary ordinary still photos (ProXDR HEIC, ISO HDR HEIC, Ultra HDR JPEG, pure SDR HEIC, and pure SDR JPEG). Pure SDR inputs stay pure SDR and never fabricate an HDR Gain Map. Focus follows the deterministic 5-tier priority: `--focus-point X,Y`, EXIF `SubjectArea`, primary detected face, person-mask centroid, then center fallback.
+- **Photographic Styles and clean-room Texture Styles (`--apple-styles`)**: Strictly requires an HDR Gain Map still (ProXDR HEIC, ISO HDR HEIC, or Ultra HDR JPEG); pure SDR stills are explicitly rejected. The Linear Thumbnail is encoded in-process as 10-bit 4:2:0 Main10 HEVC (`libheif` + multi-lib `x265`), SmartStyle tag 84 and Texture tag 25 (`0x00202000`) are written by pure-Rust EXIF MakerApple patching, and Texture Styles computes all 3-group `imageStats` (`Mattify`, `UnderEyeBrightening`, `SkinSmoothingStandalone`), 13 semantic auxiliary masks, per-person instances, and version-3 plist using clean-room analytical Rust code with no copied vendor binary tables. Live Photo dynamic Styles remain macOS-adapter only.
+- **Model licensing and research-only opt-in**: Local weights are described in `models.json` and inspected offline with `xdremux models list` and `xdremux models verify` (prepared via `scripts/distribution/prepare_models.py`; conversions never download models). Default `standard` and `high-quality` profiles use commercially safe open weights (Apache-2.0 / MIT / GPL-3.0), including Apache-2.0 SAM/MobileSAM/SAM 2.1 Tiny prompting for teeth/glasses plus a clean-room Rust teeth fallback. User-supplied Depth Pro 2 (`kind: "depth_pro_2"`, `research_only: true`) is disabled by default and admitted only when `--allow-research-models` is explicitly passed for non-commercial research use.
+- **Evidence distinction**: Pure-Rust validation (`validate --apple-portrait` / `validate --apple-styles --inference-backend portable`) emits `evidence_class: "portable-structural"`. On macOS 27, ImageIO, `XDStylesNative`, and `XDTextureNative` readback establish `native-framework` evidence. Neither class substitutes for interactive Apple Photos editing, save, and reopen evidence on a real device.
+
 ## Validation and acceptance
 
 | Evidence class | What it establishes |
 | --- | --- |
-| Structural | Expected HEIF/MOV resources and metadata exist and can be parsed. |
-| Native framework | The tested Apple framework accepts or exposes the expected resources on that host. |
-| Device | The recorded operation works on a specific device and Apple Photos version. |
+| `portable-structural` | Expected HEIF/MOV resources, MakerApple tags, Focus XMP, and clean-room plists exist and satisfy pure-Rust structural checks across Linux, Windows, and macOS. |
+| `native-framework` | The tested macOS Apple framework (`ImageIO`, `XDStylesNative`, `XDTextureNative`) accepts or exposes the expected resources on that host. |
+| `device` | The recorded operation works on a specific device and Apple Photos version. |
 
 The completion gate requires the Rust workspace and a real Rust-to-adapter handshake on macOS. Feature checks invoke the Rust CLI, then inspect native consumer results. Structural and native checks do not establish visual equivalence or Photos device acceptance.
 

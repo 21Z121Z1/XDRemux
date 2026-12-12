@@ -1,44 +1,58 @@
 use std::collections::BTreeMap;
+#[cfg(target_os = "macos")]
 use std::fs;
+#[cfg(target_os = "macos")]
 use std::path::Path;
 
+#[cfg(target_os = "macos")]
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use xdremux_codec::EncodedHevcResource;
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 use xdremux_codec::{HeifRasterDecodeRequest, Raster8, RasterPixelFormat};
 use xdremux_engine::{
     apple_style_apply_global_tone_curve, apple_style_distribution, apple_style_face_exposure_boost,
     apple_style_light_map, apple_style_linear_metadata, apple_style_linear_thumbnail_codes,
-    apple_style_maker_apple_dictionary, apple_style_monotonic_global_tone_curve,
-    apple_style_property_list, apple_style_standard_key1, resolve_apple_style_scene_type,
-    AppleL8Mask, AppleStyleGlobalToneCurve, AppleStyleLightMapRequest, AppleStyleLinearMetadata,
-    AppleStylePropertyListRequest, AppleStyleStatistics, APPLE_PHOTOGRAPHIC_STYLES_SEMANTIC_ROLES,
+    apple_style_monotonic_global_tone_curve, apple_style_property_list, apple_style_standard_key1,
+    resolve_apple_style_scene_type, AppleL8Mask, AppleStyleGlobalToneCurve,
+    AppleStyleLightMapRequest, AppleStyleLinearMetadata, AppleStylePropertyListRequest,
+    AppleStyleSceneScores, AppleStyleStatistics,
 };
-#[cfg(test)]
+#[cfg(target_os = "macos")]
+use xdremux_engine::{
+    apple_style_maker_apple_dictionary, APPLE_PHOTOGRAPHIC_STYLES_SEMANTIC_ROLES,
+};
+#[cfg(all(test, target_os = "macos"))]
 use xdremux_engine::{
     apple_style_revert_local_data, AppleStyleRevertRequest, APPLE_GENERATED_KEY1_STYLE,
 };
-use xdremux_hdr::{area_resize_linear_rgb, area_resize_linear_rgba_le, SceneLinearRgb};
-#[cfg(test)]
+#[cfg(target_os = "macos")]
+use xdremux_hdr::area_resize_linear_rgba_le;
+use xdremux_hdr::{area_resize_linear_rgb, SceneLinearRgb};
+#[cfg(all(test, target_os = "macos"))]
 use xdremux_hdr::{iso_gain_application_for_alternate, reconstruct_scene_linear_hdr, GainMapCodes};
 
+#[cfg(target_os = "macos")]
 use crate::apple_adapter::{AppleAdapterClient, AppleVideoToolboxMain10Encode};
+#[cfg(target_os = "macos")]
 use crate::apple_profile::StageProfile;
+#[cfg(target_os = "macos")]
 use crate::{
     publication_parent, AtomicFilePublisher, PhotographicStylesFileReceipt, PortableRuntime,
-    Result, RuntimeError,
 };
-#[cfg(test)]
+use crate::{Result, RuntimeError};
+#[cfg(all(test, target_os = "macos"))]
 use xdremux_engine::RasterDecoder;
+#[cfg(target_os = "macos")]
 use xdremux_format::{parse_hvcc_profile, ChromaSampling};
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 use xdremux_hdr::ResolvedScale;
 
 const STYLE_DELTA_TILE_SIZE: u32 = 512;
 const LINEAR_THUMBNAIL_MAX_SIZE: u32 = 1024;
+#[cfg(target_os = "macos")]
 const LINEAR_THUMBNAIL_QUALITY: f64 = 0.85;
-const SEMANTIC_MATTE_MAX_SIZE: u32 = 2016;
+pub(crate) const SEMANTIC_MATTE_MAX_SIZE: u32 = 2016;
 const STYLE_DELTA_ROWS_LANDSCAPE: u32 = 5;
 const STYLE_DELTA_COLUMNS_LANDSCAPE: u32 = 6;
 const STYLE_DELTA_ROWS_PORTRAIT: u32 = 6;
@@ -100,6 +114,7 @@ fn verified_neutral_style_delta() -> Result<(&'static [u8], &'static [u8])> {
 /// primitives. Rust derives the scene raster, tone curve, metadata, style
 /// coefficients, HEIF graph, validation, and atomic publication as one
 /// source-bound operation.
+#[cfg(target_os = "macos")]
 pub(crate) fn convert_file(
     runtime: &PortableRuntime,
     executable: impl AsRef<Path>,
@@ -211,12 +226,14 @@ pub(crate) fn convert_file(
     Ok(PhotographicStylesFileReceipt { output: published })
 }
 
+#[cfg(target_os = "macos")]
 struct StyleCarrier<'a> {
     bytes: &'a [u8],
     scene: Option<SceneLinearPair>,
     maximum_stops: f32,
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn build_live_still(
     runtime: &PortableRuntime,
     adapter: &AppleAdapterClient,
@@ -244,6 +261,7 @@ pub(crate) fn build_live_still(
     )
 }
 
+#[cfg(target_os = "macos")]
 fn assemble_on_base(
     runtime: &PortableRuntime,
     adapter: &AppleAdapterClient,
@@ -453,7 +471,6 @@ fn assemble_on_base(
     profile.mark("native_style_properties");
 
     let (style_delta_payload, style_delta_hvcc) = verified_neutral_style_delta()?;
-
     let (style_delta_grid_width, style_delta_grid_height, style_delta_rows, style_delta_columns) =
         style_grid_size(geometry.width, geometry.height);
     let assembly = crate::PhotographicStylesAssembly {
@@ -516,6 +533,7 @@ pub(super) fn validate_maker_apple_properties(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn encode_linear_thumbnail(
     adapter: &AppleAdapterClient,
     staging: &Path,
@@ -600,6 +618,7 @@ fn encode_linear_thumbnail(
     })
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn single_idr_payload(annex_b: &[u8]) -> Result<Vec<u8>> {
     let mut starts = Vec::new();
     let mut index = 0;
@@ -652,8 +671,8 @@ struct StyleSceneRasters {
     base_rgb: Vec<f32>,
     hdr_rgb: Vec<f32>,
     base_luminance: Vec<f32>,
+    #[cfg(all(test, target_os = "macos"))]
     hdr_luminance: Vec<f32>,
-    coded_linear_luminance: Vec<f32>,
     renderer_linear_luminance: Vec<f32>,
     thumbnail_codes: Vec<f32>,
     thumbnail_luminance: Vec<f32>,
@@ -664,7 +683,7 @@ struct StyleSceneRasters {
     renderer_linear_maximum: f32,
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn derive_style_scene(
     raster: &Raster8,
     gain_map: &Raster8,
@@ -796,6 +815,7 @@ fn derive_style_scene(
     )
 }
 
+#[cfg(target_os = "macos")]
 fn derive_style_scene_from_pair(
     pair: SceneLinearPair,
     maximum_stops: f32,
@@ -924,8 +944,8 @@ fn derive_style_scene_from_linear_images(
         base_rgb,
         hdr_rgb,
         base_luminance,
+        #[cfg(all(test, target_os = "macos"))]
         hdr_luminance,
-        coded_linear_luminance,
         renderer_linear_luminance,
         thumbnail_codes,
         thumbnail_luminance,
@@ -937,6 +957,7 @@ fn derive_style_scene_from_linear_images(
     })
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) struct SceneLinearPair {
     pub width: usize,
     pub height: usize,
@@ -944,6 +965,199 @@ pub(crate) struct SceneLinearPair {
     pub hdr: Vec<f32>,
 }
 
+/// Photo-derived cross-platform Standard Styles state plus the upright Display
+/// P3 linear analysis raster shared with the clean-room CPU Texture engine.
+#[derive(Debug)]
+pub(crate) struct PortableStyleState {
+    pub property_list: Vec<u8>,
+    pub thumbnail_width: u32,
+    pub thumbnail_height: u32,
+    /// Tightly packed Apple Log RGB16LE in the HEIF primary's coded orientation.
+    pub thumbnail_codes: Vec<u8>,
+    /// Upright Display P3 extended-linear SDR image (`<= 1024px`) for Texture stats.
+    pub analysis_sdr_linear_p3: SceneLinearRgb,
+    pub geometry: xdremux_heif::PrimaryCodedGeometry,
+}
+
+/// Build Standard Styles state from an ISO HDR HEIF with a base-space gain map,
+/// upright semantic observations (`Person`, `Skin`, `Sky`), and scene scores.
+pub(crate) fn derive_portable_styles_state(
+    source: &[u8],
+    masks: &BTreeMap<xdremux_engine::AppleSemanticRole, AppleL8Mask>,
+    scene_scores: AppleStyleSceneScores,
+) -> Result<PortableStyleState> {
+    use xdremux_codec::{orient_heif_rgb_f32, LibHeifProvider};
+    use xdremux_engine::APPLE_PHOTOGRAPHIC_STYLES_SEMANTIC_ROLES;
+    use xdremux_format::FourCC;
+    use xdremux_hdr::{
+        decode_srgb, reconstruct_bt2020_hdr, sdr_linear_to_bt2020, GainMapSamples,
+        LinearRgbPrimaries,
+    };
+
+    const CONTEXT: &str = "portable Photographic Styles scene";
+    let semantics = xdremux_heif::validate_gain_map_semantics(source)
+        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    if !semantics.metadata.use_base_color_space {
+        return Err(RuntimeError::new(
+            CONTEXT,
+            "the gain map must operate in the SDR base color space",
+        ));
+    }
+    let hdr_metadata = xdremux_heif::extract_hdr_metadata(source)
+        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    crate::validation::require_supported_mapping(hdr_metadata.registered_metadata.as_ref())?;
+    let base_space = xdremux_heif::primary_sdr_color_space(source)
+        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    let geometry = xdremux_heif::primary_coded_geometry(source)
+        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    let gain_resource = xdremux_heif::extract_gain_map_hevc_resources(source)
+        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    let mut orientation = Vec::with_capacity(2);
+    if geometry.quarter_turns_ccw > 0 {
+        orientation.push((FourCC::new(*b"irot"), geometry.quarter_turns_ccw));
+    }
+    if let Some(axis) = geometry.mirror_axis {
+        let index = if geometry.mirror_before_rotation {
+            0
+        } else {
+            orientation.len()
+        };
+        orientation.insert(index, (FourCC::new(*b"imir"), axis));
+    }
+    if gain_resource.gain_map_orientation != orientation
+        || gain_resource.alternate_orientation != orientation
+    {
+        return Err(RuntimeError::new(
+            CONTEXT,
+            "HDR resources do not share the display transform",
+        ));
+    }
+
+    let (display_width, display_height) = if geometry.quarter_turns_ccw & 1 == 1 {
+        (geometry.height, geometry.width)
+    } else {
+        (geometry.width, geometry.height)
+    };
+    for role in APPLE_PHOTOGRAPHIC_STYLES_SEMANTIC_ROLES {
+        let mask = masks
+            .get(&role)
+            .ok_or_else(|| RuntimeError::new(CONTEXT, format!("missing {role:?} observation")))?;
+        let left = u64::from(mask.width) * u64::from(display_height);
+        let right = u64::from(mask.height) * u64::from(display_width);
+        if mask.width == 0
+            || mask.height == 0
+            || u64::from(mask.width) * u64::from(mask.height) != mask.pixels.len() as u64
+            || left.abs_diff(right) > left.max(right) / 64
+        {
+            return Err(RuntimeError::new(
+                CONTEXT,
+                format!("{role:?} is not aligned with the displayed photo"),
+            ));
+        }
+    }
+    let provider = LibHeifProvider::new();
+    let structure = semantics.structure;
+    let mut base = provider
+        .decode_coded_item_normalized(source, structure.primary_item_id, 3)
+        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    let gain = provider
+        .decode_coded_item_normalized(source, structure.gain_map_item_id, structure.channel_count)
+        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    if (base.width, base.height) != (geometry.width, geometry.height)
+        || (gain.width, gain.height) != (structure.width, structure.height)
+    {
+        return Err(RuntimeError::new(
+            CONTEXT,
+            "decoded HDR resources differ from the declared geometry",
+        ));
+    }
+    base.samples
+        .iter_mut()
+        .for_each(|value| *value = decode_srgb(f64::from(*value)) as f32);
+    let base = SceneLinearRgb {
+        width: base.width as usize,
+        height: base.height as usize,
+        samples: base.samples,
+    };
+    let hdr = reconstruct_bt2020_hdr(
+        &base,
+        GainMapSamples {
+            width: gain.width as usize,
+            height: gain.height as usize,
+            channels: usize::from(gain.channels),
+            data: &gain.samples,
+        },
+        &semantics.metadata,
+        base_space,
+    )
+    .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+
+    let orient_p3 = |scene: &SceneLinearRgb, is_bt2020| -> Result<SceneLinearRgb> {
+        let mut reduced = area_resize_linear_rgb(scene, LINEAR_THUMBNAIL_MAX_SIZE)
+            .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+        for pixel in reduced.samples.as_chunks_mut::<3>().0 {
+            let rgb = pixel.map(f64::from);
+            let bt2020 = if is_bt2020 {
+                rgb
+            } else {
+                sdr_linear_to_bt2020(rgb, base_space)
+            };
+            *pixel = LinearRgbPrimaries::DisplayP3
+                .convert_from_bt2020(bt2020)
+                .map(|value| value as f32);
+        }
+        let (width, height, samples) = orient_heif_rgb_f32(
+            &reduced.samples,
+            reduced.width as u32,
+            reduced.height as u32,
+            geometry.quarter_turns_ccw,
+            geometry.mirror_axis,
+            geometry.mirror_before_rotation,
+        )
+        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+        Ok(SceneLinearRgb {
+            width: width as usize,
+            height: height as usize,
+            samples,
+        })
+    };
+    let sdr = orient_p3(&base, false)?;
+    let hdr = orient_p3(&hdr, true)?;
+    let maximum_stops = semantics
+        .metadata
+        .gain_map_max
+        .into_iter()
+        .fold(f64::NEG_INFINITY, f64::max);
+    let scene = derive_style_scene_from_linear_images(
+        &sdr,
+        &hdr,
+        maximum_stops as f32,
+        LINEAR_THUMBNAIL_MAX_SIZE,
+    )?;
+    let orientation_code = crate::portable_portrait::display_exif_orientation(geometry);
+    let (property_list, _) =
+        style_properties_for_scene(&scene, masks, orientation_code, || Ok(scene_scores))?;
+    let thumbnail = linear_thumbnail_raster(&scene)?;
+    let (thumbnail_width, thumbnail_height, thumbnail_codes) = xdremux_codec::undo_heif_rgb16(
+        &thumbnail.data,
+        thumbnail.width,
+        thumbnail.height,
+        geometry.quarter_turns_ccw,
+        geometry.mirror_axis,
+        geometry.mirror_before_rotation,
+    )
+    .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    Ok(PortableStyleState {
+        property_list,
+        thumbnail_width,
+        thumbnail_height,
+        thumbnail_codes,
+        analysis_sdr_linear_p3: sdr,
+        geometry,
+    })
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn scene_linear_pair(
     adapter: &AppleAdapterClient,
     source: &[u8],
@@ -1001,6 +1215,7 @@ pub(crate) fn scene_linear_pair(
     })
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn scene_rgb_from_native(
     bytes: &[u8],
     width: usize,
@@ -1040,6 +1255,7 @@ pub(crate) fn scene_rgb_from_native(
 struct LinearThumbnailCodes {
     width: u32,
     height: u32,
+    #[cfg(target_os = "macos")]
     bytes_per_row: u32,
     data: Vec<u8>,
 }
@@ -1050,16 +1266,13 @@ fn linear_thumbnail_raster(scene: &StyleSceneRasters) -> Result<LinearThumbnailC
             .map_err(|error| {
                 RuntimeError::external("Photographic Styles Linear Thumbnail", error)
             })?;
-    // Keep display order here; the caller restores coded order before encode.
-    // The
-    // samples are Apple Log codes at 16-bit, not RGB8 and not a different
-    // transfer function.
     let width = u32::try_from(scene.width).map_err(|_| {
         RuntimeError::new("Photographic Styles Linear Thumbnail", "width exceeds u32")
     })?;
     let height = u32::try_from(scene.height).map_err(|_| {
         RuntimeError::new("Photographic Styles Linear Thumbnail", "height exceeds u32")
     })?;
+    #[cfg(target_os = "macos")]
     let bytes_per_row = width.checked_mul(6).ok_or_else(|| {
         RuntimeError::new("Photographic Styles Linear Thumbnail", "row size overflows")
     })?;
@@ -1070,9 +1283,77 @@ fn linear_thumbnail_raster(scene: &StyleSceneRasters) -> Result<LinearThumbnailC
     Ok(LinearThumbnailCodes {
         width,
         height,
+        #[cfg(target_os = "macos")]
         bytes_per_row,
         data,
     })
+}
+
+fn style_properties_for_scene(
+    scene_rasters: &StyleSceneRasters,
+    semantic_masks: &BTreeMap<xdremux_engine::AppleSemanticRole, AppleL8Mask>,
+    storage_orientation: u32,
+    scene_scores: impl FnOnce() -> Result<AppleStyleSceneScores>,
+) -> Result<(Vec<u8>, Vec<u8>)> {
+    let style_data = source_derived_style_data(scene_rasters)?;
+    let global_tone_curve = &scene_rasters.global_tone_curve.data;
+    let statistics = style_scene_statistics(scene_rasters, semantic_masks)?;
+    let storage_orientation = u8::try_from(storage_orientation).map_err(|_| {
+        RuntimeError::new(
+            "Photographic Styles light map",
+            "source orientation exceeds the portable wire range",
+        )
+    })?;
+    let tone_light_map = apple_style_light_map(&AppleStyleLightMapRequest {
+        luma: &scene_rasters.base_luminance,
+        width: scene_rasters.width,
+        height: scene_rasters.height,
+        storage_orientation,
+    })
+    .map_err(|error| RuntimeError::external("Photographic Styles tone light map", error))?;
+    let linear_light_map = apple_style_light_map(&AppleStyleLightMapRequest {
+        luma: &scene_rasters.thumbnail_luminance,
+        width: scene_rasters.width,
+        height: scene_rasters.height,
+        storage_orientation,
+    })
+    .map_err(|error| RuntimeError::external("Photographic Styles linear light map", error))?;
+    let scene_scores = scene_scores()?;
+    let scene_decision = resolve_apple_style_scene_type(scene_scores)
+        .map_err(|error| RuntimeError::external("Photographic Styles scene policy", error))?;
+    let person = semantic_masks.get(&xdremux_engine::AppleSemanticRole::Person);
+    let skin = semantic_masks.get(&xdremux_engine::AppleSemanticRole::Skin);
+    let people_ratio = mask_mean(person);
+    let skin_ratio = mask_mean(skin);
+    let face_exposure_boost = apple_style_face_exposure_boost(
+        statistics.tone_mapped_image.p50,
+        statistics.tone_mapped_image_person_segment_based.p50,
+        person.is_some_and(AppleL8Mask::has_credible_foreground),
+    )
+    .map_err(|error| RuntimeError::external("Photographic Styles face exposure policy", error))?;
+    let style_properties = apple_style_property_list(&AppleStylePropertyListRequest {
+        style_data: &style_data,
+        global_tone_curve,
+        baseline_exposure: f64::from(scene_rasters.linear_metadata.baseline_exposure),
+        scene_type: scene_decision.scene_type,
+        statistics: &statistics,
+        people_ratio: f64::from(people_ratio),
+        person_masks_valid_hint: if person.is_some_and(AppleL8Mask::has_credible_foreground) {
+            1.0
+        } else {
+            -1.0
+        },
+        skin_ratio: f64::from(skin_ratio),
+        tone_light_map: &tone_light_map,
+        linear_light_map: &linear_light_map,
+        base_gain: f64::from(scene_rasters.linear_metadata.base_gain),
+        linear_gain: f64::from(scene_rasters.linear_metadata.encoding_gain),
+        original_range_min: f64::from(scene_rasters.renderer_linear_minimum),
+        original_range_max: f64::from(scene_rasters.renderer_linear_maximum),
+        face_exposure_boost,
+    })
+    .map_err(|error| RuntimeError::external("Photographic Styles metadata", error))?;
+    Ok((style_properties, style_data))
 }
 
 fn source_derived_style_data(scene: &StyleSceneRasters) -> Result<Vec<u8>> {
@@ -1099,7 +1380,7 @@ fn source_derived_style_data(scene: &StyleSceneRasters) -> Result<Vec<u8>> {
     .map_err(|error| RuntimeError::external("Photographic Styles style data", error))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn srgb_decode(value: f32) -> f32 {
     if value <= 0.040_45 {
         value / 12.92
@@ -1197,7 +1478,7 @@ fn style_scene_statistics(
     })
 }
 
-fn semantic_matte_dimensions(
+pub(crate) fn semantic_matte_dimensions(
     pixel_width: u32,
     pixel_height: u32,
     orientation: u32,
@@ -1223,7 +1504,7 @@ fn semantic_matte_dimensions(
     ))
 }
 
-fn resize_semantic_matte(
+pub(crate) fn resize_semantic_matte(
     matte: &AppleL8Mask,
     target_width: u32,
     target_height: u32,
@@ -1308,7 +1589,7 @@ fn resize_semantic_matte(
         .map_err(|error| RuntimeError::external("Photographic Styles semantic matte", error))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn downsample_raster(raster: &Raster8, maximum_size: u32) -> Result<Raster8> {
     raster
         .validate()
@@ -1423,6 +1704,34 @@ fn downsample_raster(raster: &Raster8, maximum_size: u32) -> Result<Raster8> {
     .map_err(|error| RuntimeError::external("Photographic Styles Linear Thumbnail", error))
 }
 
+pub(crate) fn assemble_styles_graph(
+    semantic_base: &[u8],
+    geometry: xdremux_heif::PrimaryCodedGeometry,
+    style_properties: &[u8],
+    linear_thumbnail: &EncodedHevcResource,
+) -> Result<Vec<u8>> {
+    let (style_delta_payload, style_delta_hvcc) = verified_neutral_style_delta()?;
+    let (style_delta_grid_width, style_delta_grid_height, style_delta_rows, style_delta_columns) =
+        style_grid_size(geometry.width, geometry.height);
+    let assembly = crate::PhotographicStylesAssembly {
+        style_property_list: style_properties,
+        style_delta_hvcc,
+        style_delta_tile_payload: style_delta_payload,
+        style_delta_tile_width: STYLE_DELTA_TILE_SIZE,
+        style_delta_tile_height: STYLE_DELTA_TILE_SIZE,
+        style_delta_grid_width,
+        style_delta_grid_height,
+        style_delta_rows,
+        style_delta_columns,
+        linear_thumbnail_hvcc: &linear_thumbnail.hvcc,
+        linear_thumbnail_payload: &linear_thumbnail.payload,
+        linear_thumbnail_width: linear_thumbnail.width,
+        linear_thumbnail_height: linear_thumbnail.height,
+    };
+    xdremux_heif::assemble_photographic_styles_heif(semantic_base, &assembly)
+        .map_err(|error| RuntimeError::external("Rust Photographic Styles graph", error))
+}
+
 fn style_grid_size(width: u32, height: u32) -> (u32, u32, u32, u32) {
     let landscape = width >= height;
     let (max_width, max_height, rows, columns) = if landscape {
@@ -1450,7 +1759,7 @@ fn style_grid_size(width: u32, height: u32) -> (u32, u32, u32, u32) {
     (scaled_width, scaled_height, rows, columns)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 

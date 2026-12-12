@@ -26,7 +26,13 @@ impl AppleImageAuxiliaryFacts {
     /// Keep this policy in Rust rather than teaching the platform adapter to
     /// answer a business-level "valid portrait" question.
     pub const fn satisfies_portrait_editing(self) -> bool {
-        self.iso_gain_map
+        self.satisfies_portrait_editing_with_gain_map(true)
+    }
+
+    /// Resource contract for Apple Photos portrait editing on either HDR (with
+    /// ISO Gain Map) or pure SDR (without fabricating a Gain Map) outputs.
+    pub const fn satisfies_portrait_editing_with_gain_map(self, expect_hdr_gain_map: bool) -> bool {
+        self.iso_gain_map == expect_hdr_gain_map
             && self.disparity
             && self.portrait_effects_matte
             && self.skin_matte

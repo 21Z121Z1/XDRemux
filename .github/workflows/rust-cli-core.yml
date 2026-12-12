@@ -14,7 +14,9 @@ on:
       - "crates/xdremux-classification/**"
       - "crates/test_support/**"
       - "crates/xdremux-cli/**"
+      - "crates/xdremux-infer/**"
       - "crates/xdremux-runtime/**"
+      - "models/**"
       - "crates/xdremux-source/**"
       - "crates/xdremux-engine/**"
       - "crates/xdremux-codec/**"
@@ -39,7 +41,9 @@ on:
       - "crates/xdremux-classification/**"
       - "crates/test_support/**"
       - "crates/xdremux-cli/**"
+      - "crates/xdremux-infer/**"
       - "crates/xdremux-runtime/**"
+      - "models/**"
       - "crates/xdremux-source/**"
       - "crates/xdremux-engine/**"
       - "crates/xdremux-codec/**"
@@ -155,11 +159,11 @@ jobs:
         with:
           cache-group: system-hevc-debug
 
-      - name: Build canonical Rust CLI
-        run: cargo build --locked -p xdremux-cli
+      - name: Build canonical Rust CLI and portable inference helper
+        run: cargo build --locked -p xdremux-cli -p xdremux-infer
 
-      - name: Test portable Rust CLI semantics
-        run: cargo test --locked -p xdremux-classification -p xdremux-engine -p xdremux-source -p xdremux-runtime -p xdremux-cli
+      - name: Test portable Rust CLI and inference semantics
+        run: cargo test --locked -p xdremux-classification -p xdremux-engine -p xdremux-source -p xdremux-infer -p xdremux-runtime -p xdremux-cli
 
       - name: Verify Android-compatible HEIF Exif emission
         if: runner.os == 'Linux'

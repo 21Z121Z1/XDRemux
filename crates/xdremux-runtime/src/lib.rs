@@ -7,7 +7,6 @@ mod apple_adapter;
 mod apple_live_styles;
 #[cfg(target_os = "macos")]
 mod apple_profile;
-#[cfg(target_os = "macos")]
 mod apple_styles;
 #[cfg(target_os = "macos")]
 mod apple_texture;
@@ -21,11 +20,15 @@ mod harmony_motion;
 mod hdr_look;
 mod heic_sdr_jpeg;
 mod huawei_live_photo;
+pub mod infer_client;
 mod jpeg_export;
 mod live_photo;
 mod live_photo_package;
 mod oppo_portrait;
 mod oppo_tail;
+mod portable_portrait;
+mod portable_styles;
+mod portable_texture;
 #[cfg(target_os = "macos")]
 mod style_reconstruction;
 #[cfg(target_os = "macos")]
@@ -48,6 +51,11 @@ pub use batch_transaction::SCHEMA_VERSION as MOTION_PHOTO_CHECKPOINT_SCHEMA_VERS
 #[cfg(target_os = "macos")]
 pub use cinematic_camera::CinematicFocalLengthSource;
 pub use harmony_motion::is_harmony_motion_photo;
+pub use infer_client::{
+    discover_infer_executable, discover_models_dir, InferCapabilities, PortableInferClient,
+    PortableInferConfig, PortableMetricDepth, PortablePortraitObservations,
+    PortableStylesObservations,
+};
 
 #[cfg(target_os = "macos")]
 pub fn validate_apple_styles_file(
@@ -71,13 +79,17 @@ pub use live_photo::LivePhotoFileReceipt;
 pub use live_photo_package::validate_still_output_path;
 pub use live_photo_package::LivePhotoPackagePublicationError;
 pub use oppo_portrait::{ApplePortraitSemanticProfile, ApplePortraitSourcePreflight};
+pub use portable_portrait::{PortablePortraitFileReceipt, PortablePortraitOptions};
+pub use portable_styles::{PortableStylesFileReceipt, PortableStylesOptions};
 #[cfg(target_os = "macos")]
 pub use system_heif_hdr::SystemHeifHdrReport;
 pub use validation::{
     reconstruct_dual_layer_jpeg_hdr, reconstruct_hdr_gain_map, validate_dual_layer_jpeg,
-    validate_media_file, validate_media_file_with_profile, DualLayerJpegValidationReport,
-    GainMapValidationProfile, IsoHdrSemanticsReport, IsoHdrValidationReport,
-    LivePhotoValidationReport, RegisteredHdrProcessingReport, ValidationReport,
+    validate_media_file, validate_media_file_with_profile, validate_portable_portrait_file,
+    validate_portable_styles_file, DualLayerJpegValidationReport, GainMapValidationProfile,
+    IsoHdrSemanticsReport, IsoHdrValidationReport, LivePhotoValidationReport,
+    PortablePortraitValidationReport, PortableStylesValidationReport,
+    RegisteredHdrProcessingReport, ValidationReport,
 };
 pub use vendor_motion_metadata::{VendorMetadataCarry, VendorMetadataReport, VendorRoute};
 pub use xdremux_heif::PhotographicStylesAssembly;

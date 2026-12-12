@@ -16,7 +16,8 @@ The Swift package provides the Apple adapter. Python tools support research and 
 | `batch` | Repeated files or directories, with one result for each planned item. |
 | `categorize` | Photo assets copied into folders by asset type and primary capture mode. No conversion. |
 | `inspect` | Parsed source facts. No conversion. |
-| `validate` | Supported ISO HDR HEIF, a Live Photo member, or a PVT directory. No conversion. |
+| `validate` | Supported ISO HDR HEIF, Apple Portrait HEIF, Styles/Texture HEIF, a Live Photo member, or a PVT directory. No conversion. |
+| `models` | Inspect (`list`) or verify (`verify`) local portable ONNX model manifests (`models.json`) and `xdremux-infer` readiness. No conversion or downloads. |
 | `reconstruct-styles` | Reconstruct relative scene HDR from embedded Apple Styles data while preserving SDR (macOS). |
 | `hdr-look` | Render HDR stills and Apple Live Photos with De-LTM or the original look. |
 
@@ -196,9 +197,15 @@ The following options are available to both `convert` and `batch`.
 | `--hdr-profile compatible\|bt2020-pq\|bt2020-hlg` | Default `compatible`. Selects an explicit BT.2020 alternate encoding for ProXDR stills. Motion Photo items reject explicit BT.2020 profiles. |
 | `--oppo-compatible` | Requests OPPO Gallery output for a ProXDR still. Motion Photo items reject this request. |
 | `--jpeg-registered-metadata` | Writes paired registered APP8 carriers into a two-image JPEG. Requires source registered metadata and a `.jpg` or `.jpeg` destination. The reduced-view offset is not yet confirmed by an independent producer sample. |
-| `--apple-portrait` | Requests the complete Apple Portrait resource set, including Vision semantics. |
+| `--apple-portrait` | Requests the complete 5-matte Apple Portrait resource set. Supports OPPO Portrait HEIC and arbitrary HDR or pure SDR stills via `--inference-backend portable` (pure SDR never fabricates HDR). |
 | `--apple-portrait-oppo` | Uses OPPO depth and available masks. Requires macOS ImageIO and Core Image. Effects are reduced. |
-| `--apple-styles` | Generates Photographic Styles and Texture Styles on macOS 27. Supports ProXDR stills and single-file `convert` for compatible Motion Photos with Apple output. |
+| `--apple-styles` | Generates Photographic Styles and Texture Styles for HDR Gain Map stills (macOS Apple adapter or cross-platform `--inference-backend portable`; pure SDR is rejected) and macOS Live Photos. |
+| `--inference-backend auto\|portable\|apple` | Default `auto`. Selects the Apple framework adapter on macOS or the cross-platform Apple-SPI-free `xdremux-infer` backend on Linux, Windows, and macOS. |
+| `--models-dir DIR` | Directory containing local `models.json` and ONNX weights for `--inference-backend portable` (overrides `XDREMUX_MODELS_DIR`). |
+| `--model-profile standard\|high-quality` | Default `standard`. Selects the commercially safe portable ONNX model profile from `models.json`. |
+| `--allow-research-models` | Explicitly admits user-supplied research-only weights (such as Depth Pro 2) marked `research_only: true` for non-commercial research use. |
+| `--focus-point X,Y` | Requires `--apple-portrait`. Normalized upright focus coordinates in `[0, 1]` overriding automatic subject selection. |
+| `--portrait-aperture F` | Requires `--apple-portrait`. Simulated f-number in `[1.0, 32.0]` for single-photo Portrait rendering metadata. |
 | `--apple-cinematic` | Generates pending Cinematic metadata for ordinary video on macOS 27. Experimental. |
 | `--focal-length-35mm MM` | Requires `--apple-cinematic`. Overrides automatic recorded-metadata or GeoCalib focal selection. |
 | `--cinematic-camera-estimate PATH` | `convert` only. Supplies explicit source-bound camera observations below explicit focal input and above automatic selection. |
@@ -363,7 +370,19 @@ A two-image JPEG is checked for two complete images, an MPF index that reaches b
 
 PVT validation also checks the XML plist's string version and unambiguous regular member files. It rejects missing, nested, symbolic-link, duplicate, or malformed members without changing them. This check is structural validation, not Photos import.
 
-`validate STYLES_OUTPUT --apple-styles` additionally requires native Photographic Styles and Texture readback on macOS 27. A plain HDR file fails the feature check.
+`validate STYLES_OUTPUT --apple-styles` checks Photographic Styles and Texture metadata. With `--inference-backend apple` (or `auto` on macOS when the adapter is present), it requires native macOS 27 ImageIO and Texture readback (`evidence_class: "native-framework"`). With `--inference-backend portable` (or on Linux/Windows), it runs pure-Rust structural validation (`evidence_class: "portable-structural"`). A plain HDR file fails the feature check.
+
+`validate PORTRAIT_OUTPUT --apple-portrait` validates Apple Portrait disparity, Focus XMP, and all 5 semantic mattes on either HDR or pure SDR outputs (`portable-structural` everywhere, plus macOS ImageIO readback when the Apple backend is active).
+
+## `models`
+
+```bash
+xdremux models list --models-dir /path/to/models --json
+xdremux models verify --models-dir /path/to/models --model-profile standard
+xdremux models verify --models-dir /path/to/models --allow-research-models
+```
+
+Inspects or verifies a local `models.json` manifest and `xdremux-infer` ONNX Runtime availability without downloading files. `verify` checks SHA-256 checksums for every profile model and rejects entries marked `research_only: true` (including `kind: "depth_pro_2"`) unless `--allow-research-models` is explicitly passed.
 
 ## Cinematic video on macOS
 

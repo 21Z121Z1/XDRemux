@@ -27,6 +27,7 @@ Keep user intent in the CLI, runtime, and engine. Expose an encoding, source-gen
 | Crate | Responsibility |
 | --- | --- |
 | `xdremux-cli` | Public commands and their user-visible behavior. |
+| `xdremux-infer` | Cross-platform ONNX Runtime helper binary returning bounded model observations (masks, metric depth, faces, landmarks, hands, scene scores) to `xdremux-runtime`. |
 | `xdremux-runtime` | Filesystem operations, output publication, batch execution, recovery, and platform capability coordination. |
 | `xdremux-engine` | User intent, source facts, deterministic policy, capability requirements, and conversion plans. |
 | `xdremux-source` and `xdremux-classification` | Source inspection, asset identity, and classification. |
@@ -65,7 +66,7 @@ Every helper invocation must have a time limit and must explicitly reap its chil
 
 The complete macOS product targets Apple silicon (`arm64`) and macOS 27 or newer. The Swift package and macOS product archive use a macOS 27.0 deployment target. The adapter rejects unsupported hosts before it reports capabilities.
 
-The [`rust-cli-core.yml`](../.github/workflows/rust-cli-core.yml) workflow builds and tests relocatable packages for macOS (`arm64` on `xcode-27`), Linux (`x86_64` on `ubuntu-latest`), and Windows (`x86_64` on `windows-latest`), alongside portable Rust core tests. The dedicated [`release.yml`](../.github/workflows/release.yml) workflow uses the same [`scripts/distribution/`](../scripts/distribution/) entry points to produce verified versioned archives and create or update a GitHub Draft Release.
+The [`rust-cli-core.yml`](../.github/workflows/rust-cli-core.yml) workflow builds and tests relocatable packages for macOS (`arm64` on `xcode-27`), Linux (`x86_64` on `ubuntu-latest`), and Windows (`x86_64` on `windows-latest`), alongside portable Rust core and `xdremux-infer` tests. The dedicated [`release.yml`](../.github/workflows/release.yml) workflow uses the same [`scripts/distribution/`](../scripts/distribution/) entry points to produce verified versioned archives and create or update a GitHub Draft Release. Portable checks establish `portable-structural` evidence; native Apple framework checks and real-device Photos acceptance remain distinct evidence classes.
 
 Each package includes:
 
@@ -105,7 +106,8 @@ The separate `model_adapters/geocalib/` component is a runtime ML primitive, out
 
 | Path | Purpose |
 | --- | --- |
-| `crates/` | Rust product implementation and Rust tests. |
+| `crates/` | Rust product implementation, portable `xdremux-infer` helper, and Rust tests. |
+| `models/` | Example local ONNX manifest (`manifest.example.json`) documenting model roles, licenses, and research-only opt-in fields. |
 | `Sources/XDRemuxAppleAdapter/` | Swift Apple framework adapter called by the runtime. |
 | `Sources/XDCinematicNative/` and `Sources/XDTextureNative/` | Native operations used by the adapter. |
 | `model_adapters/` | Local model primitives that return observations to Rust. |

@@ -95,6 +95,9 @@ fn about(name: &str) -> &'static str {
         "batch" => "以确定的顺序批量转换支持的资源。",
         "categorize" => "分类照片资源并发布到确定的目录中。",
         "validate" => "验证一个标准输出，不进行转换。",
+        "models" => "查看或校验本地跨平台便携式 ONNX 模型清单与运行环境。",
+        "list" => "列出本地模型目录中的模型角色、许可证与文件状态。",
+        "verify" => "校验 models.json、SHA-256 哈希、研究用途门禁与 ONNX Runtime 状态。",
         "hdr-look" => "为静态照片和实况照片生成 De-LTM 或保留原观感的 HDR。",
         "reconstruct-styles" => "使用内嵌摄影风格资源重建相对场景 HDR（macOS）。",
         _ => "",
@@ -163,14 +166,27 @@ fn description(command: &str, id: &str) -> Option<&'static str> {
         ("convert", "accept_unverified_target") | ("batch", "accept_unverified_target") => {
             "在非交互运行中接受「目标相册版本可能不支持，且未经真机验证」的警告。不能启用尚不存在的编码器。"
         }
-        (_, "apple_portrait") => "利用 Vision 语义保留完整的 Apple Portrait 编辑资源。",
+        ("validate", "apple_portrait") => {
+            "验证 Apple Portrait 的视差图、Focus XMP 与 5 张语义遮罩（支持 HDR 与纯 SDR）。"
+        }
+        (_, "apple_portrait") => "生成或保留完整的 Apple Portrait 编辑资源（跨平台）。",
         (_, "apple_portrait_oppo") => {
             "使用 OPPO 景深及已有遮罩，不使用 Vision；人像效果受限（macOS）。"
         }
         ("validate", "apple_styles") => {
-            "还须验证生成的 Photographic Styles 和 Texture 数据（macOS 27）。"
+            "还须验证生成的 Photographic Styles 和 Texture 数据。"
         }
-        (_, "apple_styles") => "生成 Photographic Styles 和推导的 Texture Styles（macOS 27）。",
+        (_, "apple_styles") => "生成 Photographic Styles 和 Texture Styles（HDR 静态图跨平台，Live Photo 需 macOS 27）。",
+        (_, "inference_backend") => {
+            "推理/验证后端：auto（默认）、portable（跨平台 ONNX/纯 Rust）或 apple（macOS 原生框架）。"
+        }
+        (_, "models_dir") => "包含 models.json 与 ONNX 权重文件的本地模型目录。",
+        (_, "model_profile") => "便携式 ONNX 模型档位：standard（默认）或 high-quality。",
+        (_, "allow_research_models") => {
+            "显式允许用户自备的仅供研究用途模型权重（如 Depth Pro 2）。"
+        }
+        (_, "focus_point") => "便携式人像转换的显式归一化对焦点 X,Y（范围 [0,1]）。",
+        (_, "portrait_aperture") => "便携式人像转换的模拟光圈 f 值（范围 1.0..=32.0）。",
         (_, "apple_cinematic") => "为普通视频推导待处理的 Cinematic 编辑元数据（macOS 27）。",
         (_, "cinematic_camera_estimate") => "使用绑定源视频的固定视角相机估计；显式焦距优先。",
         (_, "focal_length_35mm") => "覆盖 Cinematic 已记录或自动估计的 35mm 等效焦距。",
