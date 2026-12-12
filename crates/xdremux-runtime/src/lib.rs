@@ -9,6 +9,8 @@ mod apple_live_styles;
 mod apple_profile;
 mod apple_styles;
 #[cfg(target_os = "macos")]
+pub use apple_styles::dng::generate_dng_styles;
+#[cfg(target_os = "macos")]
 mod apple_texture;
 mod batch;
 mod batch_checkpoint;
@@ -33,6 +35,8 @@ mod portable_texture;
 mod style_reconstruction;
 #[cfg(target_os = "macos")]
 mod system_heif_hdr;
+#[cfg(target_os = "macos")]
+mod tool_process;
 mod validation;
 mod vendor_motion_metadata;
 mod vivo_combined;

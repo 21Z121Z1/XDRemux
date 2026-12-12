@@ -46,6 +46,14 @@ Rust owns source-dependent style generation, constrained search, key 1 and plist
 
 Research producers, model experiments, donor diagnostics, and RAW experiments remain research tools. They do not define another runtime or public conversion path.
 
+### DNG Photographic Styles
+
+The experimental [`dng-styles` command](cli.en.md#dng-styles) accepts a specific OPPO Find X9 Ultra DNG 1.4 layout. It checks the 16-bit BGGR mosaic, dual-illuminant camera profile, full-size Display P3 JPEG, matching orientation (Exif 1 or 6) and half-size ISO Gain Map. The map must use the base color space and one parameter set. A three-component map retains its RGB channels.
+
+B-conservative registers the camera rendering against the embedded JPEG. The DNG profile guides a bounded correction to the JPEG. The producer uses 15% of the learned change for both the coefficients and the Delta target. It encodes the spatial Delta as a single Main10 HEVC image and fits the tone curve from the decoded Linear Thumbnail.
+
+Missing native capabilities, insufficient registration evidence or failed reverse rendering prevent publication. The reverse check runs at preview resolution. It does not establish full-resolution editing in Photos. The separate `validate --apple-styles` contract also requires Texture Styles and cannot certify this V1-only output.
+
 ### Live Photos from Motion Photos
 
 ```bash

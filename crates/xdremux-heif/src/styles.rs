@@ -50,6 +50,8 @@ pub struct PhotographicStylesAssembly<'a> {
     pub style_delta_tile_height: u32,
     pub style_delta_grid_width: u32,
     pub style_delta_grid_height: u32,
+    /// A 1 x 1 layout carries one spatial hvc1 item. The legacy 30-tile
+    /// layout repeats a neutral tile and must never carry a spatial residual.
     pub style_delta_rows: u32,
     pub style_delta_columns: u32,
     pub linear_thumbnail_hvcc: &'a [u8],
@@ -100,7 +102,19 @@ fn validate_assembly(assembly: &PhotographicStylesAssembly<'_>) -> Result<()> {
         .style_delta_rows
         .checked_mul(assembly.style_delta_columns)
         .ok_or_else(|| invalid("Style Delta tile count overflows"))?;
-    if tile_count != STYLE_DELTA_TILE_COUNT {
+    if tile_count == 1 {
+        if (
+            assembly.style_delta_tile_width,
+            assembly.style_delta_tile_height,
+        ) != (
+            assembly.style_delta_grid_width,
+            assembly.style_delta_grid_height,
+        ) {
+            return Err(invalid(
+                "direct Style Delta dimensions must match the encoded image",
+            ));
+        }
+    } else if tile_count != STYLE_DELTA_TILE_COUNT {
         return Err(invalid(format!(
             "Style Delta grid must contain {STYLE_DELTA_TILE_COUNT} tiles, got {tile_count}"
         )));
@@ -351,6 +365,19 @@ fn build_iprp(
             },
         ],
     });
+    if tile_ids.is_empty() {
+        ipma_entries
+            .last_mut()
+            .expect("Style Delta item")
+            .associations
+            .insert(
+                0,
+                IpmaAssociation {
+                    property_index: delta_hvcc_index,
+                    essential: true,
+                },
+            );
+    }
     if let Some(imir_index) = shared_imir_index {
         let associations = &mut ipma_entries
             .last_mut()
@@ -485,7 +512,11 @@ fn build_iinf(
     for tile_id in tile_ids {
         entries.push(make_infe_box(*tile_id, HVC1, 1)?);
     }
-    entries.push(make_infe_box(delta_grid_id, GRID, 1)?);
+    entries.push(make_infe_box(
+        delta_grid_id,
+        if tile_ids.is_empty() { HVC1 } else { GRID },
+        1,
+    )?);
     entries.push(make_infe_box(linear_thumbnail_id, HVC1, 1)?);
     entries.push(make_uri_infe_box(style_metadata_id)?);
 
@@ -509,11 +540,13 @@ fn build_iref(
         .iref
         .as_ref()
         .map_or_else(Vec::new, |iref| iref.entries.clone());
-    entries.push(IrefEntry {
-        kind: DIMG,
-        from_item_id: delta_grid_id,
-        to_item_ids: tile_ids.to_vec(),
-    });
+    if !tile_ids.is_empty() {
+        entries.push(IrefEntry {
+            kind: DIMG,
+            from_item_id: delta_grid_id,
+            to_item_ids: tile_ids.to_vec(),
+        });
+    }
     entries.push(IrefEntry {
         kind: AUXL,
         from_item_id: delta_grid_id,
@@ -580,6 +613,16 @@ struct NewItemIds<'a> {
     style_metadata_id: u32,
 }
 
+impl NewItemIds<'_> {
+    fn delta_payload_ids(&self) -> &[u32] {
+        if self.tile_ids.is_empty() {
+            std::slice::from_ref(&self.delta_grid_id)
+        } else {
+            self.tile_ids
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct IdatLayout {
     delta_grid_offset: u64,
@@ -600,7 +643,7 @@ fn build_placeholder_locations(
         .iter()
         .map(|entry| normalized_existing_location(entry, true))
         .collect::<Result<Vec<_>>>()?;
-    for tile_id in ids.tile_ids {
+    for tile_id in ids.delta_payload_ids() {
         entries.push(IlocEntry {
             item_id: *tile_id,
             construction_method: 0,
@@ -614,17 +657,19 @@ fn build_placeholder_locations(
             }],
         });
     }
-    entries.push(IlocEntry {
-        item_id: ids.delta_grid_id,
-        construction_method: 1,
-        data_reference_index: 0,
-        base_offset: 0,
-        extents: vec![IlocExtent {
-            index: None,
-            offset: idat.delta_grid_offset,
-            length: idat.delta_grid_length,
-        }],
-    });
+    if !ids.tile_ids.is_empty() {
+        entries.push(IlocEntry {
+            item_id: ids.delta_grid_id,
+            construction_method: 1,
+            data_reference_index: 0,
+            base_offset: 0,
+            extents: vec![IlocExtent {
+                index: None,
+                offset: idat.delta_grid_offset,
+                length: idat.delta_grid_length,
+            }],
+        });
+    }
     entries.push(IlocEntry {
         item_id: ids.linear_thumbnail_id,
         construction_method: 0,
@@ -710,7 +755,7 @@ fn build_final_locations(
     let mut appended_offset = 0u64;
     let tile_length = u64::try_from(assembly.style_delta_tile_payload.len())
         .map_err(|_| invalid("Style Delta tile length exceeds u64"))?;
-    for tile_id in ids.tile_ids {
+    for tile_id in ids.delta_payload_ids() {
         let offset = new_mdat_data_start
             .checked_add(
                 u64::try_from(source_mdat_payload_len)
@@ -771,6 +816,9 @@ fn build_final_locations(
             idat.style_metadata_length,
         ),
     ] {
+        if item_id == ids.delta_grid_id && ids.tile_ids.is_empty() {
+            continue;
+        }
         ensure_u32(offset, "Photographic Styles idat offset")?;
         ensure_u32(length, "Photographic Styles idat length")?;
         entries.push(IlocEntry {
@@ -909,9 +957,12 @@ pub fn assemble_photographic_styles_heif(
             .ok_or_else(|| invalid("Photographic Styles item ID overflows"))?;
         Ok(id)
     };
-    let mut tile_ids = Vec::with_capacity(usize::try_from(STYLE_DELTA_TILE_COUNT).unwrap_or(0));
-    for _ in 0..STYLE_DELTA_TILE_COUNT {
-        tile_ids.push(allocate()?);
+    let direct = assembly.style_delta_rows == 1 && assembly.style_delta_columns == 1;
+    let mut tile_ids = Vec::new();
+    if !direct {
+        for _ in 0..STYLE_DELTA_TILE_COUNT {
+            tile_ids.push(allocate()?);
+        }
     }
     let delta_grid_id = allocate()?;
     let linear_thumbnail_id = allocate()?;
@@ -953,12 +1004,16 @@ pub fn assemble_photographic_styles_heif(
     let mut idat_payload = existing_idat_payload(source, &meta)?.to_vec();
     let delta_grid_offset = u64::try_from(idat_payload.len())
         .map_err(|_| invalid("Style Delta idat offset exceeds u64"))?;
-    let delta_grid_payload = make_grid_payload(
-        assembly.style_delta_rows,
-        assembly.style_delta_columns,
-        assembly.style_delta_grid_width,
-        assembly.style_delta_grid_height,
-    )?;
+    let delta_grid_payload = if direct {
+        Vec::new()
+    } else {
+        make_grid_payload(
+            assembly.style_delta_rows,
+            assembly.style_delta_columns,
+            assembly.style_delta_grid_width,
+            assembly.style_delta_grid_height,
+        )?
+    };
     idat_payload.extend_from_slice(&delta_grid_payload);
     let style_metadata_offset = u64::try_from(idat_payload.len())
         .map_err(|_| invalid("Styles metadata idat offset exceeds u64"))?;
@@ -1045,7 +1100,7 @@ pub fn assemble_photographic_styles_heif(
     let tile_bytes = assembly
         .style_delta_tile_payload
         .len()
-        .checked_mul(usize::try_from(STYLE_DELTA_TILE_COUNT).unwrap_or(0))
+        .checked_mul(ids.delta_payload_ids().len())
         .ok_or_else(|| invalid("Style Delta mdat payload length overflows"))?;
     let final_payload_len = source_mdat_payload
         .len()
@@ -1059,7 +1114,7 @@ pub fn assemble_photographic_styles_heif(
     }
     let mut final_mdat_payload = Vec::with_capacity(final_payload_len);
     final_mdat_payload.extend_from_slice(source_mdat_payload);
-    for _ in 0..STYLE_DELTA_TILE_COUNT {
+    for _ in ids.delta_payload_ids() {
         final_mdat_payload.extend_from_slice(assembly.style_delta_tile_payload);
     }
     final_mdat_payload.extend_from_slice(assembly.linear_thumbnail_payload);
@@ -1559,6 +1614,50 @@ mod tests {
             to_item_ids: vec![TILE_ID],
         });
         assert_eq!(style_delta_color_property_index(&meta).unwrap(), 2);
+    }
+
+    #[test]
+    fn spatial_delta_is_one_direct_auxiliary_without_grid_repetition() {
+        let source = fixture();
+        let mut request = assembly(b"bplist00test");
+        request.style_delta_rows = 1;
+        request.style_delta_columns = 1;
+        request.style_delta_tile_width = 10;
+        request.style_delta_tile_height = 6;
+        let output = assemble_photographic_styles_heif(&source, &request).unwrap();
+        let top = scan_top_level_boxes(&output).unwrap();
+        let meta =
+            parse_meta_box(&output, one_top_level(&top.boxes, META, "output").unwrap()).unwrap();
+        assert_eq!(meta.iinf.entries.len(), 4 + 3);
+        assert_eq!(
+            &output[one_top_level(&top.boxes, MDAT, "output")
+                .unwrap()
+                .payload_range()],
+            b"source-mdatdelta-tilelinear-thumbnail"
+        );
+        let id = meta.iinf.entries[4].item_id;
+        assert_eq!(meta.iinf.entries[4].item_type, Some(HVC1));
+        assert!(!meta
+            .iref
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .any(|r| r.from_item_id == id && r.kind == DIMG));
+        let properties = &meta
+            .ipma
+            .entries
+            .iter()
+            .find(|e| e.item_id == id)
+            .unwrap()
+            .associations;
+        for kind in [HVCC, FourCC::new(*b"auxC"), FourCC::new(*b"ispe")] {
+            assert!(properties
+                .iter()
+                .any(|a| meta.properties[a.property_index as usize - 1].kind == kind));
+        }
+        request.style_delta_tile_height = 4;
+        assert!(assemble_photographic_styles_heif(&source, &request).is_err());
     }
 
     #[test]

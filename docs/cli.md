@@ -18,6 +18,7 @@ Swift 包提供 Apple 适配器，Python 工具用于研究和训练。两者不
 | `inspect` | 报告解析到的源数据，不转换媒体。 |
 | `validate` | 检查支持的 ISO HDR HEIF、Apple 人像 HEIF、摄影风格/纹理风格 HEIF、Live Photo 成员或 PVT 目录，不转换媒体。 |
 | `models` | 离线查看（`list`）或校验（`verify`）本地可移植 ONNX 模型清单（`models.json`）及 `xdremux-infer` 可用性，不转换也不下载文件。 |
+| `dng-styles` | 从受支持的 OPPO DNG 和内嵌 HDR JPEG 推理摄影风格（实验性，macOS）。 |
 | `reconstruct-styles` | 保留 SDR，使用内嵌 Apple Styles 数据重建相对场景 HDR（macOS）。 |
 | `hdr-look` | 为静态照片和 Apple 实况照片生成 De-LTM 或保留原观感的 HDR。 |
 
@@ -27,6 +28,16 @@ xdremux convert --help
 ```
 
 参数定义见 [CLI 源码](../crates/xdremux-cli/src/lib.rs)。分类和验证分别由 [categorize](../crates/xdremux-cli/src/categorize.rs) 与 [validate](../crates/xdremux-cli/src/validate.rs) 模块实现。
+
+## `dng-styles`
+
+```bash
+xdremux dng-styles --input photo.dng --output photo.heic
+```
+
+此实验性命令一次处理一张 OPPO Find X9 Ultra DNG，要求内含全尺寸 Display P3 JPEG 和宽高各为一半的 ISO 增益图。运行需要 Apple 芯片、macOS 27 或更高版本、Apple 适配器、可用的 Metal 和 Vision，以及 `PATH` 中的 LibRaw 工具 `dcraw_emu`。
+
+主图取自内嵌 JPEG。主图与增益图都会重新编码，转换有损。命令仅在原生读回通过后写出新 HEIC，已有目标文件不会被覆盖。[B-conservative 方案](apple-features.md#dng-摄影风格)只生成摄影风格 V1，不含纹理风格。
 
 ## `hdr-look`
 

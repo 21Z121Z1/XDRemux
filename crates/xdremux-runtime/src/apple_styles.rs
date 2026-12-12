@@ -1,3 +1,6 @@
+#[cfg(target_os = "macos")]
+pub(crate) mod dng;
+
 use std::collections::BTreeMap;
 #[cfg(target_os = "macos")]
 use std::fs;
@@ -1380,7 +1383,7 @@ fn source_derived_style_data(scene: &StyleSceneRasters) -> Result<Vec<u8>> {
     .map_err(|error| RuntimeError::external("Photographic Styles style data", error))
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn srgb_decode(value: f32) -> f32 {
     if value <= 0.040_45 {
         value / 12.92
@@ -1429,9 +1432,31 @@ fn style_scene_statistics(
     scene: &StyleSceneRasters,
     masks: &BTreeMap<xdremux_engine::AppleSemanticRole, AppleL8Mask>,
 ) -> Result<AppleStyleStatistics> {
-    let pixel_count = scene.base_luminance.len();
-    if scene.base_rgb.len() != pixel_count.saturating_mul(3)
-        || scene.renderer_linear_luminance.len() != pixel_count
+    guide_statistics(
+        scene.width,
+        scene.height,
+        &scene.base_rgb,
+        &scene.base_luminance,
+        &scene.renderer_linear_luminance,
+        &scene.gtc_mapped_luminance,
+        masks,
+    )
+}
+
+fn guide_statistics(
+    width: usize,
+    height: usize,
+    base_rgb: &[f32],
+    base_luminance: &[f32],
+    renderer_linear_luminance: &[f32],
+    gtc_mapped_luminance: &[f32],
+    masks: &BTreeMap<xdremux_engine::AppleSemanticRole, AppleL8Mask>,
+) -> Result<AppleStyleStatistics> {
+    let pixel_count = base_luminance.len();
+    if width.checked_mul(height) != Some(pixel_count)
+        || gtc_mapped_luminance.len() != pixel_count
+        || base_rgb.len() != pixel_count.saturating_mul(3)
+        || renderer_linear_luminance.len() != pixel_count
     {
         return Err(RuntimeError::new(
             "Photographic Styles statistics",
@@ -1447,29 +1472,28 @@ fn style_scene_statistics(
     let mut skin_red = Vec::new();
     let mut skin_green = Vec::new();
     let mut skin_blue = Vec::new();
-    for y in 0..scene.height {
-        let width = scene.width;
+    for y in 0..height {
         for x in 0..width {
             let pixel = y * width + x;
-            if semantic_mask_value(person, x, y, width, scene.height) >= 0.5 {
-                person_tone.push(scene.base_luminance[pixel]);
-                person_hdr.push(scene.renderer_linear_luminance[pixel]);
+            if semantic_mask_value(person, x, y, width, height) >= 0.5 {
+                person_tone.push(base_luminance[pixel]);
+                person_hdr.push(renderer_linear_luminance[pixel]);
             }
-            if semantic_mask_value(skin, x, y, width, scene.height) >= 0.5 {
-                skin_tone.push(scene.base_luminance[pixel]);
-                skin_hdr.push(scene.renderer_linear_luminance[pixel]);
-                skin_red.push(scene.base_rgb[pixel * 3]);
-                skin_green.push(scene.base_rgb[pixel * 3 + 1]);
-                skin_blue.push(scene.base_rgb[pixel * 3 + 2]);
+            if semantic_mask_value(skin, x, y, width, height) >= 0.5 {
+                skin_tone.push(base_luminance[pixel]);
+                skin_hdr.push(renderer_linear_luminance[pixel]);
+                skin_red.push(base_rgb[pixel * 3]);
+                skin_green.push(base_rgb[pixel * 3 + 1]);
+                skin_blue.push(base_rgb[pixel * 3 + 2]);
             }
         }
     }
     Ok(AppleStyleStatistics {
-        linear_gtc_image: apple_style_distribution(&scene.gtc_mapped_luminance),
-        linear_image: apple_style_distribution(&scene.renderer_linear_luminance),
+        linear_gtc_image: apple_style_distribution(gtc_mapped_luminance),
+        linear_image: apple_style_distribution(renderer_linear_luminance),
         linear_image_person_segment_based: apple_style_distribution(&person_hdr),
         linear_image_skin_based: apple_style_distribution(&skin_hdr),
-        tone_mapped_image: apple_style_distribution(&scene.base_luminance),
+        tone_mapped_image: apple_style_distribution(base_luminance),
         tone_mapped_image_blue_channel_skin_based: apple_style_distribution(&skin_blue),
         tone_mapped_image_green_channel_skin_based: apple_style_distribution(&skin_green),
         tone_mapped_image_person_segment_based: apple_style_distribution(&person_tone),
