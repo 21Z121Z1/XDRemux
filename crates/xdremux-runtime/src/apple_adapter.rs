@@ -869,6 +869,23 @@ impl AppleAdapterClient {
         payloads: &[AppleAuxiliaryPayload],
         maker_apple_integer_dictionaries: BTreeMap<String, BTreeMap<String, i64>>,
     ) -> Result<()> {
+        self.write_auxiliary(
+            input,
+            output,
+            payloads,
+            maker_apple_integer_dictionaries,
+            None,
+        )
+    }
+
+    pub(super) fn write_auxiliary(
+        &self,
+        input: &Path,
+        output: &Path,
+        payloads: &[AppleAuxiliaryPayload],
+        maker_apple_integer_dictionaries: BTreeMap<String, BTreeMap<String, i64>>,
+        heic_quality: Option<f64>,
+    ) -> Result<()> {
         if payloads.is_empty() {
             return Err(RuntimeError::new(
                 "Apple ImageIO auxiliary write",
@@ -893,6 +910,7 @@ impl AppleAdapterClient {
             operation: "imageio-write-auxiliary",
             input_path: input_path(input)?,
             output_path: input_path(output)?,
+            lossy_quality: heic_quality,
             auxiliary_payloads: wire_payloads,
             maker_apple_integer_dictionaries,
         };
@@ -1694,6 +1712,8 @@ struct CinematicEnvelopeResponseFacts {
 
 #[derive(Debug, Serialize)]
 struct WriteAuxiliaryRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lossy_quality: Option<f64>,
     schema_version: u32,
     operation: &'static str,
     input_path: String,

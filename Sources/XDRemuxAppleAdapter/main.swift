@@ -571,7 +571,8 @@ private func imageIOWriteAuxiliary(
     inputPath: String,
     outputPath: String,
     payloads: [AuxiliaryPayloadRequest],
-    makerAppleIntegerDictionaries: [String: [String: Int64]]
+    makerAppleIntegerDictionaries: [String: [String: Int64]],
+    heicQuality: Double?
 ) throws {
     guard !payloads.isEmpty else {
         fail("imageio-write-auxiliary requires at least one auxiliary payload")
@@ -582,7 +583,7 @@ private func imageIOWriteAuxiliary(
           let sourceType = CGImageSourceGetType(source),
           let destination = CGImageDestinationCreateWithURL(
               outputURL as CFURL,
-              sourceType,
+              heicQuality == nil ? sourceType : UTType.heic.identifier as CFString,
               1,
               nil
           ) else {
@@ -590,8 +591,19 @@ private func imageIOWriteAuxiliary(
     }
 
     var imageOptions: [CFString: Any] = [
-        kCGImageDestinationPreserveGainMap: true,
+        kCGImageDestinationPreserveGainMap: heicQuality == nil,
     ]
+    if let quality = heicQuality {
+        guard (0.0...1.0).contains(quality) else { fail("invalid HEIC quality") }
+        imageOptions[kCGImageDestinationLossyCompressionQuality] = quality
+        // The JPEG ICC describes the wide-gamut pixels even when Exif also claims sRGB.
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        imageOptions[kCGImagePropertyOrientation] = properties?[kCGImagePropertyOrientation]
+        imageOptions[kCGImagePropertyTIFFDictionary] = properties?[kCGImagePropertyTIFFDictionary]
+        var exif = properties?[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
+        exif[kCGImagePropertyExifColorSpace] = 65535
+        imageOptions[kCGImagePropertyExifDictionary] = exif
+    }
     if !makerAppleIntegerDictionaries.isEmpty {
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
         var maker: [String: Any] = [:]
@@ -768,7 +780,8 @@ private func encodedResponse(for input: Data) throws -> Data {
         fail("XDRemux Apple adapter requires arm64 and macOS 27 or newer", status: 1)
     }
 
-    if ["styles-decode-reverse", "styles-decode-deltm", "styles-encode-linear", "styles-readback", "styles-decode-matte", "styles-decode-linear-thumbnail", "live-styles-decode", "live-hlg-readback"].contains(request.operation) {
+    if ["styles-decode-reverse", "styles-decode-deltm", "styles-encode-linear", "styles-readback", "styles-decode-matte", "styles-decode-linear-thumbnail", "live-styles-decode", "live-hlg-readback",
+        "styles-raw9", "styles-learn", "styles-delta", "styles-thumbnail-codes"].contains(request.operation) {
         let object = try JSONSerialization.jsonObject(with: input) as! [String: Any]
         var nativeError: NSError?
         guard let result = XDStylesPerform(object, &nativeError) else {
@@ -1052,7 +1065,8 @@ private func encodedResponse(for input: Data) throws -> Data {
             inputPath: inputPath,
             outputPath: outputPath,
             payloads: payloads,
-            makerAppleIntegerDictionaries: request.makerAppleIntegerDictionaries ?? [:]
+            makerAppleIntegerDictionaries: request.makerAppleIntegerDictionaries ?? [:],
+            heicQuality: request.lossyQuality
         )
         response = AdapterResponse(
             schemaVersion: schemaVersion,

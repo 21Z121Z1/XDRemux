@@ -650,7 +650,7 @@ pub fn apple_style_apply_global_tone_curve(
         .collect())
 }
 
-fn srgb_encode(linear: f64) -> f64 {
+pub(super) fn srgb_encode(linear: f64) -> f64 {
     if linear <= 0.003_130_8 {
         linear * 12.92
     } else {
@@ -1375,6 +1375,12 @@ pub struct AppleStylePropertyListRequest<'a> {
 pub fn apple_style_property_list(
     request: &AppleStylePropertyListRequest<'_>,
 ) -> Result<Vec<u8>, AppleStyleDataError> {
+    serialize_binary_plist(PlistValue::Dictionary(style_properties(request)?))
+}
+
+pub(super) fn style_properties(
+    request: &AppleStylePropertyListRequest<'_>,
+) -> Result<BTreeMap<String, PlistValue>, AppleStyleDataError> {
     validate_apple_style_data(request.style_data)?;
     if request.global_tone_curve.len() != 516
         || request.tone_light_map.len() != APPLE_STYLE_LIGHT_MAP_BYTE_COUNT
@@ -1396,7 +1402,7 @@ pub fn apple_style_property_list(
     validate_style_statistics(request.statistics)?;
 
     let statistics = style_statistics_value(request.statistics);
-    let root = plist_dictionary([
+    Ok([
         ("0", PlistValue::Integer(15)),
         ("1", PlistValue::Data(request.style_data.to_vec())),
         ("2", PlistValue::Bool(true)),
@@ -1437,8 +1443,10 @@ pub fn apple_style_property_list(
         ),
         ("j", PlistValue::Real(request.face_exposure_boost)),
         ("k", PlistValue::Bool(false)),
-    ]);
-    serialize_binary_plist(root)
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value))
+    .collect())
 }
 
 fn validate_style_statistics(statistics: &AppleStyleStatistics) -> Result<(), AppleStyleDataError> {
@@ -2287,7 +2295,10 @@ fn coefficient_bound(style: AppleKey1Style, index: usize) -> f64 {
     }
 }
 
-fn solve_linear_system(matrix: &[f64], vector: &[f64]) -> Result<Vec<f64>, AppleStyleDataError> {
+pub(super) fn solve_linear_system(
+    matrix: &[f64],
+    vector: &[f64],
+) -> Result<Vec<f64>, AppleStyleDataError> {
     let count = vector.len();
     if matrix.len() != count * count {
         return Err(AppleStyleDataError::SingularSystem);

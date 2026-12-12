@@ -16,6 +16,7 @@ mod apple_texture;
 mod apple_texture_stats;
 mod capabilities;
 mod cinematic_camera;
+pub mod dng_styles;
 mod execution;
 mod portable_inference;
 mod product_policy;

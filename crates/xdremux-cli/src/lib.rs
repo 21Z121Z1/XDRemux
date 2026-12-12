@@ -80,6 +80,15 @@ enum RootCommand {
     HdrLook(hdr_look::HdrLookArgs),
     /// Reconstruct relative scene HDR using a photo's embedded Photographic Styles resources (macOS).
     ReconstructStyles(reconstruct_styles::ReconstructStylesArgs),
+    /// Infer B-conservative Photographic Styles from a DNG and its HDR preview (macOS).
+    DngStyles {
+        /// OPPO Find X9 Ultra DNG with a full-size Display P3 JPEG and ISO gain map.
+        #[arg(long)]
+        input: PathBuf,
+        /// New HEIC file. Existing files are never replaced.
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Inspect one input without converting it.
     Inspect(InspectArgs),
     /// Convert one supported source with the unified Rust engine/runtime.
@@ -264,6 +273,7 @@ impl ProductConversionArgs {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn has_portable_override(&self) -> bool {
         self.models_dir.is_some()
             || self.allow_research_models
@@ -2617,6 +2627,27 @@ where
     };
     let language = cli.lang.unwrap_or(language);
     let outcome = match cli.command {
+        RootCommand::DngStyles { input, output } => {
+            #[cfg(target_os = "macos")]
+            let result = resolve_apple_adapter_executable().and_then(|executable| {
+                xdremux_runtime::generate_dng_styles(&executable, &input, &output)
+                    .map_err(|error| error.to_string())
+            });
+            #[cfg(not(target_os = "macos"))]
+            let result: Result<(), String> = {
+                let _ = input;
+                Err("DNG Styles requires the macOS Apple adapter".into())
+            };
+            match result {
+                Ok(()) => {
+                    CliOutcome::from_success(writeln!(stdout, "{}", output.display()).is_ok())
+                }
+                Err(error) => {
+                    let _ = writeln!(stderr, "{error}");
+                    CliOutcome::Failure
+                }
+            }
+        }
         RootCommand::HdrLook(arguments) => hdr_look::run(language, arguments, stdout, stderr),
         RootCommand::ReconstructStyles(arguments) => {
             reconstruct_styles::run(arguments, stdout, stderr)

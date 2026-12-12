@@ -100,6 +100,7 @@ fn about(name: &str) -> &'static str {
         "verify" => "校验 models.json、SHA-256 哈希、研究用途门禁与 ONNX Runtime 状态。",
         "hdr-look" => "为静态照片和实况照片生成 De-LTM 或保留原观感的 HDR。",
         "reconstruct-styles" => "使用内嵌摄影风格资源重建相对场景 HDR（macOS）。",
+        "dng-styles" => "从 DNG 和内嵌 HDR JPEG 推理 B-conservative 摄影风格（macOS）。",
         _ => "",
     }
 }
@@ -122,6 +123,8 @@ fn description(command: &str, id: &str) -> Option<&'static str> {
         ("reconstruct-styles", "output_dir") => "研究输出目录，保留 HDR HEIC、EXR 和验证报告。",
         ("reconstruct-styles", "max_edge") => "处理与 Gain Map 长边；0 使用原始像素。",
         ("reconstruct-styles", "display_headroom") => "生成指定亮度余量的显示目标：2、4 或 8。",
+        ("dng-styles", "input") => "内含全尺寸 Display P3 JPEG 和 ISO 增益图的 OPPO Find X9 Ultra DNG。",
+        ("dng-styles", "output") => "新的 HEIC 文件，已有文件不会被覆盖。",
         (_, "version") => "显示版本信息",
         (_, "lang") => "终端显示语言（en 或 zh-CN）；JSON 始终保持不变。",
         ("convert", "input") => "输入 ProXDR、Motion Photo，或搭配 --apple-cinematic 的普通视频。",

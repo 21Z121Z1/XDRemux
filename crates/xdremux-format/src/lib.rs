@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Product codec inspection with shared public format primitives.
 pub mod codec;
+pub mod dng;
 pub mod dual_jpeg;
 pub mod hevc;
 pub mod jpeg;

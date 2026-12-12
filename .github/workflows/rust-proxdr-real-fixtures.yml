@@ -112,6 +112,9 @@ jobs:
         working-directory: archive/differential-base
         env:
           EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+          # The baseline is a historical comparison reference. Report its warnings
+          # without failing; the candidate build above keeps the strict setting.
+          CARGO_BUILD_WARNINGS: warn
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_BASE"

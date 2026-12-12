@@ -195,7 +195,7 @@ fn validated_gain_jpeg<'a>(
     ))
 }
 
-fn gain_map_target(jpeg: &[u8]) -> Result<(RasterPixelFormat, GainMapEncodeProfile)> {
+pub(crate) fn gain_map_target(jpeg: &[u8]) -> Result<(RasterPixelFormat, GainMapEncodeProfile)> {
     let frame = probe_jpeg_frame_profile(jpeg)
         .map_err(|error| RuntimeError::external("Ultra HDR gain-map JPEG profile", error))?;
     let (format, channels, chroma) = match frame.component_count() {
@@ -262,23 +262,38 @@ pub(crate) fn assemble_jpeg_gain_map(
             "decoded gain-map dimensions differ from JPEG SOF",
         ));
     }
+    attach_jpeg_gain_map(
+        heif,
+        base_heif,
+        alternate_icc.as_deref(),
+        &gain.metadata,
+        GainMapTileEncodeRequest::reference_compatible(decoded, target),
+        transform_xmp,
+    )
+}
+
+pub(crate) fn attach_jpeg_gain_map(
+    heif: &LibHeifProvider,
+    base_heif: &[u8],
+    alternate_icc: Option<&[u8]>,
+    metadata: &UltraHdrGainMapMetadata,
+    request: GainMapTileEncodeRequest,
+    transform_xmp: impl FnOnce(Vec<u8>) -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
     let encoded = heif
-        .encode_gain_map_tiles(&GainMapTileEncodeRequest::reference_compatible(
-            decoded, target,
-        ))
+        .encode_gain_map_tiles(&request)
         .map_err(|error| RuntimeError::external("Ultra HDR HEVC Gain Map encode", error))?;
 
     // ISO 21496-1 C.4.7: without an alternate ICC the application primaries
     // are the base primaries, including when the source flag is zero. The
     // HEIF writer may choose a new alternate encoding, but must not move the
     // per-channel gain operation into that new space.
-    let use_base_colour_space = gain.metadata.use_base_color_space || alternate_icc.is_none();
-    let tmap_payload = gain
-        .metadata
+    let use_base_colour_space = metadata.use_base_color_space || alternate_icc.is_none();
+    let tmap_payload = metadata
         .to_tmap_payload(use_base_colour_space)
         .map_err(|error| RuntimeError::external("Ultra HDR ISO tmap", error))?;
     let xmp_payload = transform_xmp(
-        gain.metadata
+        metadata
             .to_hdrgm_xmp()
             .map_err(|error| RuntimeError::external("Ultra HDR hdrgm XMP", error))?,
     )?;
@@ -312,7 +327,7 @@ pub(crate) fn assemble_jpeg_gain_map(
         base_heif,
         &IsoGainMapAssembly {
             profile: None,
-            alternate_icc: alternate_icc.as_deref(),
+            alternate_icc,
             gain_map: direct,
             tmap_payload: &tmap_payload,
             xmp_payload: &xmp_payload,
