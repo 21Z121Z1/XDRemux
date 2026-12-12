@@ -35,9 +35,8 @@ fn convert_command_executes_full_rust_proxdr_pipeline() {
 
     let args = vec![
         OsString::from("convert"),
-        OsString::from("--input"),
         path_arg(&input),
-        OsString::from("--output"),
+        OsString::from("-o"),
         path_arg(&output),
     ];
     let mut stdout = Vec::new();
@@ -72,4 +71,45 @@ fn convert_command_executes_full_rust_proxdr_pipeline() {
         .any(|window| window == b"local.lhdr.gainmap"));
 
     fs::remove_dir_all(work).expect("temporary test directory must be removed");
+}
+
+#[test]
+fn convert_defaults_to_safe_sibling_and_requires_explicit_in_place_to_overwrite() {
+    let work = unique_dir();
+    fs::create_dir_all(&work).unwrap();
+    let input = work.join("photo.heic");
+    let original = fs::read(public_proxdr_fixture()).unwrap();
+    fs::write(&input, &original).unwrap();
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let code = xdremux_cli::run_from(
+        [OsString::from("convert"), path_arg(&input)],
+        &mut stdout,
+        &mut stderr,
+    );
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&stderr));
+    assert_eq!(
+        fs::read(&input).unwrap(),
+        original,
+        "omitting -o must preserve source"
+    );
+    let sibling = work.join("photo.xdremux.heic");
+    assert!(sibling.is_file());
+
+    stdout.clear();
+    stderr.clear();
+    let code = xdremux_cli::run_from(
+        [
+            OsString::from("convert"),
+            path_arg(&input),
+            OsString::from("--in-place"),
+        ],
+        &mut stdout,
+        &mut stderr,
+    );
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&stderr));
+    assert!(String::from_utf8(stdout).unwrap().contains("(in place)"));
+    validate_gain_map_structure(&fs::read(&input).unwrap()).unwrap();
+    fs::remove_dir_all(work).unwrap();
 }

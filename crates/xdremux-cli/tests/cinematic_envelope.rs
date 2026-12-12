@@ -1,67 +1,58 @@
 #[test]
-fn cinematic_is_a_conversion_flag_on_both_entry_points() {
+fn cinematic_is_selected_through_unified_convert_apple_flag() {
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let status = xdremux_cli::run_from(["convert", "--help"], &mut stdout, &mut stderr);
     assert_eq!(status, 0);
     let help = String::from_utf8(stdout).unwrap();
     for option in [
-        "--input",
+        "<INPUT>...",
         "--output",
-        "--apple-cinematic",
+        "--apple",
         "--focal-length-35mm",
         "--aperture",
     ] {
-        assert!(help.contains(option), "missing {option}");
+        assert!(help.contains(option), "missing {option}: {help}");
     }
-    stdout = Vec::new();
-    stderr = Vec::new();
-    let status = xdremux_cli::run_from(["batch", "--help"], &mut stdout, &mut stderr);
-    assert_eq!(status, 0);
-    assert!(String::from_utf8(stdout)
-        .unwrap()
-        .contains("--apple-cinematic"));
     assert!(stderr.is_empty());
 }
 
 #[test]
 fn cinematic_configuration_requires_the_feature_and_rejects_image_intents() {
-    for command in ["convert", "batch"] {
-        for other in [
-            "--apple-styles",
-            "--apple-portrait",
-            "--apple-portrait-oppo",
-            "--oppo-compatible",
-        ] {
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            assert_eq!(
-                xdremux_cli::run_from(
-                    [command, "--input", "clip.mov", "--apple-cinematic", other],
-                    &mut stdout,
-                    &mut stderr
-                ),
-                2
-            );
-            assert!(String::from_utf8(stderr)
-                .unwrap()
-                .contains("cannot be used"));
-        }
-        for parameter in ["--focal-length-35mm", "--aperture"] {
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            assert_eq!(
-                xdremux_cli::run_from(
-                    [command, "--input", "clip.mov", parameter, "3"],
-                    &mut stdout,
-                    &mut stderr
-                ),
-                2
-            );
-            assert!(String::from_utf8(stderr)
-                .unwrap()
-                .contains("--apple-cinematic"));
-        }
+    for other in ["styles", "portrait", "portrait-oppo"] {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        assert_eq!(
+            xdremux_cli::run_from(
+                [
+                    "convert",
+                    "clip.mov",
+                    "--apple",
+                    &format!("cinematic,{other}")
+                ],
+                &mut stdout,
+                &mut stderr
+            ),
+            2
+        );
+        assert!(String::from_utf8(stderr)
+            .unwrap()
+            .contains("not yet supported"));
+    }
+    for parameter in ["--focal-length-35mm", "--aperture"] {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        assert_eq!(
+            xdremux_cli::run_from(
+                ["convert", "clip.mov", parameter, "3"],
+                &mut stdout,
+                &mut stderr
+            ),
+            2
+        );
+        assert!(String::from_utf8(stderr)
+            .unwrap()
+            .contains("--apple cinematic"));
     }
 }
 
@@ -73,11 +64,11 @@ fn cinematic_command_rejects_unsupported_platform_before_opening_input() {
     let status = xdremux_cli::run_from(
         [
             "convert",
-            "--apple-cinematic",
-            "--input",
             "missing.mp4",
-            "--output",
+            "-o",
             "pending.mov",
+            "--apple",
+            "cinematic",
         ],
         &mut stdout,
         &mut stderr,

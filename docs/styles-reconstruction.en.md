@@ -2,7 +2,7 @@
 
 English | [简体中文](styles-reconstruction.md)
 
-`xdremux reconstruct-styles` reconstructs relative scene luminance from an original Apple HEIF photo. It keeps the compressed SDR primary, its colour properties, and its geometry. A new RGB ISO Gain Map carries the HDR appearance. The SDR appearance stays unchanged.
+`xdremux-dev reconstruct-styles` reconstructs relative scene luminance from an original Apple HEIF photo. It keeps the compressed SDR primary, its colour properties, and its geometry. A new RGB ISO Gain Map carries the HDR appearance. The SDR appearance stays unchanged.
 
 This command requires macOS, Metal, and the bundled `xdremux-apple-adapter`. It uses private Apple framework methods. The adapter checks their signatures before calling them. A future system version can make this capability unavailable.
 
@@ -11,7 +11,7 @@ This command requires macOS, Metal, and the bundled `xdremux-apple-adapter`. It 
 The input must contain Styles metadata linked to the primary, a Style Delta Map, and a Linear Thumbnail. The supported metadata versions are `0.8`, `0.9`, `0.15`, and `0.16`. The command selects resources through HEIF relationships, not fixed item numbers, filenames, or camera models. A Styles name or preset alone is insufficient. Unknown versions, incomplete resources, inconsistent geometry, and failed consumer checks produce an error.
 
 ```bash
-xdremux reconstruct-styles \
+xdremux-dev reconstruct-styles \
   --input original.HEIC \
   --output-dir reconstructed
 ```
@@ -36,7 +36,7 @@ Each source gets a new `<source-stem>.reconstructed` directory:
 Use `--display-headroom 2`, `4`, or `8` to render a display target H from the reconstructed scene reference R. This creates `<source-stem>.display-<headroom>x.reconstructed`, adds `display_linear.exr`, and puts H in `hdr.heic`. The default command continues to put R in `hdr.heic`.
 
 ```bash
-xdremux reconstruct-styles --input original.HEIC --output-dir reconstructed --display-headroom 8
+xdremux-dev reconstruct-styles --input original.HEIC --output-dir reconstructed --display-headroom 8
 ```
 
 The display path separates global range mapping, coarse spatial compensation, and creative chroma/skin protection. It does not expose Apple's Tone/Color editor coordinates or a two-dimensional palette. All requested capacities use the same scene-derived 8x master. A 2x or 4x file contains the corresponding endpoint of that common family, with its own declared capacity.

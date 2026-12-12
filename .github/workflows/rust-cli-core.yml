@@ -247,6 +247,7 @@ jobs:
         run: |
           python3 scripts/distribution/linux.py smoke \
             --archive "$RUNNER_TEMP/distribution-artifacts/XDRemux-linux-x86_64.tar.gz" \
+            --dev-cli target/x86_64-unknown-linux-gnu/release/xdremux-dev \
             --fixtures "$GITHUB_WORKSPACE/fixtures" --arch x86_64 \
             --expected-head "$EXPECTED_HEAD" \
             --output "$RUNNER_TEMP/distribution-artifacts/evidence/relocated"
@@ -353,6 +354,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           python scripts/distribution/windows.py smoke `
             --archive "$env:RUNNER_TEMP\distribution-artifacts\XDRemux-windows-x86_64.zip" `
+            --dev-cli target/x86_64-pc-windows-msvc/release/xdremux-dev.exe `
             --fixtures "$env:GITHUB_WORKSPACE\fixtures" --arch x86_64 `
             --expected-head "$env:EXPECTED_HEAD" `
             --output "$env:RUNNER_TEMP\distribution-artifacts\evidence\relocated"
@@ -456,6 +458,7 @@ jobs:
           python3 scripts/distribution/smoke_macos.py \
             --archive "$RUNNER_TEMP/distribution-artifacts/XDRemux-macOS-arm64.tar.gz" \
             --fixtures "$GITHUB_WORKSPACE/fixtures" --arch arm64 \
+            --dev-cli target/aarch64-apple-darwin/release/xdremux-dev \
             --expected-head "$EXPECTED_HEAD" \
             --output "$RUNNER_TEMP/distribution-artifacts/evidence/relocated"
       - name: Convert X9 Ultra fixtures and render Key 1 before and after

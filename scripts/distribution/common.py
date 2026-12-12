@@ -406,8 +406,25 @@ def verify_archive_checksum(archive_path: Path) -> str:
     return actual
 
 
-def run_fixture_smoke_checks(cli: Path, fixtures: Path, work: Path, run_fn, report: dict) -> None:
+def run_fixture_smoke_checks(
+    cli: Path,
+    fixtures: Path,
+    work: Path,
+    run_fn,
+    report: dict,
+    *,
+    dev_cli: Path | None = None,
+    run_dev_fn=None,
+) -> None:
     fixtures = fixtures.resolve()
+    validator = dev_cli
+    if validator is None:
+        sibling = cli.with_name(f"xdremux-dev{cli.suffix}")
+        if sibling.is_file():
+            validator = sibling
+        else:
+            raise ValueError("pass --dev-cli pointing to xdremux-dev to validate smoke outputs")
+    validate_fn = run_dev_fn or run_fn
     identities = {
         line.split(maxsplit=1)[1].strip(): line.split()[0]
         for line in (fixtures / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
@@ -421,12 +438,12 @@ def run_fixture_smoke_checks(cli: Path, fixtures: Path, work: Path, run_fn, repo
         input_path = work / f"input-{index}.heic"
         shutil.copy2(source, input_path)
         output_path = work / f"converted-{index}.heic"
-        run_fn(f"convert-{index}", [cli, "convert", "--input", input_path, "--output", output_path])
+        run_fn(f"convert-{index}", [cli, "convert", input_path, "-o", output_path])
         outputs = [output_path, output_path.with_suffix(".mov")] if index == 0 else [output_path]
         records = []
         for item in outputs:
             validation = json.loads(
-                run_fn(f"validate-{index}-{item.suffix[1:]}", [cli, "validate", item, "--json"])
+                validate_fn(f"validate-{index}-{item.suffix[1:]}", [validator, "validate", item, "--json"])
             )
             expected_kind = "live-photo" if index == 0 else "iso-hdr-heif"
             if validation.get("valid") is not True or validation.get("kind") != expected_kind:
@@ -435,7 +452,7 @@ def run_fixture_smoke_checks(cli: Path, fixtures: Path, work: Path, run_fn, repo
         if sha256(source) != original_hash or sha256(input_path) != original_hash:
             raise ValueError("Conversion changed the original input")
         if index == 0:
-            run_fn("reject-existing-pair", [cli, "convert", "--input", input_path, "--output", output_path], success=False)
+            run_fn("reject-existing-pair", [cli, "convert", input_path, "-o", output_path], success=False)
             if any(sha256(item) != record["sha256"] for item, record in zip(outputs, records)):
                 raise ValueError("Rejected conversion changed the existing pair")
         report["fixtures"].append({"source": relative, "sha256": original_hash, "outputs": records})

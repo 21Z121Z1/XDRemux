@@ -12,16 +12,16 @@ XDRemux 通过 Rust `xdremux` CLI 提供 Apple 编辑功能。Rust 负责产品�
 
 可移植的 Rust 核心仍保留 Linux、Windows 和 macOS 测试。这些检查不能证明各平台均可使用 Apple 功能。即使系统和架构受支持，仍需验证具体 API、源资源、GPU 执行结果和最终文件。
 
-| `convert` 或 `batch` 选项 | 请求的结果 |
+| `convert` `--apple` 取值 | 请求的结果 |
 | --- | --- |
-| `--apple-styles` | 为含 HDR 增益图的静态照片生成摄影风格与纹理风格（macOS Apple 适配器或跨平台 `--inference-backend portable`），并支持 macOS Apple 实况照片输出。 |
-| `--apple-portrait` | 生成包含完整 5 路语义蒙版的 Apple 人像，通过 `--inference-backend portable` 同时支持 OPPO 人像 HEIC 与任意 HDR 或纯 SDR 静态照片（纯 SDR 绝不伪造 HDR 增益图）。 |
-| `--apple-portrait-oppo` | 使用 OPPO 深度与已有源蒙版生成 Apple 人像，不调用 Vision。 |
-| `--apple-cinematic` | 为普通视频生成实验性的待预处理电影元数据。详见[电影效果指南](cinematic.md)。 |
+| `--apple styles` | 为含 HDR 增益图的静态照片（macOS Apple 适配器或跨平台 `--inference-backend portable`）、受支持的 OPPO DNG 预览图（macOS）与 macOS Apple 实况照片生成摄影风格与纹理风格。 |
+| `--apple portrait` | 生成包含完整 5 路语义蒙版的 Apple 人像，通过 `--inference-backend portable` 同时支持 OPPO 人像 HEIC 与任意 HDR 或纯 SDR 静态照片（纯 SDR 绝不伪造 HDR 增益图）。 |
+| `--apple portrait-oppo` | 使用 OPPO 深度与已有源蒙版生成 Apple 人像，不调用 Vision。 |
+| `--apple cinematic` | 为普通视频生成实验性的待预处理电影元数据。详见[电影效果指南](cinematic.md)。 |
 
-这些选项互斥，并且都不能与 `--oppo-compatible` 组合使用。它们不增加独立的 Apple CLI 子命令。适配器、供体、后端和求解器的底层控制不属于公开产品选项。当前组合规则由 [CLI 解析器](../crates/xdremux-cli/src/lib.rs)定义。
+`--apple` 接受逗号分隔列表以便未来支持多特性组合，但当前会在传入尚不支持的组合（例如 `portrait,styles` 或 `portrait,portrait-oppo`）时以退出码 `2` 拒绝。指定 `--target` 时，Apple 编辑功能也必须配合 `--target apple`。适配器、供体、后端和求解器的底层控制不属于公开产品选项。当前组合规则由 [CLI 解析器](../crates/xdremux-cli/src/lib.rs)定义。
 
-标准 HDR、OPPO 兼容输出、Motion Photo 转换、批处理、分类、检查和可移植验证仍属于 Rust 产品操作。
+标准 HDR、OPPO 兼容输出（`--target oppo`）、Motion Photo 转换、批处理、分类与便携式模型校验仍属于公开 Rust 产品操作；内部检查与验证位于 `xdremux-dev`。
 
 ## 平台边界
 
@@ -48,18 +48,18 @@ Rust 根据源文件生成风格，负责约束搜索、key 1 与 plist 合成�
 
 ### DNG 摄影风格
 
-实验性命令 [`dng-styles`](cli.md#dng-styles) 支持 OPPO Find X9 Ultra 的特定 DNG 1.4 布局。它会核对 16 位 BGGR 阵列、双光源相机配置文件、全尺寸 Display P3 JPEG、方向一致性（Exif 1 或 6）以及宽高各为一半的 ISO 增益图。增益图须在主图色彩空间中应用，且只有一组参数。三分量增益图保留各自的 RGB 通道。
+向 [`xdremux convert --apple styles`](cli.md#dng-摄影风格) 传入 `.dng` 文件支持 OPPO Find X9 Ultra 的特定 DNG 1.4 布局。它会核对 16 位 BGGR 阵列、双光源相机配置文件、全尺寸 Display P3 JPEG、方向一致性（Exif 1 或 6）以及宽高各为一半的 ISO 增益图。增益图须在主图色彩空间中应用，且只有一组参数。三分量增益图保留各自的 RGB 通道。
 
 B-conservative 将相机渲染结果与内嵌 JPEG 配准，利用 DNG 相机配置文件对 JPEG 做受限校正。风格系数和 Delta 目标都采用学习所得变化的 15%。空间 Delta 编码为单张 Main10 HEVC 图像，色调曲线根据解码后的线性缩略图拟合。
 
-`dng-styles` 还会在发布前基于 DNG 内嵌 Display P3 预览图生成纹理风格数据。使用 `--inference-backend apple`（或未传入便携式参数时的 `auto`）时，走 macOS Apple 适配器（`XDTextureNative`）；使用 `--inference-backend portable`（或传入 `--models-dir`、`--model-profile high-quality`、`--allow-research-models` 时的 `auto`）时，会将内嵌预览 JPEG 与 Display P3 线性引导图校正为正向显示坐标（支持 Exif 1 或 6），调用 `xdremux-infer` 推理，使用纯 Rust 清洁室 CPU 算法计算 `Mattify`、`UnderEyeBrightening` 与 `SkinSmoothingStandalone` 统计，经 `libheif` 无损编码 13 个语义遮罩与匹配的人物实例遮罩，并写入 MakerApple tag 25（`0x00202000`），同时逐字节保留原有主图、Gain Map 与摄影风格 V1 载荷。
+DNG `--apple styles` 还会在发布前基于 DNG 内嵌 Display P3 预览图生成纹理风格数据。使用 `--inference-backend apple`（或未传入便携式参数时的 `auto`）时，走 macOS Apple 适配器（`XDTextureNative`）；使用 `--inference-backend portable`（或传入 `--models-dir`、`--model-profile high-quality`、`--allow-research-models` 时的 `auto`）时，会将内嵌预览 JPEG 与 Display P3 线性引导图校正为正向显示坐标（支持 Exif 1 或 6），调用 `xdremux-infer` 推理，使用纯 Rust 清洁室 CPU 算法计算 `Mattify`、`UnderEyeBrightening` 与 `SkinSmoothingStandalone` 统计，经 `libheif` 无损编码 13 个语义遮罩与匹配的人物实例遮罩，并写入 MakerApple tag 25（`0x00202000`），同时逐字节保留原有主图、Gain Map 与摄影风格 V1 载荷。
 
-原生能力缺失、配准依据不足、结构或纹理校验失败，或反向渲染失败时，命令不会发布文件。发布前会同时检查纯 Rust 摄影风格+纹理风格结构契约、原生 `XDTextureNative` 回读（便携式路径额外校验人数一致）以及预览分辨率下的 `styles-decode-reverse` 回读。组合后的输出满足 `validate --apple-styles` 校验。这些检查仅建立 `portable-structural` 与 `native-framework` 证据；“照片”中的全分辨率交互编辑、纹理强度响应、保存与重新打开仍需单独的真机验证。
+原生能力缺失、配准依据不足、结构或纹理校验失败，或反向渲染失败时，命令不会发布文件。发布前会同时检查纯 Rust 摄影风格+纹理风格结构契约、原生 `XDTextureNative` 回读（便携式路径额外校验人数一致）以及预览分辨率下的 `styles-decode-reverse` 回读。组合后的输出满足 `xdremux-dev validate --apple-styles` 校验。这些检查仅建立 `portable-structural` 与 `native-framework` 证据；“照片”中的全分辨率交互编辑、纹理强度响应、保存与重新打开仍需单独的真机验证。
 
 ### 从 Motion Photo 生成实况照片
 
 ```bash
-xdremux convert --input OPPO_MOTION.jpg --apple-styles --motion-target apple-pvt --output Live.pvt
+xdremux convert OPPO_MOTION.jpg --apple styles --motion-format pvt -o Live.pvt
 ```
 
 macOS 上的单文件 `convert` 可通过 Apple 适配器输出 HEIC/MOV 文件对或 PVT。转换后的封面须包含 ISO HDR Gain Map，运动视频须可解码，且首帧时间为零、各帧时间戳可精确表示。批处理与 Android Motion Photo 输出会拒绝此组合。
@@ -70,7 +70,7 @@ XDRemux 将运动视频的每个展示帧解码为缩小的线性 BT.2020 图像
 
 ### 同一开关生成纹理风格
 
-`--apple-styles` 在同一次操作中生成纹理风格，不增加独立纹理选项。使用 `validate --apple-styles` 检查摄影风格输出；普通 HDR 输出不能通过这项检查。
+`--apple styles` 在同一次操作中生成纹理风格，不增加独立纹理选项。使用 `xdremux-dev validate --apple-styles` 检查摄影风格输出；普通 HDR 输出不能通过这项检查。
 
 纹理生成需要已在 macOS 27 测试的私有 Vision 和 CMImaging API。API 缺失或原生操作失败时，整个风格事务在发布前失败。
 
@@ -235,7 +235,7 @@ Rust 负责源数据预检、OPPO 数据块解析、焦点与方向策略、容�
 
 ### 源数据模式与效果限制
 
-`--apple-portrait-oppo` 使用 OPPO 源数据，不调用 Vision 或其私有分割 SPI。由于仍使用公开 ImageIO 和 Core Image 操作，该模式依然需要 macOS。
+`--apple portrait-oppo` 使用 OPPO 源数据，不调用 Vision 或其私有分割 SPI。由于仍使用公开 ImageIO 和 Core Image 操作，该模式依然需要 macOS。
 
 | 资源 | 源数据模式 |
 | --- | --- |
@@ -245,7 +245,7 @@ Rust 负责源数据预检、OPPO 数据块解析、焦点与方向策略、容�
 | 头发蒙版 | 仅在 OPPO 头发平面具有可信前景时添加。 |
 | 皮肤、牙齿和眼镜蒙版 | 保持缺失，不生成替代蒙版。 |
 
-与完整的 `--apple-portrait` 模式相比，此模式的效果受限。蒙版分辨率较低或缺失时，主体分离和发丝细节可能减少，语义光效及相关编辑也可能受限。
+与完整的 `--apple portrait` 模式相比，此模式的效果受限。蒙版分辨率较低或缺失时，主体分离和发丝细节可能减少，语义光效及相关编辑也可能受限。
 
 只有深度的输出可以满足源数据模式契约，但不等于完整语义资源集。OPPO 宠物平面不会被改标为人物或头发蒙版。
 
@@ -267,10 +267,10 @@ python3 scripts/apple/check_rust_cli_oppo_portrait.py
 
 在 Linux、Windows 以及不使用 Apple SPI 的 macOS 上，`--inference-backend portable`（或在缺少 `xdremux-apple-adapter` 时的 `auto`）完全通过可移植 Rust 栈与本地 `xdremux-infer` ONNX Runtime 辅助进程执行静态照片的 Apple 人像、摄影风格与纹理风格生成：
 
-- **人像（`--apple-portrait`）**：同时支持 OPPO 人像 HEIC（保留未虚化 `src.image`、HDR 增益图、实拍 zstd `rear.depth` 深度与先验）以及任意普通静态照片（ProXDR HEIC、ISO HDR HEIC、Ultra HDR JPEG、纯 SDR HEIC 与纯 SDR JPEG）。纯 SDR 输入保持纯 SDR，绝不伪造 HDR 增益图。焦点遵循确定性 5 级优先级：`--focus-point X,Y`、EXIF `SubjectArea`、主检测人脸、人物蒙版质心、中心回退。
-- **摄影风格与净室纹理风格（`--apple-styles`）**：严格仅接受包含 HDR 增益图的静态照片（ProXDR HEIC、ISO HDR HEIC 或 Ultra HDR JPEG），显式拒绝纯 SDR 输入。Linear Thumbnail 通过进程内 10-bit 4:2:0 Main10 HEVC（`libheif` + 多位深 `x265`）编码；SmartStyle tag 84 与纹理 tag 25（`0x00202000`）通过纯 Rust EXIF MakerApple 补丁写入；纹理风格的 3 组 `imageStats`（`Mattify`、`UnderEyeBrightening`、`SkinSmoothingStandalone`）、13 路语义辅助蒙版、单人实例蒙版与 version-3 plist 全部由净室解析数学 Rust 代码生成，不包含任何复制的厂商二进制表。实况照片动态风格仍仅限 macOS 适配器。
+- **人像（`--apple portrait`）**：同时支持 OPPO 人像 HEIC（保留未虚化 `src.image`、HDR 增益图、实拍 zstd `rear.depth` 深度与先验）以及任意普通静态照片（ProXDR HEIC、ISO HDR HEIC、Ultra HDR JPEG、纯 SDR HEIC 与纯 SDR JPEG）。纯 SDR 输入保持纯 SDR，绝不伪造 HDR 增益图。焦点遵循确定性 5 级优先级：`--focus-point X,Y`、EXIF `SubjectArea`、主检测人脸、人物蒙版质心、中心回退。
+- **摄影风格与净室纹理风格（`--apple styles`）**：严格仅接受包含 HDR 增益图的静态照片（ProXDR HEIC、ISO HDR HEIC 或 Ultra HDR JPEG）或受支持的 OPPO DNG 预览图，显式拒绝纯 SDR 输入。Linear Thumbnail 通过进程内 10-bit 4:2:0 Main10 HEVC（`libheif` + 多位深 `x265`）编码；SmartStyle tag 84 与纹理 tag 25（`0x00202000`）通过纯 Rust EXIF MakerApple 补丁写入；纹理风格的 3 组 `imageStats`（`Mattify`、`UnderEyeBrightening`、`SkinSmoothingStandalone`）、13 路语义辅助蒙版、单人实例蒙版与 version-3 plist 全部由净室解析数学 Rust 代码生成，不包含任何复制的厂商二进制表。实况照片动态风格仍仅限 macOS 适配器。
 - **模型许可与研究用途显式准入**：本地权重在 `models.json` 中声明，可通过 `xdremux models list` 与 `xdremux models verify` 离线检查（配合 `scripts/distribution/prepare_models.py` 准备；转换过程从不联网下载模型）。默认 `standard` 与 `high-quality` 配置仅使用可商用开源权重（Apache-2.0 / MIT / GPL-3.0），包括面向牙齿/眼镜提示分割的 Apache-2.0 SAM/MobileSAM/SAM 2.1 Tiny 及净室 Rust 牙齿检测回退。用户自备的 Depth Pro 2（`kind: "depth_pro_2"`，`research_only: true`）默认禁用，仅在显式传入 `--allow-research-models` 时允许用于非商业研究用途。
-- **证据级别区分**：纯 Rust 验证（`validate --apple-portrait` / `validate --apple-styles --inference-backend portable`）报告 `evidence_class: "portable-structural"`；macOS 27 上的 ImageIO、`XDStylesNative` 与 `XDTextureNative` 回读对应 `native-framework` 证据。两者均不能替代真实设备上的 Apple Photos 交互编辑、保存与重新打开验证。
+- **证据级别区分**：纯 Rust 验证（`xdremux-dev validate --apple-portrait` / `xdremux-dev validate --apple-styles --inference-backend portable`）报告 `evidence_class: "portable-structural"`；macOS 27 上的 ImageIO、`XDStylesNative` 与 `XDTextureNative` 回读对应 `native-framework` 证据。两者均不能替代真实设备上的 Apple Photos 交互编辑、保存与重新打开验证。
 
 ## 验证与验收
 

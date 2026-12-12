@@ -501,13 +501,25 @@ def smoke(args: argparse.Namespace) -> None:
                     raise RuntimeError(f"{name} exit {result.returncode}; see {evidence}")
                 return result.stdout
 
+            def run_dev(name: str, arguments: list, success: bool = True) -> bytes:
+                command = [str(arg) for arg in arguments]
+                dev_env = {**clean_env, "PATH": f"{package / 'bin'};{clean_env['PATH']}"}
+                result = subprocess.run(command, cwd=work, capture_output=True, timeout=600, env=dev_env)
+                (evidence / f"{name}.stdout").write_bytes(result.stdout)
+                (evidence / f"{name}.stderr").write_bytes(result.stderr)
+                report["commands"].append({"name": name, "command": command, "exit_code": result.returncode})
+                if (result.returncode == 0) != success:
+                    raise RuntimeError(f"{name} exit {result.returncode}; see {evidence}")
+                return result.stdout
+
             run_cmd("help-en", [cli, "--lang", "en", "--help"])
             chinese = run_cmd("help-zh", [cli, "--lang", "zh-CN", "--help"])
             if "用法：" not in chinese.decode("utf-8"):
                 raise ValueError("Packaged Chinese help was not selected")
             version_out = run_cmd("version", [cli, "--version"]).decode("utf-8").strip()
             report["cli_version"] = version_out
-            run_fixture_smoke_checks(cli, args.fixtures, work, run_cmd, report)
+            dev_cli = args.dev_cli.resolve() if args.dev_cli else None
+            run_fixture_smoke_checks(cli, args.fixtures, work, run_cmd, report, dev_cli=dev_cli, run_dev_fn=run_dev)
             report["passed"] = True
     finally:
         report["scratch_removed"] = work is not None and not work.exists()
@@ -539,6 +551,7 @@ def main() -> None:
 
     verify = commands.add_parser("smoke")
     verify.add_argument("--archive", required=True, type=Path)
+    verify.add_argument("--dev-cli", type=Path)
     verify.add_argument("--fixtures", required=True, type=Path)
     verify.add_argument("--arch", required=True, choices=(PRODUCT_ARCH,))
     verify.add_argument("--expected-head", required=True)

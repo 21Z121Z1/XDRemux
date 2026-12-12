@@ -82,7 +82,7 @@ jobs:
         working-directory: fixtures
         run: sha256sum -c SHA256SUMS
       - name: Build canonical Rust CLI
-        run: cargo build --locked -p xdremux-cli --bin xdremux --example revision_equivalence
+        run: cargo build --locked -p xdremux-cli --bin xdremux-dev --bin xdremux --example revision_equivalence
       - name: Validate canonical real fixtures
         if: github.event_name != 'pull_request'
         run: target/debug/examples/revision_equivalence --check-only target/debug/xdremux

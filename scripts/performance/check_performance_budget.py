@@ -122,7 +122,7 @@ def canonical_output(output: dict[str, Any], kind: str, name: str) -> str:
 def batch_receipt(validation: dict[str, Any], inputs: list[dict[str, Any]],
                   paths: dict[str, dict[str, Any]], expected: int, name: str) -> None:
     receipt = validation.get("batch_receipt")
-    if not isinstance(receipt, dict) or receipt.get("command") != "batch":
+    if not isinstance(receipt, dict) or receipt.get("command") not in ("convert", "batch"):
         raise RuntimeError(f"{name}: batch receipt is missing")
     for key, count in (("processed", expected), ("succeeded", expected),
                        ("failed", 0), ("skipped_existing", 0)):

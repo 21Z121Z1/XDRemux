@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn run(args: &[&OsStr], env: &[(&str, &str)]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_xdremux"));
+fn run_bin(bin: &str, args: &[&OsStr], env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(bin);
     for key in ["XDREMUX_LANG", "LC_ALL", "LC_MESSAGES", "LANG"] {
         command.env_remove(key);
     }
@@ -15,8 +15,17 @@ fn run(args: &[&OsStr], env: &[(&str, &str)]) -> Output {
         .envs(env.iter().copied());
     command.output().expect("run CLI")
 }
+fn run(args: &[&OsStr], env: &[(&str, &str)]) -> Output {
+    run_bin(env!("CARGO_BIN_EXE_xdremux"), args, env)
+}
+fn run_dev(args: &[&OsStr], env: &[(&str, &str)]) -> Output {
+    run_bin(env!("CARGO_BIN_EXE_xdremux-dev"), args, env)
+}
 fn strings(args: &[&str], env: &[(&str, &str)]) -> Output {
     run(&args.iter().map(OsStr::new).collect::<Vec<_>>(), env)
+}
+fn dev_strings(args: &[&str], env: &[(&str, &str)]) -> Output {
+    run_dev(&args.iter().map(OsStr::new).collect::<Vec<_>>(), env)
 }
 struct Scratch(tempfile::TempDir);
 impl Scratch {
@@ -36,7 +45,7 @@ fn fixture() -> PathBuf {
 
 #[test]
 fn every_help_page_supports_both_languages() {
-    for name in ["", "inspect", "convert", "batch", "categorize", "validate"] {
+    for name in ["", "convert", "hdr-look", "categorize"] {
         for language in ["en", "zh-CN"] {
             let mut args = vec!["--lang", language];
             if !name.is_empty() {
@@ -57,21 +66,38 @@ fn every_help_page_supports_both_languages() {
             );
             assert!(help.contains("--lang"));
             assert!(help.contains("--help"));
-            if name == "convert" || name == "batch" {
-                assert!(help.contains("--live-photo-output"));
-                assert!(help.contains(if language == "en" {
-                    "pvt directory"
-                } else {
-                    "pvt 目录包"
-                }));
-                assert!(help.contains("--apple-styles"));
-                assert!(help.contains("--apple-cinematic"));
+            if name == "convert" {
+                assert!(help.contains("--motion-format"));
+                assert!(help.contains("--apple"));
                 assert!(help.contains("--focal-length-35mm"));
                 assert!(help.contains("--aperture"));
             }
         }
     }
+    for name in ["", "inspect", "validate", "reconstruct-styles"] {
+        for language in ["en", "zh-CN"] {
+            let mut args = vec!["--lang", language];
+            if !name.is_empty() {
+                args.push(name);
+            }
+            args.push("--help");
+            let output = dev_strings(&args, &[]);
+            assert!(output.status.success(), "{output:?}");
+            assert!(output.stderr.is_empty());
+            let help = String::from_utf8(output.stdout).unwrap();
+            assert!(
+                help.contains(if language == "en" {
+                    "Usage:"
+                } else {
+                    "用法："
+                }),
+                "{help}"
+            );
+            assert!(help.contains("--lang"));
+        }
+    }
 }
+
 #[test]
 fn environment_precedence_and_global_option_are_observable() {
     for (environment, expected) in [
@@ -104,13 +130,14 @@ fn environment_precedence_and_global_option_are_observable() {
     assert!(no_args.status.success());
     assert!(String::from_utf8(no_args.stdout).unwrap().contains("命令"));
 }
+
 #[test]
 fn parse_errors_keep_stdout_empty_and_exit_code_two() {
     for language in ["en", "zh-CN"] {
         for args in [
-            vec!["batch", "--json", "--jobs", "0"],
+            vec!["convert", "a.heic", "--json", "--jobs", "0"],
             vec!["convert", "--unknown"],
-            vec!["inspect", "--json"],
+            vec!["categorize", "--json"],
         ] {
             let output = strings(&args, &[("XDREMUX_LANG", language)]);
             assert_eq!(output.status.code(), Some(2), "{output:?}");
@@ -123,10 +150,11 @@ fn parse_errors_keep_stdout_empty_and_exit_code_two() {
             }
         }
     }
-    let bad_language = strings(&["--lang", "fr", "inspect", "--json", "missing.heic"], &[]);
+    let bad_language = dev_strings(&["--lang", "fr", "inspect", "--json", "missing.heic"], &[]);
     assert_eq!(bad_language.status.code(), Some(2));
     assert!(bad_language.stdout.is_empty());
 }
+
 #[test]
 fn json_inspection_and_validation_failure_are_byte_identical() {
     let input = fixture();
@@ -147,8 +175,8 @@ fn json_inspection_and_validation_failure_are_byte_identical() {
             OsStr::new("--json"),
         ],
     ] {
-        let english = run(&args, &[("XDREMUX_LANG", "en")]);
-        let chinese = run(&args, &[("XDREMUX_LANG", "zh-CN")]);
+        let english = run_dev(&args, &[("XDREMUX_LANG", "en")]);
+        let chinese = run_dev(&args, &[("XDREMUX_LANG", "zh-CN")]);
         assert_eq!(english.status.code(), chinese.status.code());
         assert_eq!(english.stdout, chinese.stdout);
         assert!(english.stderr.is_empty());
@@ -167,11 +195,10 @@ fn pvt_validation_json_preserves_package_and_member_paths_in_both_languages() {
     let conversion = run(
         &[
             OsStr::new("convert"),
-            OsStr::new("--input"),
             input.as_os_str(),
-            OsStr::new("--output"),
+            OsStr::new("-o"),
             output.as_os_str(),
-            OsStr::new("--live-photo-output"),
+            OsStr::new("--motion-format"),
             OsStr::new("pvt"),
         ],
         &[("XDREMUX_LANG", "zh-CN")],
@@ -185,8 +212,8 @@ fn pvt_validation_json_preserves_package_and_member_paths_in_both_languages() {
         output.as_os_str(),
         OsStr::new("--json"),
     ];
-    let english = run(&validation, &[("XDREMUX_LANG", "en")]);
-    let chinese = run(&validation, &[("XDREMUX_LANG", "zh-CN")]);
+    let english = run_dev(&validation, &[("XDREMUX_LANG", "en")]);
+    let chinese = run_dev(&validation, &[("XDREMUX_LANG", "zh-CN")]);
     assert!(english.status.success(), "{english:?}");
     assert!(chinese.status.success(), "{chinese:?}");
     assert_eq!(english.stdout, chinese.stdout);
@@ -200,30 +227,31 @@ fn pvt_validation_json_preserves_package_and_member_paths_in_both_languages() {
     assert!(Path::new(report["details"]["value"]["image"].as_str().unwrap()).starts_with(&output));
     assert!(Path::new(report["details"]["value"]["video"].as_str().unwrap()).starts_with(&output));
 }
+
 #[test]
-fn successful_batch_validation_and_categorization_json_are_locale_independent() {
+fn successful_convert_validation_and_categorization_json_are_locale_independent() {
     let scratch = Scratch::new();
     let input = fixture();
     assert!(input.is_file());
     let out = scratch.0.path().join("output");
-    let batch = [
-        OsStr::new("batch"),
-        OsStr::new("--input"),
+    let convert = [
+        OsStr::new("convert"),
         input.as_os_str(),
-        OsStr::new("--output-dir"),
+        OsStr::new("-o"),
         out.as_os_str(),
-        OsStr::new("--jobs"),
+        OsStr::new("-j"),
         OsStr::new("1"),
         OsStr::new("--json"),
     ];
-    let english = run(&batch, &[("XDREMUX_LANG", "en")]);
+    let english = run(&convert, &[("XDREMUX_LANG", "en")]);
     assert!(english.status.success(), "{english:?}");
     fs::remove_dir_all(&out).unwrap();
-    let chinese = run(&batch, &[("XDREMUX_LANG", "zh-CN")]);
+    let chinese = run(&convert, &[("XDREMUX_LANG", "zh-CN")]);
     assert!(chinese.status.success(), "{chinese:?}");
     assert_eq!(english.stdout, chinese.stdout);
     assert!(chinese.stderr.is_empty());
     let receipt: serde_json::Value = serde_json::from_slice(&chinese.stdout).unwrap();
+    assert_eq!(receipt["command"], "convert");
     assert_eq!(receipt["successes"][0]["status"], "converted");
     let output = PathBuf::from(receipt["successes"][0]["outputs"][0].as_str().unwrap());
     let members = receipt["successes"][0]["outputs"].as_array().unwrap();
@@ -235,8 +263,8 @@ fn successful_batch_validation_and_categorization_json_are_locale_independent() 
             path.as_os_str(),
             OsStr::new("--json"),
         ];
-        let english = run(&validation, &[("XDREMUX_LANG", "en")]);
-        let chinese = run(&validation, &[("XDREMUX_LANG", "zh-CN")]);
+        let english = run_dev(&validation, &[("XDREMUX_LANG", "en")]);
+        let chinese = run_dev(&validation, &[("XDREMUX_LANG", "zh-CN")]);
         assert!(english.status.success(), "{english:?}");
         assert!(chinese.status.success(), "{chinese:?}");
         assert_eq!(english.stdout, chinese.stdout);
@@ -247,9 +275,8 @@ fn successful_batch_validation_and_categorization_json_are_locale_independent() 
     let categories = scratch.0.path().join("categories");
     let categorize = [
         OsStr::new("categorize"),
-        OsStr::new("--input"),
         output.as_os_str(),
-        OsStr::new("--output-dir"),
+        OsStr::new("-o"),
         categories.as_os_str(),
         OsStr::new("--dry-run"),
         OsStr::new("--json"),
@@ -259,16 +286,15 @@ fn successful_batch_validation_and_categorization_json_are_locale_independent() 
     assert!(english.status.success(), "{english:?}");
     assert_eq!(english.stdout, chinese.stdout);
 }
+
 #[test]
 fn human_output_translates_labels_but_not_user_paths() {
     let scratch = Scratch::new();
-    // These real Unicode/special-character names work on APFS, NTFS and the
-    // Linux runner filesystem. Keep translation-like words inside the path.
     let name = scratch.0.path().join("原片 error converted '[]#🟦.heic");
     let original = fs::read(fixture()).unwrap();
     fs::copy(fixture(), &name).unwrap();
     for (language, label) in [("en", "input:"), ("zh-CN", "输入：")] {
-        let output = run(
+        let output = run_dev(
             &[OsStr::new("inspect"), name.as_os_str()],
             &[("XDREMUX_LANG", language)],
         );
@@ -282,14 +308,14 @@ fn human_output_translates_labels_but_not_user_paths() {
         name.as_os_str(),
         OsStr::new("--json"),
     ];
-    let english = run(&args, &[("XDREMUX_LANG", "en")]);
-    let chinese = run(&args, &[("XDREMUX_LANG", "zh-CN")]);
+    let english = run_dev(&args, &[("XDREMUX_LANG", "en")]);
+    let chinese = run_dev(&args, &[("XDREMUX_LANG", "zh-CN")]);
     assert!(english.status.success() && chinese.status.success());
     assert_eq!(english.stdout, chinese.stdout);
     let json: serde_json::Value = serde_json::from_slice(&english.stdout).unwrap();
     assert_eq!(json["input"].as_str(), name.to_str());
     assert_eq!(fs::read(&name).unwrap(), original);
-    let output = strings(
+    let output = dev_strings(
         &["inspect", "--", "--lang=zh-CN"],
         &[("XDREMUX_LANG", "en")],
     );
@@ -303,22 +329,9 @@ fn human_output_translates_labels_but_not_user_paths() {
 fn current_feature_conflicts_remain_usage_errors_in_both_languages() {
     for language in ["en", "zh-CN"] {
         for args in [
-            vec![
-                "convert",
-                "--input",
-                "missing.mp4",
-                "--apple-cinematic",
-                "--apple-styles",
-            ],
-            vec!["convert", "--input", "missing.mp4", "--aperture", "2.8"],
-            vec![
-                "batch",
-                "--input",
-                "missing.mp4",
-                "--apple-cinematic",
-                "--checkpoint",
-                "checkpoint.json",
-            ],
+            vec!["convert", "missing.mp4", "--apple", "cinematic,styles"],
+            vec!["convert", "missing.mp4", "--aperture", "2.8"],
+            vec!["convert", "missing.mp4", "--apple", "cinematic", "--resume"],
         ] {
             let result = strings(&args, &[("XDREMUX_LANG", language)]);
             assert_eq!(result.status.code(), Some(2), "{result:?}");
@@ -332,16 +345,13 @@ fn current_feature_conflicts_remain_usage_errors_in_both_languages() {
         OsStr::new("--apple-styles"),
         OsStr::new("--json"),
     ];
-    let english = run(&arguments, &[("XDREMUX_LANG", "en")]);
-    let chinese = run(&arguments, &[("XDREMUX_LANG", "zh-CN")]);
+    let english = run_dev(&arguments, &[("XDREMUX_LANG", "en")]);
+    let chinese = run_dev(&arguments, &[("XDREMUX_LANG", "zh-CN")]);
     assert_eq!(english.status.code(), chinese.status.code());
     assert_eq!(english.stdout, chinese.stdout);
     assert!(english.stderr.is_empty() && chinese.stderr.is_empty());
 }
 
-// Linux's runner filesystem accepts opaque byte names. APFS rejects these at
-// fixture creation (EILSEQ), before the CLI can run; its real path coverage is
-// the Unicode/special-character process regression above.
 #[cfg(target_os = "linux")]
 #[test]
 fn non_unicode_input_arguments_remain_opaque_and_locale_independent() {
@@ -354,7 +364,7 @@ fn non_unicode_input_arguments_remain_opaque_and_locale_independent() {
     let original = fs::read(fixture()).unwrap();
     fs::write(&path, &original).unwrap();
     for language in ["en", "zh-CN"] {
-        let output = run(
+        let output = run_dev(
             &[OsStr::new("inspect"), path.as_os_str()],
             &[("XDREMUX_LANG", language)],
         );
@@ -365,10 +375,8 @@ fn non_unicode_input_arguments_remain_opaque_and_locale_independent() {
         path.as_os_str(),
         OsStr::new("--json"),
     ];
-    let english = run(&args, &[("XDREMUX_LANG", "en")]);
-    let chinese = run(&args, &[("XDREMUX_LANG", "zh-CN")]);
-    // The existing JSON PathBuf serializer rejects non-Unicode paths. Language
-    // selection must preserve that failure and payload, not reinterpret bytes.
+    let english = run_dev(&args, &[("XDREMUX_LANG", "en")]);
+    let chinese = run_dev(&args, &[("XDREMUX_LANG", "zh-CN")]);
     assert_eq!(english.status.code(), Some(1), "{english:?}");
     assert_eq!(english.status.code(), chinese.status.code());
     assert_eq!(english.stdout, chinese.stdout);

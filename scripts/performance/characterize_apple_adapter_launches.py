@@ -42,7 +42,7 @@ def write_wrapper(path: Path) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
-def count_launches(cli: Path, adapter: Path, flag: str) -> int:
+def count_launches(cli: Path, adapter: Path, feature: str) -> int:
     with tempfile.TemporaryDirectory(prefix="xdremux-adapter-launches-") as raw:
         work = Path(raw)
         wrapper = work / "adapter-wrapper"
@@ -58,11 +58,11 @@ def count_launches(cli: Path, adapter: Path, flag: str) -> int:
             [
                 str(cli),
                 "convert",
-                "--input",
                 str(FIXTURE),
-                "--output",
+                "-o",
                 str(output),
-                flag,
+                "--apple",
+                feature,
             ],
             cwd=ROOT,
             env=env,
@@ -72,9 +72,9 @@ def count_launches(cli: Path, adapter: Path, flag: str) -> int:
             text=True,
         )
         if not output.is_file() or output.stat().st_size == 0:
-            raise RuntimeError(f"{flag} did not produce a non-empty HEIC")
+            raise RuntimeError(f"--apple {feature} did not produce a non-empty HEIC")
         if not log.is_file():
-            raise RuntimeError(f"{flag} did not launch the Apple adapter")
+            raise RuntimeError(f"--apple {feature} did not launch the Apple adapter")
         return sum(1 for line in log.read_text(encoding="utf-8").splitlines() if line == "launch")
 
 
@@ -95,8 +95,8 @@ def main() -> int:
         raise RuntimeError(f"required fixture is missing: {FIXTURE}")
 
     cases = {
-        "apple-portrait": count_launches(cli, adapter, "--apple-portrait"),
-        "apple-styles": count_launches(cli, adapter, "--apple-styles"),
+        "apple-portrait": count_launches(cli, adapter, "portrait"),
+        "apple-styles": count_launches(cli, adapter, "styles"),
     }
     report = {
         "schema_version": 1,

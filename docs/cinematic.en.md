@@ -2,15 +2,15 @@
 
 English | [简体中文](cinematic.md)
 
-`xdremux convert --apple-cinematic` creates a new pending Cinematic MOV from ordinary video. The output must reach Apple's public `needsPreprocessing` state before publication. Inferred effects do not have a proven equivalence to the original camera effects.
+`xdremux convert --apple cinematic` creates a new pending Cinematic MOV from ordinary video. The output must reach Apple's public `needsPreprocessing` state before publication. Inferred effects do not have a proven equivalence to the original camera effects.
 
 ## Command and requirements
 
 ```bash
-xdremux convert --input ordinary.mp4 --output pending.mov --apple-cinematic
+xdremux convert ordinary.mp4 -o pending.mov --apple cinematic
 ```
 
-Use `--apple-cinematic` with `convert` or `batch`. It cannot be combined with image-feature flags or `--oppo-compatible`. The output must have a `.mov` extension and must not exist. For single-file conversion without an explicit output, the command creates `SOURCE.xdremux.mov` beside the source.
+Use `--apple cinematic` with `convert` on single files or directories. It cannot be combined with other `--apple` features or non-Apple `--target` presets. The output must have a `.mov` extension and must not exist. For single-file conversion without an explicit output, the command creates `SOURCE.xdremux.mov` beside the source.
 
 The [Rust runtime](../crates/xdremux-runtime/src/lib.rs) hashes the source before and after generation. It rejects a changed source. It publishes the candidate with a hard link that cannot replace an existing output.
 
@@ -20,7 +20,7 @@ Focal input is automatic on both `convert` and `batch`. An explicit `--focal-len
 
 Before accepting a recorded value, Rust also requires ExifTool to identify exactly one video track on the main asset. `VideoKeys` names a metadata namespace, not the owning track, while the native adapter processes the first video track. Multiple video tracks or missing track facts therefore reject recorded-metadata selection before model or native execution; matching focal values alone do not establish a track binding. Explicit focal input bypasses this check. When no known recorded value exists, the existing GeoCalib fallback remains available.
 
-Accepted focal lengths are finite and between 1 and 300 mm. `--aperture F` remains a separate capture assumption, defaulting to 2.8 with a finite range of 1 to 64. Either explicit parameter requires `--apple-cinematic`. Recorded equivalents may omit stabilization crop; model estimates are effective view-angle estimates and can be wrong. Neither recovers capture aperture or focus distance.
+Accepted focal lengths are finite and between 1 and 300 mm. `--aperture F` remains a separate capture assumption, defaulting to 2.8 with a finite range of 1 to 64. Either explicit parameter requires `--apple cinematic`. Recorded equivalents may omit stabilization crop; model estimates are effective view-angle estimates and can be wrong. Neither recovers capture aperture or focus distance.
 
 GeoCalib samples five frames independently, then fits a shared fixed-view camera. Rust checks provenance, source hash, uncertainty and cross-frame consistency before native generation. Missing dependencies, model errors and rejected estimates fail without publishing a MOV or substituting a guessed focal length. The initial model path supports fixed-view SDR video with square pixels. It does not estimate a zoom timeline. Each batch input is resolved independently. The `convert`-only `--cinematic-camera-estimate camera.json` option remains an explicit source-bound observation override above automatic metadata/model selection; an explicit focal value takes priority over it without reading the JSON.
 
@@ -135,7 +135,7 @@ The [verification runner](../scripts/apple/verify_cinematic_envelope.py) builds 
 | Option | Additional behavior |
 | --- | --- |
 | Repeated `--input` | Adds native samples |
-| `--verify-batch` | Tests directory discovery and parallel `batch --apple-cinematic` with supported stripped and synthetic inputs. Checks MOV result kind, packet identity, public preprocessing, rendering, and edit reload for each output. |
+| `--verify-batch` | Tests directory discovery and parallel `convert --apple cinematic` with supported stripped and synthetic inputs. Checks MOV result kind, packet identity, public preprocessing, rendering, and edit reload for each output. |
 | `--no-previews` | Omits PNG files that can be regenerated; retains numerical evidence |
 | `--automatic-reference` | Removes native user decisions in memory. Renders with the resulting base-script focus and records that reference mode. |
 | `--synthetic` | Adds independent 1080p and 360p H.264 inputs without original Cinematic data or detectable faces |

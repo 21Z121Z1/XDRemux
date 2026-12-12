@@ -13,9 +13,9 @@ Check the relevant behavior:
 
 ## Use the public entry points
 
-For standard HDR, use `xdremux convert --input INPUT --output NEW_OUTPUT`.
+For standard HDR, use `xdremux convert INPUT -o NEW_OUTPUT`.
 
-Add the documented `--apple-styles`, `--apple-portrait`, `--apple-portrait-oppo`, or `--apple-cinematic` intent for the corresponding feature. If app behavior changes, exercise the app switch separately.
+Add the documented `--apple styles`, `--apple portrait`, `--apple portrait-oppo`, or `--apple cinematic` intent for the corresponding feature.
 
 ## Prepare the environment
 

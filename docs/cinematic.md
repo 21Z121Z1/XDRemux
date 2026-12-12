@@ -2,15 +2,15 @@
 
 [English](cinematic.en.md) | 简体中文
 
-`xdremux convert --apple-cinematic` 从普通视频生成新的待预处理 Cinematic MOV。发布前，输出必须达到 Apple 公共 API 的 `needsPreprocessing` 状态。现有证据不能证明推理效果与原始相机效果相同。
+`xdremux convert --apple cinematic` 从普通视频生成新的待预处理 Cinematic MOV。发布前，输出必须达到 Apple 公共 API 的 `needsPreprocessing` 状态。现有证据不能证明推理效果与原始相机效果相同。
 
 ## 命令与运行条件
 
 ```bash
-xdremux convert --input ordinary.mp4 --output pending.mov --apple-cinematic
+xdremux convert ordinary.mp4 -o pending.mov --apple cinematic
 ```
 
-`convert` 和 `batch` 都支持 `--apple-cinematic`。它不能与照片功能开关或 `--oppo-compatible` 同时使用。输出必须采用 `.mov` 扩展名，且文件尚不存在。单文件转换未指定输出时，命令会在源文件旁生成 `SOURCE.xdremux.mov`。
+单文件与目录都通过 `convert --apple cinematic` 运行。它不能与其他 `--apple` 功能或非 Apple `--target` 组合。输出必须采用 `.mov` 扩展名，且文件尚不存在。单文件转换未指定输出时，命令会在源文件旁生成 `SOURCE.xdremux.mov`。
 
 [Rust 运行时](../crates/xdremux-runtime/src/lib.rs)在生成前后计算源文件哈希。源文件发生变化时，运行时会拒绝输出。候选文件通过硬链接发布，不能替换已有输出。
 
@@ -20,7 +20,7 @@ xdremux convert --input ordinary.mp4 --output pending.mov --apple-cinematic
 
 接受已记录焦距前，Rust 还要求 ExifTool 确认主资源恰好有一条视频轨道。`VideoKeys` 是元数据命名空间，不标识所属轨道，而原生 adapter 处理第一条视频轨道。因此，多视频轨或轨道事实缺失时，会在模型或原生执行前拒绝已记录元数据选择；焦距值一致也不能证明轨道绑定。显式焦距输入绕过此检查。没有已知记录值时，保留现有的 GeoCalib 回退路径。
 
-焦距必须有限且处于 1 至 300 mm。`--aperture F` 仍是独立拍摄假设，默认为 2.8，允许有限的 1 至 64。显式传入任一参数都需要 `--apple-cinematic`。记录的等效焦距可能没有计入防抖裁切；模型估计的是有效视角等效值，也可能出错。两者都不能恢复拍摄光圈或对焦距离。
+焦距必须有限且处于 1 至 300 mm。`--aperture F` 仍是独立拍摄假设，默认为 2.8，允许有限的 1 至 64。显式传入任一参数都需要 `--apple cinematic`。记录的等效焦距可能没有计入防抖裁切；模型估计的是有效视角等效值，也可能出错。两者都不能恢复拍摄光圈或对焦距离。
 
 GeoCalib 独立估计五个采样帧，再拟合共享固定视角相机。Rust 在原生生成前检查来源、源哈希、不确定度和跨帧一致性。依赖缺失、模型错误或估计被拒绝时会失败，不发布 MOV，也不代入猜测焦距。首版模型路径支持正方形像素的固定视角 SDR 视频，不估计变焦时间线。批量处理中每个输入独立解析。仅供 `convert` 的 `--cinematic-camera-estimate camera.json` 仍是高于自动元数据/模型选择的显式源绑定观测；显式焦距优先级更高，且此时不读取 JSON。
 
@@ -135,7 +135,7 @@ python3 scripts/apple/verify_cinematic_envelope.py \
 | 参数 | 附加行为 |
 | --- | --- |
 | 重复 `--input` | 添加原生样本 |
-| `--verify-batch` | 对受支持的普通副本和合成输入执行目录发现及并行 `batch --apple-cinematic`。检查每个输出的 MOV 结果类型、媒体包一致性、公共预处理、渲染和编辑重载。 |
+| `--verify-batch` | 对受支持的普通副本和合成输入执行目录发现及并行 `convert --apple cinematic`。检查每个输出的 MOV 结果类型、媒体包一致性、公共预处理、渲染和编辑重载。 |
 | `--no-previews` | 省略可重新生成的 PNG，保留数值证据 |
 | `--automatic-reference` | 在内存中删除原生用户决策。使用所得基础脚本焦点渲染，并记录该参考模式。 |
 | `--synthetic` | 添加没有原始 Cinematic 数据或可检测人脸的独立 1080p 和 360p H.264 输入 |

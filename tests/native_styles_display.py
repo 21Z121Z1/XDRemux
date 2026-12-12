@@ -89,6 +89,8 @@ def main():
     if args.check_coupling:
         assert sorted(args.headrooms) == [2, 4, 8]
     binary, adapter = args.binary.resolve(), args.adapter.resolve()
+    if binary.name == "xdremux" and binary.with_name("xdremux-dev").is_file():
+        binary = binary.with_name("xdremux-dev")
     inputs = [path.resolve() for path in args.input]
     before = {str(path): sha(path) for path in inputs}
     args.output.mkdir(parents=True, exist_ok=False)

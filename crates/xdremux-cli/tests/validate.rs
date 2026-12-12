@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use xdremux_engine::ConversionRequest;
+use xdremux_engine::{ConversionRequest, HdrExportProfile};
 use xdremux_runtime::PortableRuntime;
 
 fn proxdr_fixture() -> PathBuf {
@@ -31,38 +31,33 @@ fn validate_json(input: &Path) -> (u8, Value, Vec<u8>) {
     ];
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    let code = xdremux_cli::run_from(arguments, &mut stdout, &mut stderr);
+    let code = xdremux_cli::run_dev_from(arguments, &mut stdout, &mut stderr);
     let value =
         serde_json::from_slice(&stdout).expect("validate --json must emit one JSON document");
     (code, value, stderr)
 }
 
 #[test]
-fn explicit_hdr_profile_runs_through_convert_and_final_file_validation() {
+fn explicit_hdr_profile_runs_through_dev_final_file_validation() {
     let root = unique_dir();
     let input = proxdr_fixture();
     let original = fs::read(&input).unwrap();
     let output = root.path().join("hlg.heic");
+    PortableRuntime::new()
+        .convert_proxdr_file(
+            &original,
+            &output,
+            ConversionRequest {
+                hdr_profile: HdrExportProfile::Bt2020Hlg,
+                ..ConversionRequest::default()
+            },
+            |_| {},
+        )
+        .unwrap();
+    let bytes = fs::read(&output).unwrap();
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    let code = xdremux_cli::run_from(
-        vec![
-            OsString::from("convert"),
-            "--input".into(),
-            input.as_os_str().to_owned(),
-            "--output".into(),
-            output.as_os_str().to_owned(),
-            "--hdr-profile".into(),
-            "bt2020-hlg".into(),
-        ],
-        &mut stdout,
-        &mut stderr,
-    );
-    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&stderr));
-    let bytes = fs::read(&output).unwrap();
-    stdout.clear();
-    stderr.clear();
-    let code = xdremux_cli::run_from(
+    let code = xdremux_cli::run_dev_from(
         vec![
             OsString::from("validate"),
             output.as_os_str().to_owned(),
@@ -87,7 +82,7 @@ fn explicit_hdr_profile_runs_through_convert_and_final_file_validation() {
     assert_eq!(semantics["decoded_hdr"]["color_space"], "linear-bt2020");
     stdout.clear();
     stderr.clear();
-    let code = xdremux_cli::run_from(
+    let code = xdremux_cli::run_dev_from(
         vec![
             OsString::from("validate"),
             output.as_os_str().to_owned(),

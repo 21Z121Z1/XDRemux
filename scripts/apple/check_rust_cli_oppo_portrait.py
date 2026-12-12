@@ -22,6 +22,7 @@ def main():
     adapter = str(Path(bin_path) / "xdremux-apple-adapter")
     run(["cargo", "build", "--locked", "-p", "xdremux-cli"])
     cli = str(ROOT / "target/debug/xdremux")
+    dev_cli = str(ROOT / "target/debug/xdremux-dev")
     fixtures = [ROOT / "fixtures/proxdr/oppo/find-x9-ultra" / f"uhdr-portrait-{i:02}.heic" for i in [1, 2]]
     with tempfile.TemporaryDirectory(prefix="xdremux-native-portrait-") as folder:
         temp = Path(folder)
@@ -74,27 +75,25 @@ finally:
         single_facts = []
         for i, fixture in enumerate(fixtures):
             output = temp / f"single-{i}.heic"
-            run([cli, "convert", "--input", str(fixture), "--output", str(output), "--apple-portrait-oppo"], env=env)
-            run([cli, "validate", str(output)], env=env)
+            run([cli, "convert", str(fixture), "-o", str(output), "--apple", "portrait-oppo"], env=env)
+            run([dev_cli, "validate", str(output)], env=env)
             single_facts.append(facts(output))
         assert not single_facts[0]["portrait_effects_matte"], single_facts[0]
         for jobs in [1, 2]:
             outdir = temp / f"batch-{jobs}"
             outdir.mkdir()
-            args = [cli, "batch", "--output-dir", str(outdir), "--apple-portrait-oppo", "--jobs", str(jobs), "--json"]
-            for fixture in fixtures:
-                args += ["--input", str(fixture)]
+            args = [cli, "convert", *[str(f) for f in fixtures], "-o", str(outdir), "--apple", "portrait-oppo", "-j", str(jobs), "--json"]
             run(args, env=env)
             for fixture, expected in zip(fixtures, single_facts):
                 output = outdir / (fixture.stem + ".xdremux.heic")
-                run([cli, "validate", str(output)], env=env)
+                run([dev_cli, "validate", str(output)], env=env)
                 assert facts(output) == expected
         sentinel = temp / "preserved.heic"
         sentinel.write_bytes(b"existing output must survive failed preflight")
         unsupported = ROOT / "fixtures/proxdr/oppo/find-x9-ultra/uhdr-hr-01.heic"
         assert unsupported.is_file(), unsupported
-        failed = subprocess.run([cli, "convert", "--input", str(unsupported), "--output", str(sentinel),
-                                 "--apple-portrait-oppo"], cwd=ROOT, env=env, capture_output=True)
+        failed = subprocess.run([cli, "convert", str(unsupported), "-o", str(sentinel),
+                                 "--apple", "portrait-oppo"], cwd=ROOT, env=env, capture_output=True)
         assert failed.returncode != 0
         assert sentinel.read_bytes() == b"existing output must survive failed preflight"
         operations = [json.loads(line) for line in trace.read_text().splitlines()]

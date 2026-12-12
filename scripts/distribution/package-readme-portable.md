@@ -9,26 +9,24 @@ Keep the complete directory together. Running this package does not require a re
 - **Linux (`x86_64`)**: requires a compatible glibc and libstdc++ runtime (see `manifest.json` for the exact build host and glibc version). `bin/xdremux` loads its bundled shared libraries from `lib/` via `$ORIGIN/../lib`.
 - **Windows (`x86_64`)**: runs on 64-bit Windows 10/11. `bin\xdremux.exe` loads its bundled DLLs from `bin\`. The binaries are unsigned.
 
-This portable package covers Rust CLI commands: ProXDR to ISO/TS 21496-1 HDR conversion, dual-layer HDR HEIF/JPEG output, Motion Photo to Live Photo or Android Motion Photo conversion, `batch`, `categorize`, `inspect`, and portable `validate`.
+This portable package covers Rust CLI commands: ProXDR to ISO/TS 21496-1 HDR conversion, dual-layer HDR HEIF/JPEG output, Motion Photo to Live Photo or Android Motion Photo conversion, unified single/batch `convert`, `categorize`, and `models`.
 
-Apple-framework editing features (`--apple-styles`, `--apple-portrait`, `--apple-portrait-oppo`, `--apple-cinematic`) require the macOS arm64 package on Apple silicon and macOS 27.
+Apple-framework editing features (`--apple portrait-oppo`, `--apple cinematic`, Live Photo `--apple styles`, and native Apple inference) require the macOS arm64 package on Apple silicon and macOS 27.
 
 ### Run a conversion
 
-Specify a separate output path to retain the ProXDR source. Omitting `--output` for a ProXDR still replaces that source after conversion succeeds.
+Omitting `-o`/`--output` writes a new file beside the source without overwriting originals (pass `--in-place` to replace ProXDR stills in place).
 
 ```bash
 # Linux
 ./bin/xdremux --lang en --help
-./bin/xdremux convert --input "/path/to/IMG_001.heic" --output "/path/to/IMG_001_hdr.heic"
-./bin/xdremux validate "/path/to/IMG_001_hdr.heic"
+./bin/xdremux convert "/path/to/IMG_001.heic" -o "/path/to/IMG_001_hdr.heic"
 ```
 
 ```powershell
 # Windows
 .\bin\xdremux.exe --lang en --help
-.\bin\xdremux.exe convert --input "C:\path\to\IMG_001.heic" --output "C:\path\to\IMG_001_hdr.heic"
-.\bin\xdremux.exe validate "C:\path\to\IMG_001_hdr.heic"
+.\bin\xdremux.exe convert "C:\path\to\IMG_001.heic" -o "C:\path\to\IMG_001_hdr.heic"
 ```
 
 libheif is compiled with built-in libde265, x265, and libsharpyuv support and plugin loading disabled. No runtime environment-variable setup is required.
@@ -56,26 +54,24 @@ The Windows package is unsigned. SmartScreen or download-origin warnings require
 - **Linux（`x86_64`）**：需要兼容版本的 glibc 与 libstdc++ 运行时（构建环境与 glibc 版本见 `manifest.json`）。`bin/xdremux` 通过 `$ORIGIN/../lib` 从 `lib/` 加载随包附带的动态库。
 - **Windows（`x86_64`）**：运行于 64 位 Windows 10/11。`bin\xdremux.exe` 直接从 `bin\` 同级目录加载随包 DLL。二进制文件未签名。
 
-此可移植包包含 Rust CLI 通用能力：ProXDR 转 ISO/TS 21496-1 HDR、双层 HDR HEIF/JPEG 输出、Motion Photo 转 Live Photo 或 Android Motion Photo、`batch`、`categorize`、`inspect` 与可移植 `validate`。
+此可移植包包含 Rust CLI 通用能力：ProXDR 转 ISO/TS 21496-1 HDR、双层 HDR HEIF/JPEG 输出、Motion Photo 转 Live Photo 或 Android Motion Photo、统一的单文件/批量 `convert`、`categorize` 与 `models`。
 
-依赖 Apple 框架的编辑功能（`--apple-styles`、`--apple-portrait`、`--apple-portrait-oppo`、`--apple-cinematic`）需要 Apple silicon 与 macOS 27 上的 macOS arm64 包。
+依赖 Apple 框架的编辑功能（`--apple portrait-oppo`、`--apple cinematic`、实况 `--apple styles` 与 macOS 原生推理）需要 Apple silicon 与 macOS 27 上的 macOS arm64 包。
 
 ### 执行转换
 
-需要保留 ProXDR 源文件时，指定独立输出路径。ProXDR 静态照片省略 `--output` 后，会在转换成功时替换源文件。
+省略 `-o`/`--output` 时会在源文件旁写出新文件而不覆盖原图（需要原地替换 ProXDR 静态照片时请显式传入 `--in-place`）。
 
 ```bash
 # Linux
 ./bin/xdremux --lang zh-CN --help
-./bin/xdremux convert --input "/path/to/IMG_001.heic" --output "/path/to/IMG_001_hdr.heic"
-./bin/xdremux validate "/path/to/IMG_001_hdr.heic"
+./bin/xdremux convert "/path/to/IMG_001.heic" -o "/path/to/IMG_001_hdr.heic"
 ```
 
 ```powershell
 # Windows
 .\bin\xdremux.exe --lang zh-CN --help
-.\bin\xdremux.exe convert --input "C:\path\to\IMG_001.heic" --output "C:\path\to\IMG_001_hdr.heic"
-.\bin\xdremux.exe validate "C:\path\to\IMG_001_hdr.heic"
+.\bin\xdremux.exe convert "C:\path\to\IMG_001.heic" -o "C:\path\to\IMG_001_hdr.heic"
 ```
 
 libheif 已内建 libde265、x265 和 libsharpyuv 并关闭动态插件加载，无需配置额外环境变量。
