@@ -266,6 +266,15 @@ class WorkflowConfigurationTests(unittest.TestCase):
                 self.assertIn("EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}", workflow)
                 self.assertIn('test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"', workflow)
 
+    def test_real_media_baseline_reports_warnings_while_candidate_stays_strict(self) -> None:
+        workflow = self.workflow("rust-proxdr-real-fixtures.yml")
+        steps = re.split(r"(?m)^      - ", workflow)
+        baseline_step = next(step for step in steps if "name: Build the baseline Rust CLI" in step)
+        candidate_step = next(step for step in steps if "name: Build canonical Rust CLI" in step)
+        self.assertIn("CARGO_BUILD_WARNINGS: warn", baseline_step)
+        self.assertNotIn("CARGO_BUILD_WARNINGS", candidate_step)
+        self.assertEqual(workflow.count("CARGO_BUILD_WARNINGS"), 1)
+
     def test_native_research_failure_artifacts_are_not_a_success_waiver(self) -> None:
         workflow = self.workflow("research.yml")
         self.assertIn("- uses: actions/upload-artifact@v7\n        if: ${{ always() }}", workflow)
