@@ -1,16 +1,64 @@
 use libheif_rs::{
     color_profile_types, Channel, ColorProfileRaw, ColorSpace, CompressionFormat,
-    EncoderParameterValue, EncoderQuality, HeifContext, Image, RgbChroma,
+    EncoderParameterValue, EncoderQuality, EncodingOptions, HeifContext, Image, ImageOrientation,
+    RgbChroma,
 };
+use xdremux_format::Orientation;
 
 use super::libheif::checked_libheif;
-use crate::{CodecError, LibHeifProvider, PrimaryHeifEncodeRequest, RasterPixelFormat, Result};
+use crate::{
+    CodecError, LibHeifProvider, PrimaryHeifEncodeRequest, Raster8, RasterPixelFormat, Result,
+};
 
 // Little CMS generated IEC 61966-2-1 sRGB profile. Untagged JPEG RGB defaults
 // to sRGB (ISO 21496-1 C.4.4); tmap base items must carry a colr property.
 const SRGB_ICC: &[u8] = include_bytes!("srgb.icc");
 
 impl LibHeifProvider {
+    /// Encode a monochrome L8 auxiliary raster as a standalone lossless HEIF
+    /// carrier. The caller assigns the auxiliary type and item relationships.
+    pub fn encode_lossless_matte_heif(&self, raster: &Raster8) -> Result<Vec<u8>> {
+        raster.validate()?;
+        if raster.format != RasterPixelFormat::Mono8 {
+            return Err(CodecError::invalid("matte encoding requires an L8 raster"));
+        }
+
+        let lib = checked_libheif()?;
+        let mut image = Image::new(raster.width, raster.height, ColorSpace::Monochrome)
+            .map_err(CodecError::libheif)?;
+        image
+            .create_plane(Channel::Y, raster.width, raster.height, 8)
+            .map_err(CodecError::libheif)?;
+        let plane = image
+            .planes_mut()
+            .y
+            .ok_or_else(|| CodecError::invalid("libheif did not allocate the matte Y plane"))?;
+        let width = raster.width as usize;
+        let height = raster.height as usize;
+        for (source, dest) in raster
+            .data
+            .chunks_exact(raster.bytes_per_row)
+            .zip(plane.data.chunks_mut(plane.stride))
+            .take(height)
+        {
+            dest[..width].copy_from_slice(&source[..width]);
+        }
+
+        let mut encoder = lib
+            .encoder_for_format(CompressionFormat::Hevc)
+            .map_err(CodecError::libheif)?;
+        encoder
+            .set_quality(EncoderQuality::LossLess)
+            .map_err(CodecError::libheif)?;
+        let mut context = HeifContext::new().map_err(CodecError::libheif)?;
+        context
+            .encode_image(&image, &mut encoder, None)
+            .map_err(CodecError::libheif)?;
+        let encoded = context.write_to_bytes().map_err(CodecError::libheif)?;
+        validate_primary_container(&encoded, raster.width, raster.height)?;
+        Ok(encoded)
+    }
+
     /// Encode a complete RGB primary rendition as a standalone HEIC container.
     ///
     /// JPEG Motion Photo conversion needs this operation because, unlike ProXDR,
@@ -18,6 +66,16 @@ impl LibHeifProvider {
     /// Codec/container details stay in the provider; higher layers only exchange
     /// typed rasters and compressed HEIF bytes.
     pub fn encode_primary_heif(&self, request: &PrimaryHeifEncodeRequest) -> Result<Vec<u8>> {
+        self.encode_oriented_primary_heif(request, Orientation::Normal)
+    }
+
+    /// Record a JPEG source's storage-to-display transform without rotating its
+    /// compressed coordinate system, which can also be used by depth metadata.
+    pub fn encode_oriented_primary_heif(
+        &self,
+        request: &PrimaryHeifEncodeRequest,
+        orientation: Orientation,
+    ) -> Result<Vec<u8>> {
         request.raster.validate()?;
         if request.raster.format != RasterPixelFormat::Rgb8 {
             return Err(CodecError::invalid(
@@ -86,8 +144,25 @@ impl LibHeifProvider {
         }
 
         let mut context = HeifContext::new().map_err(CodecError::libheif)?;
+        let options = if orientation == Orientation::Normal {
+            None
+        } else {
+            let native = match orientation {
+                Orientation::Normal => ImageOrientation::Normal,
+                Orientation::FlipHorizontal => ImageOrientation::FlipHorizontally,
+                Orientation::Rotate180 => ImageOrientation::Rotate180,
+                Orientation::FlipVertical => ImageOrientation::FlipVertically,
+                Orientation::Transpose => ImageOrientation::Rotate90CwThenFlipHorizontally,
+                Orientation::Rotate90Clockwise => ImageOrientation::Rotate90Cw,
+                Orientation::Transverse => ImageOrientation::Rotate90CwThenFlipVertically,
+                Orientation::Rotate90CounterClockwise => ImageOrientation::Rotate270Cw,
+            };
+            let mut options = EncodingOptions::new().map_err(CodecError::libheif)?;
+            options.set_image_orientation(native);
+            Some(options)
+        };
         let handle = context
-            .encode_image(&image, &mut encoder, None)
+            .encode_image(&image, &mut encoder, options)
             .map_err(CodecError::libheif)?;
         if let Some(exif) = request.exif_tiff.as_ref() {
             // HEIF permits an Exif item to start directly at the TIFF header
@@ -104,7 +179,9 @@ impl LibHeifProvider {
                 .map_err(CodecError::libheif)?;
         }
         let encoded = context.write_to_bytes().map_err(CodecError::libheif)?;
-        validate_primary_container(&encoded, request.raster.width, request.raster.height)?;
+        let (width, height) =
+            orientation.output_dimensions(request.raster.width, request.raster.height);
+        validate_primary_container(&encoded, width, height)?;
         Ok(encoded)
     }
 }
@@ -233,5 +310,35 @@ mod tests {
         expected.extend_from_slice(b"Exif\0\0");
         expected.extend_from_slice(tiff);
         assert_eq!(metadata[0].raw_data, expected);
+    }
+
+    #[test]
+    fn lossless_matte_preserves_all_samples_and_odd_geometry() {
+        let (width, height, stride) = (65, 67, 72);
+        let data: Vec<_> = (0..stride * height).map(|index| index as u8).collect();
+        let expected: Vec<_> = data
+            .chunks_exact(stride)
+            .flat_map(|row| row[..width].iter().copied())
+            .collect();
+        let raster = Raster8::new(
+            width as u32,
+            height as u32,
+            stride,
+            RasterPixelFormat::Mono8,
+            data,
+        )
+        .unwrap();
+        let provider = LibHeifProvider::new();
+        let encoded = provider.encode_lossless_matte_heif(&raster).unwrap();
+        let context = HeifContext::read_from_bytes(&encoded).unwrap();
+        let item_id = context.primary_image_handle().unwrap().item_id();
+        let decoded = provider
+            .decode_item_raster(&encoded, item_id, RasterPixelFormat::Mono8)
+            .unwrap();
+        assert_eq!(
+            (decoded.width, decoded.height),
+            (raster.width, raster.height)
+        );
+        assert_eq!(decoded.data, expected);
     }
 }

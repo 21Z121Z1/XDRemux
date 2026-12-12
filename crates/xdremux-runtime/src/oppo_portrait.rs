@@ -1,40 +1,30 @@
 use crate::{Result, RuntimeError};
-#[cfg(target_os = "macos")]
-use xdremux_container::select_oppo_portrait_focus;
+use ruzstd::decoding::StreamingDecoder;
+use std::io::Read;
 use xdremux_container::{
+    extract_oppo_portrait_source, parse_oppo_portrait_depth, select_oppo_portrait_focus,
     OppoPortraitConfig, OppoPortraitDepth, OppoPortraitFocusRegion, OppoPortraitFocusSelection,
 };
 use xdremux_engine::{
-    build_apple_portrait_disparity_payload, build_apple_portrait_effects_matte_payload,
-    build_apple_portrait_rendering_parameters, build_apple_semantic_matte_payload,
-    AppleAuxiliaryPayload, AppleGainMapFacts, AppleL8Mask, ApplePortraitCameraCalibration,
-    ApplePortraitDisparity, AppleSemanticRole,
+    build_apple_portrait_disparity, build_apple_portrait_disparity_payload,
+    build_apple_portrait_effects_matte_payload, build_apple_portrait_rendering_parameters,
+    build_apple_semantic_matte_payload, AppleAuxiliaryPayload, AppleGainMapFacts, AppleL8Mask,
+    ApplePortraitCameraCalibration, ApplePortraitDisparity, AppleSemanticRole,
 };
-
-#[cfg(any(target_os = "macos", test))]
-use ruzstd::decoding::StreamingDecoder;
-#[cfg(any(target_os = "macos", test))]
-use std::io::Read;
-#[cfg(any(target_os = "macos", test))]
-use xdremux_container::{extract_oppo_portrait_source, parse_oppo_portrait_depth};
-#[cfg(any(target_os = "macos", test))]
 use xdremux_format::{jpeg_image_end, probe_jpeg_frame_profile};
 
 #[cfg(target_os = "macos")]
 use std::io::Write;
 #[cfg(target_os = "macos")]
-#[cfg(target_os = "macos")]
 use xdremux_engine::{
-    build_apple_portrait_disparity, derive_apple_portrait_camera_calibration,
-    fuse_apple_portrait_hair_mask, fuse_apple_portrait_person_mask,
-    resolve_apple_portrait_base_orientation, ApplePortraitCaptureFacts, ApplePortraitImageGeometry,
-    APPLE_PORTRAIT_SEMANTIC_ROLES,
+    derive_apple_portrait_camera_calibration, fuse_apple_portrait_hair_mask,
+    fuse_apple_portrait_person_mask, resolve_apple_portrait_base_orientation,
+    ApplePortraitCaptureFacts, ApplePortraitImageGeometry, APPLE_PORTRAIT_SEMANTIC_ROLES,
 };
 
 #[cfg(target_os = "macos")]
 use crate::apple_adapter::{AppleAdapterClient, AppleImageProperties};
 
-#[cfg(any(target_os = "macos", test))]
 const MAX_DECODED_PORTRAIT_DEPTH_BYTES: u64 = 256 * 1024 * 1024;
 const PRIVATE_GAIN_MAP_INFO_BYTES: usize = 20 * std::mem::size_of::<f32>();
 const PRIVATE_GAIN_MAP_ALTERNATE_HEADROOM_INDEX: usize = 17;
@@ -188,8 +178,7 @@ impl ApplePortraitSourcePreflight {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn producer_focus_region(
+pub(crate) fn producer_focus_region(
     config: &OppoPortraitConfig,
     base_width: u32,
     base_height: u32,
@@ -235,7 +224,7 @@ fn producer_focus_region(
     })
 }
 
-fn private_gain_map_headroom(private_info: Option<&[u8]>) -> Result<f64> {
+pub(crate) fn private_gain_map_headroom(private_info: Option<&[u8]>) -> Result<f64> {
     let private_info = private_info.ok_or_else(|| {
         RuntimeError::new(
             "Apple Portrait Gain Map headroom",
@@ -272,19 +261,17 @@ fn private_gain_map_headroom(private_info: Option<&[u8]>) -> Result<f64> {
     Ok(headroom)
 }
 
-#[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct SplitPortraitSourceImage {
-    base_jpeg: Vec<u8>,
-    gain_map_jpeg: Vec<u8>,
-    base_width: u32,
-    base_height: u32,
-    gain_map_width: u32,
-    gain_map_height: u32,
+pub(crate) struct SplitPortraitSourceImage {
+    pub(crate) base_jpeg: Vec<u8>,
+    pub(crate) gain_map_jpeg: Vec<u8>,
+    pub(crate) base_width: u32,
+    pub(crate) base_height: u32,
+    pub(crate) gain_map_width: u32,
+    pub(crate) gain_map_height: u32,
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn split_portrait_source_image(source_image: &[u8]) -> Result<SplitPortraitSourceImage> {
+pub(crate) fn split_portrait_source_image(source_image: &[u8]) -> Result<SplitPortraitSourceImage> {
     let base_end = jpeg_image_end(source_image, 0)
         .map_err(|error| RuntimeError::external("Portrait src.image base JPEG", error))?;
     let second_marker_end = base_end.checked_add(3).ok_or_else(|| {
@@ -324,8 +311,7 @@ fn split_portrait_source_image(source_image: &[u8]) -> Result<SplitPortraitSourc
     })
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn decode_oppo_portrait_depth(compressed: &[u8]) -> Result<OppoPortraitDepth> {
+pub(crate) fn decode_oppo_portrait_depth(compressed: &[u8]) -> Result<OppoPortraitDepth> {
     if compressed.is_empty() {
         return Err(RuntimeError::new(
             "OPPO Portrait depth",
@@ -354,15 +340,154 @@ fn decode_oppo_portrait_depth(compressed: &[u8]) -> Result<OppoPortraitDepth> {
         .map_err(|error| RuntimeError::external("OPPO Portrait depth parse", error))
 }
 
-#[cfg(target_os = "macos")]
-fn positive(primary: Option<f64>, fallback: Option<f64>) -> Option<f64> {
+pub(crate) fn producer_focus_and_disparity(
+    config: &OppoPortraitConfig,
+    depth: &OppoPortraitDepth,
+    width: u32,
+    height: u32,
+) -> Result<(
+    OppoPortraitFocusRegion,
+    OppoPortraitFocusSelection,
+    ApplePortraitDisparity,
+)> {
+    let region = producer_focus_region(config, width, height)?;
+    let focus = select_oppo_portrait_focus(depth, config, width, height, region)
+        .map_err(|error| RuntimeError::external("Apple Portrait focus selection", error))?;
+    let disparity = build_apple_portrait_disparity(
+        &depth.ranks,
+        depth.header.width,
+        depth.header.height,
+        depth.header.rank_disparity_scale,
+        depth.header.disparity_exponentiation,
+    )
+    .map_err(|error| RuntimeError::external("Apple Portrait disparity", error))?;
+    Ok((region, focus, disparity))
+}
+
+#[derive(Debug)]
+pub(crate) struct DisparityStorage {
+    pub(crate) samples: xdremux_codec::Raster8,
+    pub(crate) xmp: Vec<u8>,
+    pub(crate) bounds: [f32; 2],
+    #[allow(dead_code)]
+    pub(crate) max_error: f32,
+}
+
+/// Quantize a Float16 Apple disparity payload to L8 + Apple `apdi`/`depthData` XMP
+/// while recording the exact observed `[FloatMinValue, FloatMaxValue]` interval.
+pub(crate) fn prepare_disparity_storage(
+    payload: &AppleAuxiliaryPayload,
+) -> Result<DisparityStorage> {
+    use std::fmt::Write as _;
+    use xdremux_codec::{Raster8, RasterPixelFormat};
+    use xdremux_engine::AppleMetadataValue;
+
+    const CONTEXT: &str = "portable Portrait disparity storage";
+    let pixels = payload
+        .data
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|bytes| xdremux_engine::f16_le_bytes_to_f32(*bytes))
+        .collect::<Vec<_>>();
+    let (min, max) = pixels
+        .iter()
+        .copied()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), value| {
+            (min.min(value), max.max(value))
+        });
+    if pixels.iter().any(|value| !value.is_finite()) || min >= max {
+        return Err(RuntimeError::new(
+            CONTEXT,
+            "disparity requires a finite nonempty range",
+        ));
+    }
+    let span = max - min;
+    let mut max_error = 0.0_f32;
+    let mut codes = Vec::with_capacity(pixels.len());
+    for disparity in pixels {
+        let code = ((disparity - min) / span * 255.0).round() as u8;
+        let restored = min + f32::from(code) / 255.0 * span;
+        max_error = max_error.max((restored - disparity).abs());
+        codes.push(code);
+    }
+    let width = payload.description.width;
+    let height = payload.description.height;
+    let raster = Raster8::new(
+        width,
+        height,
+        width as usize,
+        RasterPixelFormat::Mono8,
+        codes,
+    )
+    .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    let mut xmp = String::from(concat!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"<rdf:Description rdf:about="" xmlns:apdi="http://ns.apple.com/pixeldatainfo/1.0/""#,
+    ));
+    for namespace in &payload.namespaces {
+        write!(xmp, r#" xmlns:{}="{}""#, namespace.prefix, namespace.uri)
+            .expect("formatting into String");
+    }
+    write!(
+        xmp,
+        concat!(
+            "><apdi:AuxiliaryImageType>disparity</apdi:AuxiliaryImageType>",
+            "<apdi:NativeFormat>{}</apdi:NativeFormat><apdi:StoredFormat>{}</apdi:StoredFormat>",
+            "<apdi:IntMinValue>0</apdi:IntMinValue><apdi:IntMaxValue>255</apdi:IntMaxValue>",
+            "<apdi:FloatMinValue>{min}</apdi:FloatMinValue><apdi:FloatMaxValue>{max}</apdi:FloatMaxValue>",
+        ),
+        u32::from_be_bytes(*b"hdis"),
+        u32::from_be_bytes(*b"L008"),
+        min = min,
+        max = max,
+    )
+    .expect("formatting into String");
+    for tag in &payload.metadata {
+        let name = tag.path;
+        write!(xmp, "<{name}>").expect("formatting into String");
+        match &tag.value {
+            AppleMetadataValue::Text(text) => xmp.push_str(&quick_xml::escape::escape(text)),
+            AppleMetadataValue::Numbers(numbers) => {
+                xmp.push_str("<rdf:Seq>");
+                for number in numbers {
+                    write!(xmp, "<rdf:li>{number}</rdf:li>").expect("formatting into String");
+                }
+                xmp.push_str("</rdf:Seq>");
+            }
+        }
+        write!(xmp, "</{name}>").expect("formatting into String");
+    }
+    xmp.push_str("</rdf:Description></rdf:RDF></x:xmpmeta>");
+    Ok(DisparityStorage {
+        samples: raster,
+        xmp: xmp.into_bytes(),
+        bounds: [min, max],
+        max_error,
+    })
+}
+
+pub(crate) fn add_focus_to_generated_hdr_xmp(hdr: Vec<u8>, focus: &[u8]) -> Result<Vec<u8>> {
+    const CONTEXT: &str = "portable Portrait focus XMP";
+    let mut hdr = String::from_utf8(hdr).map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    let focus =
+        std::str::from_utf8(focus).map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    let invalid = || RuntimeError::new(CONTEXT, "invalid generated RDF packet");
+    let start = focus.find("<rdf:Description ").ok_or_else(invalid)?;
+    let end = focus.find("</rdf:RDF>").ok_or_else(invalid)?;
+    let description = focus.get(start..end).ok_or_else(invalid)?;
+    let insertion = hdr.find("</rdf:RDF>").ok_or_else(invalid)?;
+    hdr.insert_str(insertion, description);
+    Ok(hdr.into_bytes())
+}
+
+pub(crate) fn positive(primary: Option<f64>, fallback: Option<f64>) -> Option<f64> {
     primary
         .filter(|value| value.is_finite() && *value > 0.0)
         .or_else(|| fallback.filter(|value| value.is_finite() && *value > 0.0))
 }
 
-#[cfg(target_os = "macos")]
-fn nonempty_string(primary: Option<&str>, fallback: Option<&str>) -> Option<String> {
+pub(crate) fn nonempty_string(primary: Option<&str>, fallback: Option<&str>) -> Option<String> {
     primary
         .filter(|value| !value.is_empty())
         .or_else(|| fallback.filter(|value| !value.is_empty()))
@@ -376,8 +501,7 @@ fn orientation(properties: &AppleImageProperties) -> Option<u8> {
         .and_then(|value| u8::try_from(value).ok())
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn resolve_simulated_aperture(
+pub(crate) fn resolve_simulated_aperture(
     config_version: f32,
     current_f_number: Option<f32>,
     input_f_number: Option<f64>,

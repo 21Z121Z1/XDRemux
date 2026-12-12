@@ -563,6 +563,11 @@ pub fn transform_apple_portrait_focus_region(
     Ok(transformed)
 }
 
+/// Convert IEEE-754 half-precision little-endian bytes to `f32`.
+pub fn f16_le_bytes_to_f32(bytes: [u8; 2]) -> f32 {
+    f16::from_le_bytes(bytes).to_f32()
+}
+
 pub fn build_apple_portrait_disparity(
     ranks: &[u8],
     width: u32,
@@ -628,6 +633,306 @@ pub fn focus_disparity(
         .clamp(0.0, 1.0)
         .powf(f64::from(exponentiation));
     Ok((1.0 - normalized) * disparity_span)
+}
+
+/// Origin of the depth/disparity plane attached to an Apple Portrait photo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortraitDepthSource {
+    CapturedOppo,
+    InferredMetricDepth,
+}
+
+/// Deterministic five-tier focus policy source for single-photo Portrait conversion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortraitFocusSource {
+    ExplicitPoint,
+    SourceSubjectArea,
+    PrimaryFace,
+    ForegroundPerson,
+    CenterSalientForeground,
+}
+
+/// Selected focus region in upright normalized display coordinates `[0, 1]`
+/// together with its deterministic decision provenance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SinglePhotoPortraitFocus {
+    pub source: PortraitFocusSource,
+    pub display_region: ApplePortraitNormalizedFocusRegion,
+}
+
+/// Five-tier deterministic focus selector for arbitrary single-photo Portrait
+/// conversion (in upright display coordinates `[0, 1]`):
+/// 1. Explicit `--focus-point (x, y)`
+/// 2. Source EXIF `SubjectArea` region
+/// 3. Primary detected face box (largest face with highest foreground priority)
+/// 4. Foreground person matte centroid
+/// 5. Center salient foreground window
+pub fn select_single_photo_focus_region(
+    explicit_focus_point: Option<(f64, f64)>,
+    exif_subject_area: Option<ApplePortraitNormalizedFocusRegion>,
+    detected_faces_xywh: &[(f64, f64, f64, f64)],
+    person_matte: Option<(&[u8], u32, u32)>,
+) -> Result<SinglePhotoPortraitFocus, ApplePortraitGeometryError> {
+    if let Some((x, y)) = explicit_focus_point {
+        if !x.is_finite()
+            || !y.is_finite()
+            || !(0.0..=1.0).contains(&x)
+            || !(0.0..=1.0).contains(&y)
+        {
+            return Err(ApplePortraitGeometryError::InvalidGeometry);
+        }
+        return Ok(SinglePhotoPortraitFocus {
+            source: PortraitFocusSource::ExplicitPoint,
+            display_region: ApplePortraitNormalizedFocusRegion {
+                x,
+                y,
+                width: 0.12,
+                height: 0.12,
+            },
+        });
+    }
+
+    if let Some(region) = exif_subject_area {
+        if [region.x, region.y, region.width, region.height]
+            .into_iter()
+            .all(f64::is_finite)
+            && (0.0..=1.0).contains(&region.x)
+            && (0.0..=1.0).contains(&region.y)
+            && region.width > 0.0
+            && region.height > 0.0
+        {
+            return Ok(SinglePhotoPortraitFocus {
+                source: PortraitFocusSource::SourceSubjectArea,
+                display_region: ApplePortraitNormalizedFocusRegion {
+                    x: region.x,
+                    y: region.y,
+                    width: region.width.clamp(0.04, 0.5),
+                    height: region.height.clamp(0.04, 0.5),
+                },
+            });
+        }
+    }
+
+    // Tier 3: primary detected face (largest valid area, tie-broken closest to center).
+    let mut best_face: Option<(f64, f64, ApplePortraitNormalizedFocusRegion)> = None;
+    for &(fx, fy, fw, fh) in detected_faces_xywh {
+        if ![fx, fy, fw, fh].into_iter().all(f64::is_finite) || fw <= 0.0 || fh <= 0.0 {
+            continue;
+        }
+        let cx = (fx + 0.5 * fw).clamp(0.0, 1.0);
+        let cy = (fy + 0.5 * fh).clamp(0.0, 1.0);
+        let area = (fw.clamp(0.0, 1.0)) * (fh.clamp(0.0, 1.0));
+        let center_dist = ((cx - 0.5).powi(2) + (cy - 0.5).powi(2)).sqrt();
+        let candidate = ApplePortraitNormalizedFocusRegion {
+            x: cx,
+            y: cy,
+            width: fw.clamp(0.06, 0.5),
+            height: fh.clamp(0.06, 0.5),
+        };
+        let replace = match best_face {
+            None => true,
+            Some((best_area, best_dist, _)) => {
+                area > best_area + 1e-6
+                    || ((area - best_area).abs() <= 1e-6 && center_dist < best_dist)
+            }
+        };
+        if replace {
+            best_face = Some((area, center_dist, candidate));
+        }
+    }
+    if let Some((_, _, region)) = best_face {
+        return Ok(SinglePhotoPortraitFocus {
+            source: PortraitFocusSource::PrimaryFace,
+            display_region: region,
+        });
+    }
+
+    // Tier 4: foreground person matte centroid (upper-chest/head biased).
+    if let Some((pixels, width, height)) = person_matte {
+        let expected = usize::try_from(width)
+            .ok()
+            .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)));
+        if width > 0 && height > 0 && expected == Some(pixels.len()) {
+            let mut sum_w = 0.0_f64;
+            let mut sum_x = 0.0_f64;
+            let mut sum_y = 0.0_f64;
+            let mut active = 0_usize;
+            for y in 0..height as usize {
+                let ny = (y as f64 + 0.5) / f64::from(height);
+                for x in 0..width as usize {
+                    let v = pixels[y * width as usize + x];
+                    if v >= 128 {
+                        let weight = f64::from(v) / 255.0;
+                        let nx = (x as f64 + 0.5) / f64::from(width);
+                        sum_w += weight;
+                        sum_x += nx * weight;
+                        sum_y += ny * weight;
+                        active += 1;
+                    }
+                }
+            }
+            if active >= 16 && sum_w > 0.0 {
+                return Ok(SinglePhotoPortraitFocus {
+                    source: PortraitFocusSource::ForegroundPerson,
+                    display_region: ApplePortraitNormalizedFocusRegion {
+                        x: (sum_x / sum_w).clamp(0.05, 0.95),
+                        y: (sum_y / sum_w).clamp(0.05, 0.95),
+                        width: 0.16,
+                        height: 0.16,
+                    },
+                });
+            }
+        }
+    }
+
+    // Tier 5: center salient foreground fallback.
+    Ok(SinglePhotoPortraitFocus {
+        source: PortraitFocusSource::CenterSalientForeground,
+        display_region: ApplePortraitNormalizedFocusRegion {
+            x: 0.5,
+            y: 0.5,
+            width: 0.16,
+            height: 0.16,
+        },
+    })
+}
+
+/// Convert a metric depth map in meters (`width * height`) into an IEEE-754
+/// Float16 Apple Portrait disparity plane (`1 / z` in diopters / inverse meters)
+/// and compute the median focus disparity inside `focus_region`.
+///
+/// Depths are clamped to a physically plausible portrait interval `[0.25m, 25.0m]`
+/// (`[0.04, 4.0]` diopters) so extreme monocular outliers cannot collapse the
+/// L8 quantization range.
+pub fn build_inferred_apple_portrait_disparity(
+    metric_depth_meters: &[f32],
+    width: u32,
+    height: u32,
+    focus_region: ApplePortraitNormalizedFocusRegion,
+) -> Result<(ApplePortraitDisparity, f64), ApplePortraitGeometryError> {
+    if width == 0 || height == 0 {
+        return Err(ApplePortraitGeometryError::InvalidGeometry);
+    }
+    let expected = usize::try_from(width)
+        .ok()
+        .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+        .ok_or(ApplePortraitGeometryError::InvalidGeometry)?;
+    if metric_depth_meters.len() != expected {
+        return Err(ApplePortraitGeometryError::RankPlaneSizeMismatch {
+            expected,
+            actual: metric_depth_meters.len(),
+        });
+    }
+    if metric_depth_meters
+        .iter()
+        .any(|z| !z.is_finite() || *z <= 0.0)
+    {
+        return Err(ApplePortraitGeometryError::InvalidDisparityScale);
+    }
+
+    const MIN_DEPTH_M: f32 = 0.25;
+    const MAX_DEPTH_M: f32 = 25.0;
+
+    let mut disparities = Vec::with_capacity(expected);
+    for &z in metric_depth_meters {
+        let clamped_z = z.clamp(MIN_DEPTH_M, MAX_DEPTH_M);
+        disparities.push(1.0_f32 / clamped_z);
+    }
+
+    let mut sorted = disparities.clone();
+    sorted.sort_by(f32::total_cmp);
+    // Use robust 0.5%..99.5% bounds to avoid single-pixel spikes compressing quantization.
+    let p_low = sorted[(expected - 1) / 200];
+    let p_high = sorted[(expected - 1) - (expected - 1) / 200];
+    let (far, near) = if (p_high - p_low) >= 0.01 {
+        (
+            f16::from_f32(p_low).to_f32(),
+            f16::from_f32(p_high).to_f32(),
+        )
+    } else {
+        let mid = sorted[expected / 2];
+        let lo = (mid - 0.05).max(0.04);
+        let hi = (lo + 0.20).min(4.0);
+        (f16::from_f32(lo).to_f32(), f16::from_f32(hi).to_f32())
+    };
+    if near <= far {
+        return Err(ApplePortraitGeometryError::InvalidDisparityScale);
+    }
+
+    let mut pixels_le_f16 = Vec::with_capacity(expected.saturating_mul(2));
+    for &d in &disparities {
+        let clamped = d.clamp(far, near);
+        pixels_le_f16.extend_from_slice(&f16::from_f32(clamped).to_le_bytes());
+    }
+
+    // Compute median focus disparity inside focus_region (in the same coordinate space).
+    let w = width as usize;
+    let h = height as usize;
+    let rx0 = ((focus_region.x - 0.5 * focus_region.width) * w as f64)
+        .floor()
+        .clamp(0.0, (w - 1) as f64) as usize;
+    let rx1 = ((focus_region.x + 0.5 * focus_region.width) * w as f64)
+        .ceil()
+        .clamp((rx0 + 1) as f64, w as f64) as usize;
+    let ry0 = ((focus_region.y - 0.5 * focus_region.height) * h as f64)
+        .floor()
+        .clamp(0.0, (h - 1) as f64) as usize;
+    let ry1 = ((focus_region.y + 0.5 * focus_region.height) * h as f64)
+        .ceil()
+        .clamp((ry0 + 1) as f64, h as f64) as usize;
+
+    let mut focus_samples = Vec::with_capacity((rx1 - rx0) * (ry1 - ry0));
+    for y in ry0..ry1 {
+        for x in rx0..rx1 {
+            focus_samples.push(disparities[y * w + x].clamp(far, near));
+        }
+    }
+    focus_samples.sort_by(f32::total_cmp);
+    let focus_disparity = f64::from(focus_samples[focus_samples.len() / 2]);
+
+    Ok((
+        ApplePortraitDisparity {
+            width,
+            height,
+            far,
+            near,
+            pixels_le_f16,
+        },
+        focus_disparity,
+    ))
+}
+
+/// Derive Apple Portrait camera calibration for arbitrary single-photo inputs.
+///
+/// Uses recorded EXIF focal lengths when present. When an arbitrary image lacks
+/// EXIF focal tags, falls back cleanly to a nominal 26mm-equivalent wide-angle
+/// geometry for disparity calibration only (source EXIF is never fabricated).
+pub fn derive_inferred_portrait_camera_calibration(
+    physical_focal_length_mm: Option<f64>,
+    equivalent_focal_length_mm: Option<f64>,
+    digital_zoom_ratio: Option<f64>,
+    lens_model: Option<String>,
+    base_width: u32,
+    base_height: u32,
+) -> Result<ApplePortraitCameraCalibration, ApplePortraitGeometryError> {
+    let valid_pos = |v: Option<f64>| v.filter(|x| x.is_finite() && *x > 0.0);
+    let eq_mm = valid_pos(equivalent_focal_length_mm).unwrap_or(26.0);
+    let default_phys_mm = if eq_mm >= 100.0 {
+        28.0
+    } else if eq_mm >= 65.0 {
+        18.0
+    } else {
+        6.765
+    };
+    let phys_mm = valid_pos(physical_focal_length_mm).unwrap_or(default_phys_mm);
+    derive_apple_portrait_camera_calibration(&ApplePortraitCaptureFacts {
+        physical_focal_length_mm: phys_mm,
+        equivalent_focal_length_mm: eq_mm,
+        digital_zoom_ratio,
+        lens_model,
+        base_width,
+        base_height,
+    })
 }
 
 fn validate_positive_finite(
@@ -860,5 +1165,69 @@ mod tests {
         let linear_mid = focus_disparity(127.5, span, 1).unwrap();
         let squared_mid = focus_disparity(127.5, span, 2).unwrap();
         assert!(squared_mid > linear_mid);
+    }
+
+    #[test]
+    fn single_photo_focus_selector_respects_five_tier_precedence() {
+        let subject = ApplePortraitNormalizedFocusRegion {
+            x: 0.3,
+            y: 0.4,
+            width: 0.1,
+            height: 0.1,
+        };
+        let faces = [(0.6, 0.2, 0.2, 0.2)];
+        let person = vec![255_u8; 64];
+
+        let t1 = select_single_photo_focus_region(
+            Some((0.25, 0.75)),
+            Some(subject),
+            &faces,
+            Some((&person, 8, 8)),
+        )
+        .unwrap();
+        assert_eq!(t1.source, PortraitFocusSource::ExplicitPoint);
+        assert!((t1.display_region.x - 0.25).abs() < 1e-12);
+
+        let t2 =
+            select_single_photo_focus_region(None, Some(subject), &faces, Some((&person, 8, 8)))
+                .unwrap();
+        assert_eq!(t2.source, PortraitFocusSource::SourceSubjectArea);
+
+        let t3 =
+            select_single_photo_focus_region(None, None, &faces, Some((&person, 8, 8))).unwrap();
+        assert_eq!(t3.source, PortraitFocusSource::PrimaryFace);
+        assert!((t3.display_region.x - 0.7).abs() < 1e-12);
+
+        let t4 = select_single_photo_focus_region(None, None, &[], Some((&person, 8, 8))).unwrap();
+        assert_eq!(t4.source, PortraitFocusSource::ForegroundPerson);
+
+        let t5 = select_single_photo_focus_region(None, None, &[], None).unwrap();
+        assert_eq!(t5.source, PortraitFocusSource::CenterSalientForeground);
+        assert_eq!((t5.display_region.x, t5.display_region.y), (0.5, 0.5));
+    }
+
+    #[test]
+    fn inferred_metric_depth_converts_to_monotonic_disparity_and_median_focus() {
+        // Near subject at 1.0m on left, background at 5.0m on right.
+        let mut depth = vec![5.0_f32; 16 * 16];
+        for y in 4..12 {
+            for x in 2..8 {
+                depth[y * 16 + x] = 1.0;
+            }
+        }
+        let focus = ApplePortraitNormalizedFocusRegion {
+            x: 0.3,
+            y: 0.5,
+            width: 0.2,
+            height: 0.2,
+        };
+        let (disp, focus_d) =
+            build_inferred_apple_portrait_disparity(&depth, 16, 16, focus).unwrap();
+        assert!(disp.near > disp.far);
+        assert!((focus_d - 1.0).abs() < 0.05);
+
+        let cal = derive_inferred_portrait_camera_calibration(None, None, None, None, 4032, 3024)
+            .unwrap();
+        assert_eq!(cal.profile, ApplePortraitLensProfileId::Main1x);
     }
 }

@@ -119,15 +119,16 @@ fn vui_color_from_sps_nal(nal: &[u8]) -> Result<Option<HevcVuiColor>> {
     let _nesting = bits.bit()?;
     // profile_space (2), tier (1), profile_idc (5), most significant bit first.
     let profile_idc = bits.bits(8)? & 0x1f;
-    let compatibility = bits.bits(32)?;
-    bits.bits(4)?;
-    let special = (4..=11).contains(&(profile_idc as u8))
-        || (4..=11).any(|flag| (compatibility >> flag) & 1 == 1);
-    if special {
-        return Err(invalid(
-            "SPS profile constraint flags are not the Main or Main Still path",
-        ));
+    let _compatibility = bits.bits(32)?;
+    // ITU-T H.265 7.3.3: every profile_idc carries the 4 source/frame flags
+    // followed by exactly 44 constraint/reserved/inbld bits (48 bits total)
+    // before general_level_idc, and vui_parameters precedes sps_extension_flag.
+    if !matches!(profile_idc, 1..=4) {
+        return Err(invalid(format!(
+            "SPS general_profile_idc {profile_idc} is outside supported Main/Main10/RExt profiles"
+        )));
     }
+    bits.bits(4)?;
     bits.bits(44)?;
     let _level = bits.bits(8)?;
     for _ in 0..max_sub_layers {

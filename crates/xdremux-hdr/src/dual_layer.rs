@@ -39,7 +39,7 @@ impl LinearRgbPrimaries {
         }
     }
 
-    fn convert_from_bt2020(self, rgb: [f64; 3]) -> [f64; 3] {
+    pub fn convert_from_bt2020(self, rgb: [f64; 3]) -> [f64; 3] {
         let matrix = match self {
             Self::Bt2020 => return rgb,
             Self::Bt709 => [

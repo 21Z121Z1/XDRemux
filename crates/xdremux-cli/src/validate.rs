@@ -5,28 +5,41 @@ use std::path::PathBuf;
 
 use clap::Args;
 use serde_json::json;
+use xdremux_engine::{InferenceBackendPreference, VerificationEvidenceClass};
 use xdremux_runtime::{
-    validate_media_file_with_profile, GainMapValidationProfile, ValidationReport,
+    validate_media_file_with_profile, validate_portable_portrait_file,
+    validate_portable_styles_file, GainMapValidationProfile, ValidationReport,
 };
 
 const VALIDATE_SCHEMA_VERSION: u32 = 1;
 
+fn parse_backend(raw: &str) -> Result<InferenceBackendPreference, String> {
+    raw.parse::<InferenceBackendPreference>()
+        .map_err(|msg| format!("{msg} (got '{raw}')"))
+}
+
 #[derive(Debug, Args)]
 pub(crate) struct ValidateArgs {
-    /// ISO HDR HEIC/HEIF, an Apple Live Photo pair member, or a PVT directory.
+    /// ISO HDR HEIC/HEIF, Portrait HEIC, an Apple Live Photo pair member, or a PVT directory.
     #[arg(value_name = "INPUT")]
     input: PathBuf,
     /// Emit one stable machine-readable validation document.
     #[arg(long)]
     json: bool,
-    /// Also require generated Photographic Styles and Texture data (macOS 27).
-    #[arg(long)]
+    /// Validate Apple Portrait disparity, Focus XMP, and 5 semantic mattes (HDR or pure SDR).
+    #[arg(long, conflicts_with_all = ["apple_styles", "hdr_profile"])]
+    apple_portrait: bool,
+    /// Also require generated Photographic Styles and Texture data.
+    #[arg(long, conflicts_with_all = ["apple_portrait", "hdr_profile"])]
     apple_styles: bool,
+    /// Validation backend: auto (default), portable (pure-Rust structural), or apple (macOS framework).
+    #[arg(long, default_value = "auto", value_name = "auto|portable|apple", value_parser = parse_backend)]
+    inference_backend: InferenceBackendPreference,
     /// Check numeric tone-map metadata and derived HDR colorimetry as well as the graph.
     #[arg(long)]
     semantic: bool,
     /// Validate a selected BT.2020 HDR profile, orientation, color and optional metadata.
-    #[arg(long, value_name = "bt2020-pq|bt2020-hlg", value_parser = ["bt2020-pq", "bt2020-hlg"], conflicts_with = "apple_styles")]
+    #[arg(long, value_name = "bt2020-pq|bt2020-hlg", value_parser = ["bt2020-pq", "bt2020-hlg"], conflicts_with_all = ["apple_styles", "apple_portrait"])]
     hdr_profile: Option<String>,
     /// Decode final-file samples and reconstruct relative linear BT.2020 pixels; requires an HDR profile.
     #[arg(long, requires = "hdr_profile")]
@@ -316,6 +329,10 @@ pub(crate) fn run(
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> CliOutcome {
+    if arguments.apple_portrait {
+        return run_portrait_validation(language, &arguments, stdout, stderr);
+    }
+
     let profile = if let Some(name) = &arguments.hdr_profile {
         GainMapValidationProfile::Bt2020 {
             transfer: if name == "bt2020-pq" {
@@ -330,39 +347,88 @@ pub(crate) fn run(
     } else {
         GainMapValidationProfile::Structure
     };
+    let mut evidence_class: Option<VerificationEvidenceClass> = None;
+    let mut portable_styles_report = None;
     let result = validate_media_file_with_profile(&arguments.input, profile)
         .map_err(|e| e.to_string())
         .and_then(|report| {
             if arguments.apple_styles {
-                #[cfg(target_os = "macos")]
-                {
-                    let adapter = super::resolve_apple_adapter_executable()?;
-                    xdremux_runtime::validate_apple_styles_file(adapter, &arguments.input)
+                let use_apple = match arguments.inference_backend {
+                    InferenceBackendPreference::Portable => false,
+                    InferenceBackendPreference::Apple => {
+                        #[cfg(target_os = "macos")]
+                        {
+                            true
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            return Err(
+                                "native Photographic Styles and Texture validation requires macOS 27"
+                                    .to_owned(),
+                            );
+                        }
+                    }
+                    InferenceBackendPreference::Auto => {
+                        #[cfg(target_os = "macos")]
+                        {
+                            super::resolve_apple_adapter_executable().is_ok()
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            false
+                        }
+                    }
+                };
+                if use_apple {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let adapter = super::resolve_apple_adapter_executable()?;
+                        xdremux_runtime::validate_apple_styles_file(adapter, &arguments.input)
+                            .map_err(|e| e.to_string())?;
+                        evidence_class = Some(VerificationEvidenceClass::NativeFramework);
+                    }
+                } else {
+                    let styles_report = validate_portable_styles_file(&arguments.input)
                         .map_err(|e| e.to_string())?;
+                    portable_styles_report = Some(styles_report);
+                    evidence_class = Some(VerificationEvidenceClass::PortableStructural);
                 }
-                #[cfg(not(target_os = "macos"))]
-                return Err(
-                    "native Photographic Styles and Texture validation requires macOS 27"
-                        .to_owned(),
-                );
             }
             Ok(report)
         });
     match result {
         Ok(report) => {
             let result = if arguments.json {
-                write_json(
-                    &json!({
-                        "schema_version": VALIDATE_SCHEMA_VERSION,
-                        "command": "validate",
-                        "valid": true,
-                        "kind": report.kind(),
-                        "details": report,
-                    }),
-                    stdout,
-                )
+                let mut payload = json!({
+                    "schema_version": VALIDATE_SCHEMA_VERSION,
+                    "command": "validate",
+                    "valid": true,
+                    "kind": report.kind(),
+                    "details": report,
+                });
+                if let Some(ev) = evidence_class {
+                    payload["evidence_class"] = json!(ev.as_str());
+                }
+                if let Some(styles_report) = &portable_styles_report {
+                    payload["portable_styles"] = json!(styles_report);
+                }
+                write_json(&payload, stdout)
             } else {
-                write_human(language, &report, stdout)
+                write_human(language, &report, stdout).and_then(|()| {
+                    if let Some(ev) = evidence_class {
+                        writeln!(
+                            stdout,
+                            "{}",
+                            message!(
+                                language,
+                                "evidence-class: {}",
+                                "验证证据级别：{}",
+                                ev.as_str()
+                            )
+                        )?;
+                    }
+                    Ok(())
+                })
             };
             if let Err(error) = result {
                 let _ = writeln!(
@@ -397,6 +463,117 @@ pub(crate) fn run(
                     )
                 );
             }
+            CliOutcome::Failure
+        }
+        Err(error) => {
+            let _ = writeln!(
+                stderr,
+                "{}",
+                message!(language, "error: {error}", "错误：{error}")
+            );
+            CliOutcome::Failure
+        }
+    }
+}
+
+fn run_portrait_validation(
+    language: Language,
+    arguments: &ValidateArgs,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> CliOutcome {
+    let outcome = validate_portable_portrait_file(&arguments.input)
+        .map_err(|e| e.to_string())
+        .and_then(|report| {
+            let mut evidence = VerificationEvidenceClass::PortableStructural;
+            let use_apple = match arguments.inference_backend {
+                InferenceBackendPreference::Portable => false,
+                InferenceBackendPreference::Apple => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        true
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        return Err(
+                            "native Apple Portrait framework validation requires macOS".to_owned()
+                        );
+                    }
+                }
+                InferenceBackendPreference::Auto => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        super::resolve_apple_adapter_executable().is_ok()
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        false
+                    }
+                }
+            };
+            if use_apple {
+                #[cfg(target_os = "macos")]
+                {
+                    let adapter = super::resolve_apple_adapter_executable()?;
+                    let facts = xdremux_runtime::PortableRuntime::new()
+                        .apple_image_auxiliary_facts(&adapter, &arguments.input)
+                        .map_err(|e| e.to_string())?;
+                    if !facts.satisfies_portrait_editing_with_gain_map(report.has_hdr_gain_map) {
+                        return Err(format!(
+                            "ImageIO did not expose a complete Apple Portrait resource set (expected_hdr={}): {facts:?}",
+                            report.has_hdr_gain_map
+                        ));
+                    }
+                    evidence = VerificationEvidenceClass::NativeFramework;
+                }
+            }
+            Ok((report, evidence))
+        });
+
+    match outcome {
+        Ok((report, evidence)) => {
+            let write_res = if arguments.json {
+                write_json(
+                    &json!({
+                        "schema_version": VALIDATE_SCHEMA_VERSION,
+                        "command": "validate",
+                        "valid": true,
+                        "kind": "apple-portrait-heif",
+                        "evidence_class": evidence.as_str(),
+                        "details": report,
+                    }),
+                    stdout,
+                )
+            } else {
+                writeln!(
+                    stdout,
+                    "{}",
+                    message!(
+                        language,
+                        "valid: apple-portrait-heif (hdr-gain-map={} mattes={} evidence={})",
+                        "验证通过：apple-portrait-heif（HDR 增益图={} 语义遮罩={} 证据级别={}）",
+                        report.has_hdr_gain_map,
+                        report.semantic_roles.len(),
+                        evidence.as_str()
+                    )
+                )
+            };
+            if write_res.is_err() {
+                return CliOutcome::Failure;
+            }
+            CliOutcome::Success
+        }
+        Err(error) if arguments.json => {
+            let _ = write_json(
+                &json!({
+                    "schema_version": VALIDATE_SCHEMA_VERSION,
+                    "command": "validate",
+                    "valid": false,
+                    "input": arguments.input.to_string_lossy(),
+                    "error": error,
+                }),
+                stdout,
+            );
             CliOutcome::Failure
         }
         Err(error) => {
@@ -479,5 +656,49 @@ mod tests {
         .unwrap();
         assert!(value.args.decode_hdr);
         assert_eq!(value.args.hdr_profile.as_deref(), Some("bt2020-hlg"));
+    }
+
+    #[test]
+    fn portrait_and_styles_validation_flags_accept_portable_backend_and_reject_conflicts() {
+        #[derive(clap::Parser)]
+        struct TestCli {
+            #[command(flatten)]
+            args: ValidateArgs,
+        }
+        let portrait = TestCli::try_parse_from([
+            "validate",
+            "portrait.heic",
+            "--apple-portrait",
+            "--inference-backend",
+            "portable",
+        ])
+        .unwrap();
+        assert!(portrait.args.apple_portrait);
+        assert_eq!(
+            portrait.args.inference_backend,
+            InferenceBackendPreference::Portable
+        );
+
+        let styles = TestCli::try_parse_from([
+            "validate",
+            "styles.heic",
+            "--apple-styles",
+            "--inference-backend",
+            "portable",
+        ])
+        .unwrap();
+        assert!(styles.args.apple_styles);
+        assert_eq!(
+            styles.args.inference_backend,
+            InferenceBackendPreference::Portable
+        );
+
+        assert!(TestCli::try_parse_from([
+            "validate",
+            "result.heic",
+            "--apple-portrait",
+            "--apple-styles",
+        ])
+        .is_err());
     }
 }

@@ -3,6 +3,7 @@
 mod categorize;
 mod hdr_look;
 mod i18n;
+mod models;
 mod reconstruct_styles;
 mod validate;
 
@@ -17,14 +18,16 @@ use i18n::{message, Language};
 use serde_json::json;
 use xdremux_engine::{
     explicit_jpeg_preflight, target_preflight, AppleFeatureRequest, ConversionRequest,
-    ConversionTarget, HdrExportProfile, LivePhotoOutput, MotionOutputTarget,
-    MotionVideoCompatibility, TargetAssetKind, TargetPreflight,
+    ConversionTarget, HdrExportProfile, InferenceBackendPreference, LivePhotoOutput,
+    MotionOutputTarget, MotionVideoCompatibility, PortableModelProfile, TargetAssetKind,
+    TargetPreflight,
 };
 use xdremux_runtime::{
     is_harmony_motion_photo, motion_photo_checkpoint_path, plan_batch_items,
     resolve_motion_output_target, AndroidMotionPhotoFileReceipt, AndroidMotionPhotoPairSource,
     ApplePortraitSemanticProfile, BatchAssetKind, BatchExecutionOptions, BatchPlanOptions,
-    BatchSuccessDisposition, PortableRuntime, VendorMetadataCarry,
+    BatchSuccessDisposition, PortableInferConfig, PortablePortraitOptions, PortableRuntime,
+    PortableStylesOptions, VendorMetadataCarry,
 };
 use xdremux_source::{
     inspect_path, motion_still_encoding, probe_bytes, MotionStillEncoding, SourceAsset,
@@ -87,6 +90,8 @@ enum RootCommand {
     Categorize(categorize::CategorizeArgs),
     /// Validate one canonical output without converting it.
     Validate(validate::ValidateArgs),
+    /// List or verify local portable ONNX models for cross-platform Portrait and Styles inference.
+    Models(models::ModelsArgs),
 }
 
 #[derive(Debug)]
@@ -108,6 +113,47 @@ struct InspectArgs {
     json: bool,
 }
 
+fn parse_inference_backend(raw: &str) -> Result<InferenceBackendPreference, String> {
+    raw.parse::<InferenceBackendPreference>()
+        .map_err(|msg| format!("{msg} (got '{raw}')"))
+}
+
+fn parse_focus_point(raw: &str) -> Result<(f64, f64), String> {
+    let mut parts = raw.split(',');
+    let x_str = parts
+        .next()
+        .ok_or_else(|| "expected X,Y normalized coordinates (e.g. 0.5,0.4)".to_owned())?;
+    let y_str = parts
+        .next()
+        .ok_or_else(|| "expected X,Y normalized coordinates (e.g. 0.5,0.4)".to_owned())?;
+    if parts.next().is_some() {
+        return Err("expected exactly two comma-separated coordinates X,Y".to_owned());
+    }
+    let x: f64 = x_str
+        .trim()
+        .parse()
+        .map_err(|e| format!("invalid focus-point X '{x_str}': {e}"))?;
+    let y: f64 = y_str
+        .trim()
+        .parse()
+        .map_err(|e| format!("invalid focus-point Y '{y_str}': {e}"))?;
+    if !x.is_finite() || !y.is_finite() || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        return Err("focus-point coordinates must be finite and within [0.0, 1.0]".to_owned());
+    }
+    Ok((x, y))
+}
+
+fn parse_portrait_aperture(raw: &str) -> Result<f64, String> {
+    let value: f64 = raw
+        .trim()
+        .parse()
+        .map_err(|e| format!("invalid --portrait-aperture '{raw}': {e}"))?;
+    if !value.is_finite() || !(1.0..=32.0).contains(&value) {
+        return Err("--portrait-aperture must be finite and between 1.0 and 32.0".to_owned());
+    }
+    Ok(value)
+}
+
 #[derive(Debug, Args, Default)]
 struct ProductConversionArgs {
     /// Explicit HDR alternate encoding for ProXDR stills; compatible retains the default layout.
@@ -125,18 +171,36 @@ struct ProductConversionArgs {
     /// Preserve compatibility with OPPO Gallery when converting ProXDR still images.
     #[arg(long, conflicts_with_all = ["apple_portrait", "apple_portrait_oppo", "apple_styles", "apple_cinematic"])]
     oppo_compatible: bool,
-    /// Preserve the complete Apple Portrait editing resource set using Vision semantics.
+    /// Generate or preserve the complete Apple Portrait editing resource set (cross-platform).
     #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait_oppo", "apple_styles", "apple_cinematic"])]
     apple_portrait: bool,
     /// Use OPPO depth and available masks without Vision; reduced portrait effects (macOS).
     #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_styles", "apple_cinematic"])]
     apple_portrait_oppo: bool,
-    /// Generate Photographic Styles and Texture Styles for supported stills and Live Photos (macOS 27).
+    /// Generate Photographic Styles and Texture Styles for HDR stills (cross-platform) and Live Photos (macOS 27).
     #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_portrait_oppo", "apple_cinematic"])]
     apple_styles: bool,
     /// Infer pending Cinematic editing metadata for ordinary video (macOS 27).
     #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_portrait_oppo", "apple_styles"])]
     apple_cinematic: bool,
+    /// Inference backend for Portrait/Styles: auto (default), portable (ONNX), or apple (macOS).
+    #[arg(long, default_value = "auto", value_name = "auto|portable|apple", value_parser = parse_inference_backend)]
+    inference_backend: InferenceBackendPreference,
+    /// Directory containing models.json and ONNX weights for portable inference.
+    #[arg(long, value_name = "DIR")]
+    models_dir: Option<PathBuf>,
+    /// Portable ONNX model profile: standard (default) or high-quality.
+    #[arg(long, default_value = "standard", value_name = "standard|high-quality", value_parser = models::parse_profile)]
+    model_profile: PortableModelProfile,
+    /// Explicitly allow user-supplied research-only model weights (such as Depth Pro 2).
+    #[arg(long)]
+    allow_research_models: bool,
+    /// Explicit normalized focus point X,Y in [0,1] for portable Portrait conversion.
+    #[arg(long, value_name = "X,Y", value_parser = parse_focus_point, requires = "apple_portrait")]
+    focus_point: Option<(f64, f64)>,
+    /// Simulated Portrait aperture f-number in [1.0, 32.0] for portable Portrait conversion.
+    #[arg(long, value_name = "F", value_parser = parse_portrait_aperture, requires = "apple_portrait")]
+    portrait_aperture: Option<f64>,
     /// Override recorded/automatically estimated Cinematic 35mm-equivalent focal length.
     #[arg(long, value_name = "MM", requires = "apple_cinematic")]
     focal_length_35mm: Option<f32>,
@@ -197,6 +261,49 @@ impl ProductConversionArgs {
             ApplePortraitSemanticProfile::OppoNative
         } else {
             ApplePortraitSemanticProfile::Complete
+        }
+    }
+
+    fn has_portable_override(&self) -> bool {
+        self.models_dir.is_some()
+            || self.allow_research_models
+            || self.focus_point.is_some()
+            || self.portrait_aperture.is_some()
+            || self.model_profile != PortableModelProfile::Standard
+    }
+
+    fn should_use_portable_for_proxdr(&self) -> Result<bool, String> {
+        if self.apple_portrait_oppo {
+            #[cfg(target_os = "macos")]
+            return Ok(false);
+            #[cfg(not(target_os = "macos"))]
+            return Err("--apple-portrait-oppo requires macOS ImageIO/Core Image".to_owned());
+        }
+        match self.inference_backend {
+            InferenceBackendPreference::Portable => Ok(true),
+            InferenceBackendPreference::Apple => {
+                #[cfg(target_os = "macos")]
+                {
+                    Ok(false)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    Err(
+                        "--inference-backend apple requires macOS; use auto or portable on this platform"
+                            .to_owned(),
+                    )
+                }
+            }
+            InferenceBackendPreference::Auto => {
+                #[cfg(target_os = "macos")]
+                {
+                    Ok(self.has_portable_override() || resolve_apple_adapter_executable().is_err())
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    Ok(true)
+                }
+            }
         }
     }
 }
@@ -1347,6 +1454,56 @@ fn run_convert(
     let asset = match probe_bytes(&source) {
         Ok(value) => value,
         Err(error) => {
+            if arguments.product.apple_portrait && !arguments.product.apple_portrait_oppo {
+                if arguments.product.inference_backend == InferenceBackendPreference::Apple {
+                    let _ = writeln!(
+                        stderr,
+                        "{}",
+                        message!(
+                            language,
+                            "error: --inference-backend apple only supports OPPO Portrait ProXDR inputs; use --inference-backend auto or portable for ordinary still photos",
+                            "错误：--inference-backend apple 仅支持 OPPO Portrait ProXDR 输入；普通静态照片请使用 --inference-backend auto 或 portable"
+                        )
+                    );
+                    return CliOutcome::Failure;
+                }
+                let out_path = output.unwrap_or_else(|| default_target_still_output(&input));
+                return run_portable_portrait_convert(
+                    language,
+                    &runtime,
+                    &source,
+                    &input,
+                    &out_path,
+                    &arguments.product,
+                    stdout,
+                    stderr,
+                );
+            }
+            if apple_styles {
+                if arguments.product.inference_backend == InferenceBackendPreference::Apple {
+                    let _ = writeln!(
+                        stderr,
+                        "{}",
+                        message!(
+                            language,
+                            "error: --inference-backend apple requires a ProXDR still or Motion Photo; use --inference-backend auto or portable for ISO HDR HEIC / Ultra HDR JPEG",
+                            "错误：--inference-backend apple 需要 ProXDR 静态照片或 Motion Photo；ISO HDR HEIC / Ultra HDR JPEG 请使用 --inference-backend auto 或 portable"
+                        )
+                    );
+                    return CliOutcome::Failure;
+                }
+                let out_path = output.unwrap_or_else(|| default_target_still_output(&input));
+                return run_portable_styles_convert(
+                    language,
+                    &runtime,
+                    &source,
+                    &input,
+                    &out_path,
+                    &arguments.product,
+                    stdout,
+                    stderr,
+                );
+            }
             // A standalone ISO dual-layer HEIF has no vendor extension block,
             // so vendor detection fails before the standard graph is tried.
             if xdremux_runtime::analyze_iso_heif(&source).is_ok() {
@@ -1605,6 +1762,29 @@ fn run_convert(
                 ..request
             };
             if apple_portrait {
+                let use_portable = match arguments.product.should_use_portable_for_proxdr() {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let _ = writeln!(
+                            stderr,
+                            "{}",
+                            message!(language, "error: {error}", "错误：{error}")
+                        );
+                        return CliOutcome::Failure;
+                    }
+                };
+                if use_portable {
+                    return run_portable_portrait_convert(
+                        language,
+                        &runtime,
+                        &source,
+                        &input,
+                        &output,
+                        &arguments.product,
+                        stdout,
+                        stderr,
+                    );
+                }
                 #[cfg(target_os = "macos")]
                 {
                     let adapter = match resolve_apple_adapter_executable() {
@@ -1658,11 +1838,31 @@ fn run_convert(
                     }
                 }
                 #[cfg(not(target_os = "macos"))]
-                {
-                    let _ = writeln!(stderr, "{}", message!(language, "error: Portrait conversion requires macOS ImageIO/Core Image; the complete profile also requires Vision semantics", "错误：Portrait 转换需要 macOS ImageIO/Core Image；完整模式还需要 Vision 语义能力"));
-                    return CliOutcome::Failure;
-                }
+                unreachable!("non-macOS Portrait routes to portable backend above")
             } else if apple_styles {
+                let use_portable = match arguments.product.should_use_portable_for_proxdr() {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let _ = writeln!(
+                            stderr,
+                            "{}",
+                            message!(language, "error: {error}", "错误：{error}")
+                        );
+                        return CliOutcome::Failure;
+                    }
+                };
+                if use_portable {
+                    return run_portable_styles_convert(
+                        language,
+                        &runtime,
+                        &source,
+                        &input,
+                        &output,
+                        &arguments.product,
+                        stdout,
+                        stderr,
+                    );
+                }
                 #[cfg(target_os = "macos")]
                 {
                     let adapter = match resolve_apple_adapter_executable() {
@@ -1712,18 +1912,7 @@ fn run_convert(
                     }
                 }
                 #[cfg(not(target_os = "macos"))]
-                {
-                    let _ = writeln!(
-                        stderr,
-                        "{}",
-                        message!(
-                            language,
-                            "error: --apple-styles requires macOS ImageIO/Vision capabilities",
-                            "错误：--apple-styles 需要 macOS ImageIO/Vision 能力"
-                        )
-                    );
-                    return CliOutcome::Failure;
-                }
+                unreachable!("non-macOS Styles routes to portable backend above")
             } else {
                 let receipt = match runtime.convert_proxdr_file(&source, &output, request, |_| {}) {
                     Ok(receipt) => receipt,
@@ -2439,8 +2628,177 @@ where
         RootCommand::Batch(arguments) => run_batch(language, arguments, stdout, stderr),
         RootCommand::Categorize(arguments) => categorize::run(language, arguments, stdout, stderr),
         RootCommand::Validate(arguments) => validate::run(language, arguments, stdout, stderr),
+        RootCommand::Models(arguments) => models::run(language, arguments, stdout, stderr),
     };
     outcome.exit_code()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_portable_portrait_convert(
+    language: Language,
+    runtime: &PortableRuntime,
+    source: &[u8],
+    input: &Path,
+    output: &Path,
+    product: &ProductConversionArgs,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> CliOutcome {
+    if product.allow_research_models {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(
+                language,
+                "warning: --allow-research-models enabled; user-supplied research-only weights (such as Depth Pro 2) are for non-commercial research use only",
+                "警告：已启用 --allow-research-models；用户自备的研究用途模型权重（如 Depth Pro 2）仅供非商业研究使用"
+            )
+        );
+    }
+    let infer = match PortableInferConfig::discover(
+        product.models_dir.as_deref(),
+        product.model_profile,
+        product.allow_research_models,
+    ) {
+        Ok(cfg) => cfg,
+        Err(error) => {
+            let _ = writeln!(
+                stderr,
+                "{}",
+                message!(language, "error: {error}", "错误：{error}")
+            );
+            return CliOutcome::Failure;
+        }
+    };
+    let options = PortablePortraitOptions {
+        infer,
+        focus_point: product.focus_point,
+        simulated_aperture: product.portrait_aperture,
+    };
+    match runtime.convert_portable_portrait_file(source, output, &options) {
+        Ok(receipt) => {
+            let res = if receipt.output == input {
+                writeln!(
+                    stdout,
+                    "{}",
+                    message!(
+                        language,
+                        "converted: {} (in place, backend=portable provider={} evidence={})",
+                        "已转换：{}（原地替换，后端=portable 执行={} 证据={}）",
+                        input.display(),
+                        receipt.execution_provider,
+                        receipt.evidence_class.as_str()
+                    )
+                )
+            } else {
+                writeln!(
+                    stdout,
+                    "{}",
+                    message!(
+                        language,
+                        "converted: {} -> {} (backend=portable provider={} evidence={})",
+                        "已转换：{} -> {}（后端=portable 执行={} 证据={}）",
+                        input.display(),
+                        receipt.output.display(),
+                        receipt.execution_provider,
+                        receipt.evidence_class.as_str()
+                    )
+                )
+            };
+            CliOutcome::from_success(res.is_ok())
+        }
+        Err(error) => {
+            let _ = writeln!(
+                stderr,
+                "{}",
+                message!(language, "error: {error}", "错误：{error}")
+            );
+            CliOutcome::Failure
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_portable_styles_convert(
+    language: Language,
+    runtime: &PortableRuntime,
+    source: &[u8],
+    input: &Path,
+    output: &Path,
+    product: &ProductConversionArgs,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> CliOutcome {
+    if product.allow_research_models {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(
+                language,
+                "warning: --allow-research-models enabled; user-supplied research-only weights are for non-commercial research use only",
+                "警告：已启用 --allow-research-models；用户自备的研究用途模型权重仅供非商业研究使用"
+            )
+        );
+    }
+    let infer = match PortableInferConfig::discover(
+        product.models_dir.as_deref(),
+        product.model_profile,
+        product.allow_research_models,
+    ) {
+        Ok(cfg) => cfg,
+        Err(error) => {
+            let _ = writeln!(
+                stderr,
+                "{}",
+                message!(language, "error: {error}", "错误：{error}")
+            );
+            return CliOutcome::Failure;
+        }
+    };
+    let options = PortableStylesOptions { infer };
+    match runtime.convert_portable_photographic_styles_file(source, output, &options) {
+        Ok(receipt) => {
+            let res = if receipt.output == input {
+                writeln!(
+                    stdout,
+                    "{}",
+                    message!(
+                        language,
+                        "converted: {} (in place, backend=portable provider={} people={} evidence={})",
+                        "已转换：{}（原地替换，后端=portable 执行={} 人物={} 证据={}）",
+                        input.display(),
+                        receipt.execution_provider,
+                        receipt.texture_person_count,
+                        receipt.evidence_class.as_str()
+                    )
+                )
+            } else {
+                writeln!(
+                    stdout,
+                    "{}",
+                    message!(
+                        language,
+                        "converted: {} -> {} (backend=portable provider={} people={} evidence={})",
+                        "已转换：{} -> {}（后端=portable 执行={} 人物={} 证据={}）",
+                        input.display(),
+                        receipt.output.display(),
+                        receipt.execution_provider,
+                        receipt.texture_person_count,
+                        receipt.evidence_class.as_str()
+                    )
+                )
+            };
+            CliOutcome::from_success(res.is_ok())
+        }
+        Err(error) => {
+            let _ = writeln!(
+                stderr,
+                "{}",
+                message!(language, "error: {error}", "错误：{error}")
+            );
+            CliOutcome::Failure
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3066,5 +3424,105 @@ mod tests {
         assert_eq!(CliOutcome::Usage.exit_code(), 2);
         assert_eq!(CliOutcome::from_success(true), CliOutcome::Success);
         assert_eq!(CliOutcome::from_success(false), CliOutcome::Failure);
+    }
+
+    #[test]
+    fn portable_inference_flags_and_models_subcommand_parse_cleanly() {
+        let cli = parse(&[
+            "convert",
+            "--input",
+            "photo.jpg",
+            "--apple-portrait",
+            "--inference-backend",
+            "portable",
+            "--models-dir",
+            "models-dir",
+            "--model-profile",
+            "high-quality",
+            "--allow-research-models",
+            "--focus-point",
+            "0.4,0.6",
+            "--portrait-aperture",
+            "2.0",
+        ]);
+        let RootCommand::Convert(args) = cli.command else {
+            panic!("expected convert");
+        };
+        assert_eq!(
+            args.product.inference_backend,
+            InferenceBackendPreference::Portable
+        );
+        assert_eq!(
+            args.product.model_profile,
+            PortableModelProfile::HighQuality
+        );
+        assert!(args.product.allow_research_models);
+        assert_eq!(args.product.focus_point, Some((0.4, 0.6)));
+        assert_eq!(args.product.portrait_aperture, Some(2.0));
+        assert!(args.product.should_use_portable_for_proxdr().unwrap());
+
+        // Reject out-of-range focus-point and portrait-aperture
+        assert!(Cli::try_parse_from([
+            "xdremux",
+            "convert",
+            "--input",
+            "photo.jpg",
+            "--apple-portrait",
+            "--focus-point",
+            "1.5,0.5",
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from([
+            "xdremux",
+            "convert",
+            "--input",
+            "photo.jpg",
+            "--apple-portrait",
+            "--portrait-aperture",
+            "0.5",
+        ])
+        .is_err());
+
+        // Models list against a temporary manifest reports research_only accurately
+        let dir = unique_dir("models-list");
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "profiles": {
+                "standard": {
+                    "depth": {
+                        "kind": "depth_pro_2",
+                        "path": "depth_pro_2.onnx",
+                        "sha256": "0".repeat(64),
+                        "license": "Apple ML Research (non-commercial research only)",
+                        "research_only": true
+                    }
+                }
+            }
+        });
+        fs::write(
+            dir.join("models.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let status = run_from(
+            [
+                "models",
+                "list",
+                "--models-dir",
+                dir.to_str().unwrap(),
+                "--json",
+            ],
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(status, 0, "{}", String::from_utf8_lossy(&stderr));
+        let doc: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(doc["command"], "models-list");
+        assert_eq!(doc["models"][0]["research_only"], true);
+        assert_eq!(doc["models"][0]["allowed"], false);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

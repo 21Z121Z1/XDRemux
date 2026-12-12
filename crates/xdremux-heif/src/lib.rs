@@ -5,8 +5,10 @@ mod data_information;
 mod direct;
 pub mod error;
 mod hdr_metadata;
+pub mod maker_apple;
 mod native;
 mod orientation;
+mod portable_validate;
 mod semantic;
 mod style_reconstruction;
 mod styles;
@@ -22,17 +24,32 @@ pub use error::{HeifError, Result};
 // directly, replaces an existing canonical gain-map graph when present, and
 // does not depend on an externally generated intermediate graph.
 pub use hdr_metadata::{extract_hdr_metadata, HdrMetadataProvenance, SourceHdrMetadata};
+pub use maker_apple::{
+    parse_bplist_int_dict, patch_exif_item_maker_apple, patch_heif_exif_maker_apple,
+    read_exif_item_maker_apple_state, read_heif_maker_apple_state, serialize_bplist_int_dict,
+    upsert_apple_makernote_tags, MakerAppleStylesState, APPLE_IMAGE_PROCESSING_FLAGS_TAG,
+    APPLE_SMART_STYLE_EDIT_STATE_TAG, STYLES_IMAGE_PROCESSING_FLAG, TEXTURE_IMAGE_PROCESSING_FLAG,
+    TEXTURE_IMAGE_PROCESSING_FLAGS,
+};
 pub use native::{HdrGainMapProfile, HdrMetadataAssembly, IsoGainMapAssembly};
 pub use orientation::{primary_coded_geometry, PrimaryCodedGeometry};
-pub use semantic::{merge_apple_semantic_auxiliary_heif, transplant_apple_semantic_auxiliary_heif};
+pub use portable_validate::{
+    validate_portable_portrait_heif, validate_portable_styles_and_texture_heif,
+    PortablePortraitValidationFacts, PortableStylesValidationFacts,
+};
+pub use semantic::{
+    attach_portable_focus_xmp, attach_portable_portrait_disparity, attach_portable_semantic_mattes,
+    merge_apple_semantic_auxiliary_heif, transplant_apple_semantic_auxiliary_heif,
+    AppleSemanticMatteRole, PortableSemanticAssembly,
+};
 pub use style_reconstruction::{
     extract_style_display_mattes, extract_style_reconstruction_resources, primary_image_signature,
     StyleDisplayMatte, StyleReconstructionResources,
 };
 pub use styles::{assemble_photographic_styles_heif, PhotographicStylesAssembly};
 pub use texture::{
-    assemble_texture_styles_heif, has_texture_style_metadata, TextureStyleMask,
-    TEXTURE_METADATA_URI,
+    assemble_portable_texture_styles_heif, assemble_texture_styles_heif,
+    has_texture_style_metadata, PortableTextureStyleMask, TextureStyleMask, TEXTURE_METADATA_URI,
 };
 pub use validation::{
     derived_tmap_payload, extract_gain_map_hevc_resources, primary_icc_profile,

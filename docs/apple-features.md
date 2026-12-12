@@ -14,8 +14,8 @@ XDRemux 通过 Rust `xdremux` CLI 提供 Apple 编辑功能。Rust 负责产品�
 
 | `convert` 或 `batch` 选项 | 请求的结果 |
 | --- | --- |
-| `--apple-styles` | 为受支持的 ProXDR 静态照片和 Apple 实况照片输出生成摄影风格与纹理风格。 |
-| `--apple-portrait` | 生成包含完整语义资源集的 Apple 人像。 |
+| `--apple-styles` | 为含 HDR 增益图的静态照片生成摄影风格与纹理风格（macOS Apple 适配器或跨平台 `--inference-backend portable`），并支持 macOS Apple 实况照片输出。 |
+| `--apple-portrait` | 生成包含完整 5 路语义蒙版的 Apple 人像，通过 `--inference-backend portable` 同时支持 OPPO 人像 HEIC 与任意 HDR 或纯 SDR 静态照片（纯 SDR 绝不伪造 HDR 增益图）。 |
 | `--apple-portrait-oppo` | 使用 OPPO 深度与已有源蒙版生成 Apple 人像，不调用 Vision。 |
 | `--apple-cinematic` | 为普通视频生成实验性的待预处理电影元数据。详见[电影效果指南](cinematic.md)。 |
 
@@ -253,13 +253,22 @@ python3 scripts/apple/check_rust_cli_oppo_portrait.py
 
 产品兼容性决策保留在 Rust，包括源资源要求、与 OPPO 兼容输出的冲突，以及受支持请求的发布规则。扩展适配器协议时，不能把这些决策移入适配器。
 
+## 跨平台无 Apple SPI 推理后端（`--inference-backend portable`）
+
+在 Linux、Windows 以及不使用 Apple SPI 的 macOS 上，`--inference-backend portable`（或在缺少 `xdremux-apple-adapter` 时的 `auto`）完全通过可移植 Rust 栈与本地 `xdremux-infer` ONNX Runtime 辅助进程执行静态照片的 Apple 人像、摄影风格与纹理风格生成：
+
+- **人像（`--apple-portrait`）**：同时支持 OPPO 人像 HEIC（保留未虚化 `src.image`、HDR 增益图、实拍 zstd `rear.depth` 深度与先验）以及任意普通静态照片（ProXDR HEIC、ISO HDR HEIC、Ultra HDR JPEG、纯 SDR HEIC 与纯 SDR JPEG）。纯 SDR 输入保持纯 SDR，绝不伪造 HDR 增益图。焦点遵循确定性 5 级优先级：`--focus-point X,Y`、EXIF `SubjectArea`、主检测人脸、人物蒙版质心、中心回退。
+- **摄影风格与净室纹理风格（`--apple-styles`）**：严格仅接受包含 HDR 增益图的静态照片（ProXDR HEIC、ISO HDR HEIC 或 Ultra HDR JPEG），显式拒绝纯 SDR 输入。Linear Thumbnail 通过进程内 10-bit 4:2:0 Main10 HEVC（`libheif` + 多位深 `x265`）编码；SmartStyle tag 84 与纹理 tag 25（`0x00202000`）通过纯 Rust EXIF MakerApple 补丁写入；纹理风格的 3 组 `imageStats`（`Mattify`、`UnderEyeBrightening`、`SkinSmoothingStandalone`）、13 路语义辅助蒙版、单人实例蒙版与 version-3 plist 全部由净室解析数学 Rust 代码生成，不包含任何复制的厂商二进制表。实况照片动态风格仍仅限 macOS 适配器。
+- **模型许可与研究用途显式准入**：本地权重在 `models.json` 中声明，可通过 `xdremux models list` 与 `xdremux models verify` 离线检查（配合 `scripts/distribution/prepare_models.py` 准备；转换过程从不联网下载模型）。默认 `standard` 与 `high-quality` 配置仅使用可商用开源权重（Apache-2.0 / MIT / GPL-3.0），包括面向牙齿/眼镜提示分割的 Apache-2.0 SAM/MobileSAM/SAM 2.1 Tiny 及净室 Rust 牙齿检测回退。用户自备的 Depth Pro 2（`kind: "depth_pro_2"`，`research_only: true`）默认禁用，仅在显式传入 `--allow-research-models` 时允许用于非商业研究用途。
+- **证据级别区分**：纯 Rust 验证（`validate --apple-portrait` / `validate --apple-styles --inference-backend portable`）报告 `evidence_class: "portable-structural"`；macOS 27 上的 ImageIO、`XDStylesNative` 与 `XDTextureNative` 回读对应 `native-framework` 证据。两者均不能替代真实设备上的 Apple Photos 交互编辑、保存与重新打开验证。
+
 ## 验证与验收
 
 | 证据类型 | 能够证明的内容 |
 | --- | --- |
-| 结构 | 预期 HEIF/MOV 资源与元数据存在且可解析。 |
-| 原生框架 | 被测 Apple 框架在该环境接受或暴露预期资源。 |
-| 设备 | 指定设备和 Apple Photos 版本上的实际操作成立。 |
+| `portable-structural` | 预期 HEIF/MOV 资源、MakerApple 标签、Focus XMP 与净室 plist 存在并通过 Linux、Windows、macOS 通用纯 Rust 结构检查。 |
+| `native-framework` | 被测 macOS Apple 框架（`ImageIO`、`XDStylesNative`、`XDTextureNative`）在该主机接受或暴露预期资源。 |
+| `device` | 指定设备和 Apple Photos 版本上的实际操作成立。 |
 
 完成检查要求 Rust 工作区及真实的 Rust 与适配器握手在 macOS 上通过。功能检查调用 Rust CLI，再检查原生消费端结果。结构和原生检查不能证明视觉等同或 Photos 设备验收。
 

@@ -189,7 +189,7 @@ fn registered_report(
     }
 }
 
-fn require_supported_mapping(
+pub(crate) fn require_supported_mapping(
     metadata: Option<&xdremux_metadata::RegisteredHdrMetadata>,
 ) -> Result<()> {
     if let Some(extension) = metadata.and_then(|m| m.mapping_extension.as_ref()) {
@@ -864,6 +864,87 @@ pub fn validate_media_file_with_profile(
     }
 
     validate_iso_hdr(input, &bytes, profile)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PortablePortraitValidationReport {
+    pub input: PathBuf,
+    pub evidence_class: &'static str,
+    pub has_hdr_gain_map: bool,
+    pub disparity_item_id: u32,
+    pub disparity_subtype_len: usize,
+    pub has_focus_xmp: bool,
+    pub semantic_roles: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PortableStylesValidationReport {
+    pub input: PathBuf,
+    pub evidence_class: &'static str,
+    pub has_styles_metadata: bool,
+    pub has_texture_metadata: bool,
+    pub linear_thumbnail_width: u32,
+    pub linear_thumbnail_height: u32,
+    pub styles_semantic_roles: Vec<&'static str>,
+    pub texture_aux_count: usize,
+    pub maker_apple_tag25_flags: Option<u32>,
+}
+
+/// Structurally validate an Apple Portrait HEIC (HDR or pure SDR) purely in
+/// Rust on any OS. Reports `evidence_class = "portable-structural"`.
+pub fn validate_portable_portrait_file(
+    input: impl AsRef<Path>,
+) -> Result<PortablePortraitValidationReport> {
+    let input = input.as_ref();
+    let bytes = read_file(input, "portable Portrait validation read")?;
+    let facts = xdremux_heif::validate_portable_portrait_heif(&bytes)
+        .map_err(|error| RuntimeError::external("portable Portrait validation", error))?;
+    Ok(PortablePortraitValidationReport {
+        input: input.to_path_buf(),
+        evidence_class: xdremux_engine::VerificationEvidenceClass::PortableStructural.as_str(),
+        has_hdr_gain_map: facts.has_hdr_gain_map,
+        disparity_item_id: facts.disparity_item_id,
+        disparity_subtype_len: facts.disparity_subtype_len,
+        has_focus_xmp: facts.has_focus_xmp,
+        semantic_roles: facts
+            .semantic_roles
+            .into_iter()
+            .map(xdremux_heif::AppleSemanticMatteRole::auxiliary_type)
+            .collect(),
+    })
+}
+
+/// Structurally validate a combined Photographic Styles + Texture Styles HDR
+/// HEIC purely in Rust on any OS. Reports `evidence_class = "portable-structural"`.
+pub fn validate_portable_styles_file(
+    input: impl AsRef<Path>,
+) -> Result<PortableStylesValidationReport> {
+    let input = input.as_ref();
+    let bytes = read_file(input, "portable Styles validation read")?;
+    let expected_dict = xdremux_engine::apple_style_maker_apple_dictionary();
+    let expected_tag84 = expected_dict.get("84").ok_or_else(|| {
+        RuntimeError::new(
+            "portable Styles validation",
+            "canonical MakerApple tag 84 dictionary is missing",
+        )
+    })?;
+    let facts = xdremux_heif::validate_portable_styles_and_texture_heif(&bytes, expected_tag84)
+        .map_err(|error| RuntimeError::external("portable Styles validation", error))?;
+    Ok(PortableStylesValidationReport {
+        input: input.to_path_buf(),
+        evidence_class: xdremux_engine::VerificationEvidenceClass::PortableStructural.as_str(),
+        has_styles_metadata: facts.has_styles_metadata,
+        has_texture_metadata: facts.has_texture_metadata,
+        linear_thumbnail_width: facts.linear_thumbnail_width,
+        linear_thumbnail_height: facts.linear_thumbnail_height,
+        styles_semantic_roles: facts
+            .styles_semantic_roles
+            .into_iter()
+            .map(xdremux_heif::AppleSemanticMatteRole::auxiliary_type)
+            .collect(),
+        texture_aux_count: facts.texture_aux_count,
+        maker_apple_tag25_flags: facts.maker_apple.image_processing_flags,
+    })
 }
 
 #[cfg(test)]

@@ -35,6 +35,15 @@ pub struct TextureStyleMask<'a> {
     pub instance_reference_key: Option<&'a str>,
 }
 
+/// A portable standalone monochrome L8 HEIF carrier whose primary item IS the
+/// encoded Texture mask (produced by `LibHeifProvider::encode_lossless_matte_heif`).
+#[derive(Debug, Clone, Copy)]
+pub struct PortableTextureStyleMask<'a> {
+    pub auxiliary_type: &'a str,
+    pub matte_heif: &'a [u8],
+    pub instance_reference_key: Option<&'a str>,
+}
+
 fn invalid(message: impl Into<String>) -> HeifError {
     HeifError::invalid(message)
 }
@@ -1071,6 +1080,407 @@ pub fn assemble_texture_styles_heif(
     }
     output.extend(make_box(MDAT, &media)?);
     // Independently prove that every original payload survived the relocation.
+    let (_, _, result) = meta(&output)?;
+    if let Some((exif_id, _)) = &patched_exif {
+        let location = result
+            .iloc
+            .entries
+            .iter()
+            .find(|entry| entry.item_id == *exif_id)
+            .ok_or_else(|| invalid("Texture output lost its Exif item"))?;
+        validate_texture_image_processing_flags(&read_item_payload(
+            &output,
+            location,
+            result.idat.as_ref(),
+        )?)?;
+    }
+    for original in &parsed.iloc.entries {
+        let location = result
+            .iloc
+            .entries
+            .iter()
+            .find(|e| e.item_id == original.item_id)
+            .ok_or_else(|| invalid("Texture output lost source item"))?;
+        let actual = read_item_payload(&output, location, result.idat.as_ref())?;
+        if let Some((exif_id, patched)) = &patched_exif {
+            if original.item_id == *exif_id {
+                if actual.as_slice() != patched.as_slice() {
+                    return Err(invalid("Texture assembly changed the patched Exif payload"));
+                }
+                continue;
+            }
+        }
+        if read_item_payload(source, original, parsed.idat.as_ref())? != actual {
+            return Err(invalid("Texture assembly changed an original payload"));
+        }
+    }
+    Ok(output)
+}
+
+/// Portable Texture Styles assembly accepting standalone monochrome L8 HEIF
+/// carriers directly (zero Apple ImageIO dependency). Preserves every original
+/// source item byte-for-byte, adds FSINC / 2019-hair XMP descriptors, attaches
+/// the version-3 Texture binary plist, and ORs MakerNote `ImageProcessingFlags`
+/// (`0x0020_2000`).
+pub fn assemble_portable_texture_styles_heif(
+    source: &[u8],
+    plist: &[u8],
+    masks: &[PortableTextureStyleMask<'_>],
+) -> Result<Vec<u8>> {
+    use xdremux_format::{parse_hvcc_profile, ChromaSampling};
+
+    const HVC1: FourCC = FourCC::new(*b"hvc1");
+    const HVCC: FourCC = FourCC::new(*b"hvcC");
+    const ISPE: FourCC = FourCC::new(*b"ispe");
+    const PIXI: FourCC = FourCC::new(*b"pixi");
+    const COLR: FourCC = FourCC::new(*b"colr");
+    const CLAP: FourCC = FourCC::new(*b"clap");
+
+    if !plist.starts_with(b"bplist00") || has_texture_style_metadata(source)? {
+        return Err(invalid(
+            "portable Texture assembly needs a new binary plist and no existing Texture metadata",
+        ));
+    }
+    let (top, header, parsed) = meta(source)?;
+    let mut infos = BTreeMap::new();
+    let mut payloads = BTreeMap::new();
+    let mut properties: Vec<Vec<u8>> = parsed
+        .properties
+        .iter()
+        .map(|p| source[p.box_range.clone()].to_vec())
+        .collect();
+    let mut associations: BTreeMap<u32, Vec<IpmaAssociation>> = parsed
+        .ipma
+        .entries
+        .iter()
+        .map(|e| (e.item_id, e.associations.clone()))
+        .collect();
+    let mut refs = parsed
+        .iref
+        .as_ref()
+        .map_or_else(Vec::new, |r| r.entries.clone());
+    let mut patched_exif = None;
+    let mut exif_seen = false;
+    for info in &parsed.iinf.entries {
+        if infos
+            .insert(info.item_id, source[info.box_range.clone()].to_vec())
+            .is_some()
+        {
+            return Err(invalid("Texture source has duplicate IDs"));
+        }
+        let location = parsed
+            .iloc
+            .entries
+            .iter()
+            .find(|e| e.item_id == info.item_id)
+            .ok_or_else(|| invalid("Texture source item has no location"))?;
+        if location.data_reference_index != 0 || location.construction_method > 1 {
+            return Err(invalid("Texture source item is not local"));
+        }
+        let mut payload = read_item_payload(source, location, parsed.idat.as_ref())?;
+        if info.item_type == Some(EXIF) {
+            if exif_seen {
+                return Err(invalid("Texture source has multiple Exif items"));
+            }
+            exif_seen = true;
+            payload = crate::maker_apple::patch_exif_item_maker_apple(
+                &payload,
+                None,
+                Some(TEXTURE_IMAGE_PROCESSING_FLAGS),
+            )?;
+            patched_exif = Some((info.item_id, payload.clone()));
+        }
+        payloads.insert(info.item_id, payload);
+    }
+
+    let mut next = infos
+        .keys()
+        .next_back()
+        .copied()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| invalid("Texture item ID overflow"))?;
+    let mut seen = BTreeSet::new();
+    for mask in masks {
+        let instance =
+            mask.auxiliary_type == "tag:apple.com,2026:photo:aux:semanticpersoninstances";
+        if !(mask
+            .auxiliary_type
+            .starts_with("tag:apple.com,2026:photo:aux:")
+            || mask.auxiliary_type == "urn:com:apple:photo:2019:aux:semantichairmatte")
+            || instance != mask.instance_reference_key.is_some()
+            || mask.instance_reference_key == Some("")
+            || !seen.insert((mask.auxiliary_type, mask.instance_reference_key))
+        {
+            return Err(invalid(
+                "portable Texture mask has invalid or duplicate role/key",
+            ));
+        }
+        let (_, _, codec) = meta(mask.matte_heif)?;
+        let primary_id = codec.primary_item_id;
+        let primary_info = codec
+            .iinf
+            .entries
+            .iter()
+            .find(|item| item.item_id == primary_id)
+            .ok_or_else(|| invalid("portable Texture matte has no primary item"))?;
+        if primary_info.item_type != Some(HVC1) || codec.iinf.entries.len() != 1 {
+            return Err(invalid(
+                "portable Texture matte carrier must contain one direct HEVC image",
+            ));
+        }
+        let loc = codec
+            .iloc
+            .entries
+            .iter()
+            .find(|e| e.item_id == primary_id)
+            .ok_or_else(|| invalid("portable Texture matte has no iloc"))?;
+        if loc.data_reference_index != 0 || loc.construction_method > 1 {
+            return Err(invalid("portable Texture matte is not local"));
+        }
+        let matte_payload = read_item_payload(mask.matte_heif, loc, codec.idat.as_ref())?;
+        if matte_payload.is_empty() {
+            return Err(invalid("portable Texture matte payload is empty"));
+        }
+
+        let owner = codec
+            .ipma
+            .entries
+            .iter()
+            .find(|e| e.item_id == primary_id)
+            .ok_or_else(|| invalid("portable Texture matte has no ipma"))?;
+        let mut kinds = BTreeSet::new();
+        let mut item_assocs = Vec::new();
+        for a in &owner.associations {
+            if a.property_index == 0 {
+                continue;
+            }
+            let prop = codec
+                .properties
+                .iter()
+                .find(|p| p.index == u32::from(a.property_index))
+                .ok_or_else(|| invalid("portable Texture matte property missing"))?;
+            if !matches!(prop.kind, HVCC | ISPE | PIXI | COLR | CLAP) || !kinds.insert(prop.kind) {
+                return Err(invalid("portable Texture matte has unsupported property"));
+            }
+            let raw = &mask.matte_heif[prop.box_range.clone()];
+            if prop.kind == HVCC {
+                let boxes = parse_boxes(raw, 0..raw.len())?;
+                let [hvcc] = boxes.as_slice() else {
+                    return Err(invalid("portable Texture matte has malformed hvcC"));
+                };
+                let profile = parse_hvcc_profile(&raw[hvcc.payload_range()])?;
+                if profile.luma_bit_depth != 8 || profile.chroma_sampling != ChromaSampling::Mono400
+                {
+                    return Err(invalid("portable Texture matte must be 8-bit monochrome"));
+                }
+            }
+            properties.push(raw.to_vec());
+            item_assocs.push(IpmaAssociation {
+                property_index: u16::try_from(properties.len())
+                    .map_err(|_| invalid("too many Texture properties"))?,
+                essential: a.essential,
+            });
+        }
+        if ![HVCC, ISPE, PIXI].iter().all(|k| kinds.contains(k)) {
+            return Err(invalid(
+                "portable Texture matte missing hvcC, ispe, or pixi",
+            ));
+        }
+        let mut auxc_body = vec![0_u8; 4];
+        auxc_body.extend_from_slice(mask.auxiliary_type.as_bytes());
+        auxc_body.push(0);
+        properties.push(make_box(AUXC, &auxc_body)?);
+        item_assocs.push(IpmaAssociation {
+            property_index: u16::try_from(properties.len())
+                .map_err(|_| invalid("too many Texture properties"))?,
+            essential: true,
+        });
+
+        let aux_id = next;
+        next = next
+            .checked_add(1)
+            .ok_or_else(|| invalid("Texture ID overflow"))?;
+        infos.insert(
+            aux_id,
+            xdremux_format::isobmff::make_infe_box(aux_id, HVC1, 1)?,
+        );
+        payloads.insert(aux_id, matte_payload);
+        associations.insert(aux_id, item_assocs);
+        refs.push(IrefEntry {
+            kind: AUXL,
+            from_item_id: aux_id,
+            to_item_ids: vec![parsed.primary_item_id],
+        });
+
+        let xmp = if mask.auxiliary_type.starts_with("tag:apple.com,2026:") {
+            let key = mask
+                .instance_reference_key
+                .map(|k| {
+                    format!(
+                        "<fsincMattes:InstanceMaskReferenceKey>{}</fsincMattes:InstanceMaskReferenceKey>",
+                        xml(k)
+                    )
+                })
+                .unwrap_or_default();
+            format!(
+                "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:fsincMattes=\"http://ns.apple.com/fsinc/1.0/\"><fsincMattes:FSINCMatteVersion>0</fsincMattes:FSINCMatteVersion>{key}</rdf:Description></rdf:RDF></x:xmpmeta>"
+            )
+            .into_bytes()
+        } else {
+            crate::semantic::AppleSemanticMatteRole::Hair.descriptor()
+        };
+        let xmp_id = next;
+        next = next
+            .checked_add(1)
+            .ok_or_else(|| invalid("Texture ID overflow"))?;
+        infos.insert(
+            xmp_id,
+            metadata_info(xmp_id, MIME, b"application/rdf+xml\0\0")?,
+        );
+        payloads.insert(xmp_id, xmp);
+        refs.push(IrefEntry {
+            kind: CDSC,
+            from_item_id: xmp_id,
+            to_item_ids: vec![aux_id],
+        });
+    }
+
+    let mut uri = TEXTURE_METADATA_URI.as_bytes().to_vec();
+    uri.push(0);
+    infos.insert(next, metadata_info(next, URI, &uri)?);
+    payloads.insert(next, plist.to_vec());
+    refs.push(IrefEntry {
+        kind: CDSC,
+        from_item_id: next,
+        to_item_ids: vec![parsed.primary_item_id],
+    });
+
+    let used: BTreeSet<_> = associations
+        .values()
+        .flatten()
+        .map(|a| usize::from(a.property_index))
+        .filter(|i| *i != 0)
+        .collect();
+    let mut compact = Vec::new();
+    let mut index = BTreeMap::from([(0, 0)]);
+    for old in used {
+        let p = properties
+            .get(old - 1)
+            .ok_or_else(|| invalid("invalid source property index"))?;
+        let pos = compact.iter().position(|v| v == p).unwrap_or_else(|| {
+            compact.push(p.clone());
+            compact.len() - 1
+        });
+        index.insert(
+            old,
+            u16::try_from(pos + 1).map_err(|_| invalid("property index overflow"))?,
+        );
+    }
+    if compact.len() > 100 {
+        return Err(invalid(
+            "Texture output exceeds supported native property count",
+        ));
+    }
+    let owners: Vec<_> = associations
+        .into_iter()
+        .map(|(id, a)| IpmaEntry {
+            item_id: id,
+            associations: a
+                .into_iter()
+                .map(|a| IpmaAssociation {
+                    property_index: index[&usize::from(a.property_index)],
+                    essential: a.essential,
+                })
+                .collect(),
+        })
+        .collect();
+    let iprp = make_box(
+        IPRP,
+        &[
+            make_box(IPCO, &compact.concat())?,
+            make_ipma_box(1, 1, &owners)?,
+        ]
+        .concat(),
+    )?;
+    let iinf = make_iinf_box(1, &infos.into_values().collect::<Vec<_>>())?;
+    let iref = make_iref_box(1, &refs)?;
+    let mut locations = Vec::new();
+    let mut media = Vec::new();
+    for (id, payload) in payloads {
+        locations.push(IlocEntry {
+            item_id: id,
+            construction_method: 0,
+            data_reference_index: 0,
+            base_offset: 0,
+            extents: vec![IlocExtent {
+                index: None,
+                offset: media.len() as u64,
+                length: payload.len() as u64,
+            }],
+        });
+        media.extend(payload);
+    }
+    let children = parse_boxes(source, header.data_start + 4..header.data_end)?;
+    let build_meta = |locations: &[IlocEntry]| -> Result<Vec<u8>> {
+        let iloc = make_iloc_box(2, 8, 8, 0, 0, locations)?;
+        let mut body = source[header.data_start..header.data_start + 4].to_vec();
+        for child in &children {
+            let replacement = match child.kind {
+                IINF => &iinf,
+                ILOC => &iloc,
+                IPRP => &iprp,
+                IREF => &iref,
+                IDAT => continue,
+                _ => {
+                    body.extend_from_slice(&source[child.box_range()]);
+                    continue;
+                }
+            };
+            body.extend_from_slice(replacement);
+        }
+        if !children.iter().any(|c| c.kind == IREF) {
+            body.extend_from_slice(&iref);
+        }
+        Ok(make_box(META, &body)?)
+    };
+    let provisional = build_meta(&locations)?;
+    let prefix_size: usize = top
+        .iter()
+        .filter(|b| b.kind != MDAT)
+        .map(|b| {
+            if b.kind == META {
+                provisional.len()
+            } else {
+                b.size
+            }
+        })
+        .sum();
+    let mdat_header = if media.len() as u64 + 8 > u64::from(u32::MAX) {
+        16
+    } else {
+        8
+    };
+    for location in &mut locations {
+        location.extents[0].offset = location.extents[0]
+            .offset
+            .checked_add((prefix_size + mdat_header) as u64)
+            .ok_or_else(|| invalid("Texture offset overflow"))?;
+    }
+    let final_meta = build_meta(&locations)?;
+    if final_meta.len() != provisional.len() {
+        return Err(invalid("unstable Texture meta size"));
+    }
+    let mut output = Vec::new();
+    for b in top {
+        if b.kind == META {
+            output.extend_from_slice(&final_meta);
+        } else if b.kind != MDAT {
+            output.extend_from_slice(&source[b.box_range()]);
+        }
+    }
+    output.extend(make_box(MDAT, &media)?);
+
     let (_, _, result) = meta(&output)?;
     if let Some((exif_id, _)) = &patched_exif {
         let location = result

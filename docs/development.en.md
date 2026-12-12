@@ -27,6 +27,7 @@ Keep user intent in the CLI, runtime, and engine. Expose an encoding, source-gen
 | Crate | Responsibility |
 | --- | --- |
 | `xdremux-cli` | Public commands and their user-visible behavior. |
+| `xdremux-infer` | Cross-platform ONNX Runtime helper binary returning bounded model observations (masks, metric depth, faces, landmarks, hands, scene scores) to `xdremux-runtime`. |
 | `xdremux-runtime` | Filesystem operations, output publication, batch execution, recovery, and platform capability coordination. |
 | `xdremux-engine` | User intent, source facts, deterministic policy, capability requirements, and conversion plans. |
 | `xdremux-source` and `xdremux-classification` | Source inspection, asset identity, and classification. |
@@ -65,7 +66,7 @@ Every helper invocation must have a time limit and must explicitly reap its chil
 
 The complete macOS product targets Apple silicon (`arm64`) and macOS 27 or newer. The app, Swift package, and product archive use a macOS 27.0 deployment target. The adapter rejects unsupported hosts before it reports capabilities.
 
-The [`rust-cli-core.yml`](../.github/workflows/rust-cli-core.yml) workflow builds one arm64 product package on the `xcode-27` runner. It uses [`scripts/distribution/`](../scripts/distribution/) and retains the root Swift package and both native targets. Separate Rust core jobs run on Linux, Windows, and macOS. These jobs do not establish the complete Apple feature set on each platform.
+The [`rust-cli-core.yml`](../.github/workflows/rust-cli-core.yml) workflow builds one arm64 product package on the `xcode-27` runner. It uses [`scripts/distribution/`](../scripts/distribution/) and retains the root Swift package and both native targets. Separate Rust core jobs build and test `xdremux-cli` and `xdremux-infer` on Linux, Windows, and macOS. Portable checks establish `portable-structural` evidence; native Apple framework checks and real-device Photos acceptance remain distinct evidence classes.
 
 The package includes:
 
@@ -105,7 +106,8 @@ The separate `model_adapters/geocalib/` component is a runtime ML primitive, out
 
 | Path | Purpose |
 | --- | --- |
-| `crates/` | Rust product implementation and Rust tests. |
+| `crates/` | Rust product implementation, portable `xdremux-infer` helper, and Rust tests. |
+| `models/` | Example local ONNX manifest (`manifest.example.json`) documenting model roles, licenses, and research-only opt-in fields. |
 | `Sources/XDRemuxAppleAdapter/` | Swift Apple framework adapter called by the runtime. |
 | `Sources/XDCinematicNative/` and `Sources/XDTextureNative/` | Native operations used by the adapter. |
 | `model_adapters/` | Local model primitives that return observations to Rust. |

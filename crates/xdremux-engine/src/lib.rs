@@ -13,9 +13,11 @@ mod apple_portrait;
 mod apple_portrait_geometry;
 mod apple_scene;
 mod apple_texture;
+mod apple_texture_stats;
 mod capabilities;
 mod cinematic_camera;
 mod execution;
+mod portable_inference;
 mod product_policy;
 mod provisional_guided_filter;
 mod source_profile;
@@ -29,6 +31,21 @@ use xdremux_format::ChromaSampling;
 pub use apple_texture::{
     apple_texture_property_list, apple_texture_tuning_profile, AppleTextureTuningProfile,
     AppleTextureValue, APPLE_TEXTURE_ANALYSIS_MAX_DIMENSION,
+};
+pub use apple_texture_stats::{
+    analytical_cheek_attenuation, analytical_under_eye_crescent, build_texture_person_plist_value,
+    compute_extended_face_roi, compute_mattify_stats, compute_skin_smooth_stats,
+    compute_texture_person_stats, compute_under_eye_stats, derive_clean_room_teeth_mask_l8,
+    derive_under_eye_rois, detect_bimodal_16_bin_histogram, match_faces_to_person_instances,
+    rasterize_normalized_hulls_l8, FaceInstanceMatch, MattifyStats, SkinSmoothStats,
+    TextureFaceObservation, TextureFacePoseDegrees, TextureMaskSet, TextureNormalizedPoint,
+    TextureNormalizedRect, TexturePersonStats, UnderEyeStats,
+};
+pub use portable_inference::{
+    build_sam_prompts_from_landmarks_76, calibrate_siglip_scene_scores,
+    map_mediapipe_478_to_vision_76, InferenceBackendPreference, PortableInferenceError,
+    PortableModelProfile, SamFacePrompts, SamPromptRegion, SiglipSceneLogits,
+    VerificationEvidenceClass,
 };
 
 pub use apple::{
@@ -78,12 +95,14 @@ pub use apple_portrait::{
 };
 pub use apple_portrait_geometry::{
     apple_portrait_lens_profile, build_apple_portrait_disparity,
-    derive_apple_portrait_camera_calibration, focus_disparity,
+    build_inferred_apple_portrait_disparity, derive_apple_portrait_camera_calibration,
+    derive_inferred_portrait_camera_calibration, f16_le_bytes_to_f32, focus_disparity,
     optical_equivalent_focal_length_from_lens_model, resolve_apple_portrait_base_orientation,
-    transform_apple_portrait_focus_region, ApplePortraitCameraCalibration,
-    ApplePortraitCaptureFacts, ApplePortraitDisparity, ApplePortraitGeometryError,
-    ApplePortraitImageGeometry, ApplePortraitLensProfile, ApplePortraitLensProfileId,
-    ApplePortraitNormalizedFocusRegion, APPLE_PORTRAIT_FUSION_2X_PROFILE,
+    select_single_photo_focus_region, transform_apple_portrait_focus_region,
+    ApplePortraitCameraCalibration, ApplePortraitCaptureFacts, ApplePortraitDisparity,
+    ApplePortraitGeometryError, ApplePortraitImageGeometry, ApplePortraitLensProfile,
+    ApplePortraitLensProfileId, ApplePortraitNormalizedFocusRegion, PortraitDepthSource,
+    PortraitFocusSource, SinglePhotoPortraitFocus, APPLE_PORTRAIT_FUSION_2X_PROFILE,
     APPLE_PORTRAIT_MAIN_1X_PROFILE, APPLE_PORTRAIT_TELE_3X_PROFILE,
     APPLE_PORTRAIT_TETRAPRISM_5X_PROFILE,
 };

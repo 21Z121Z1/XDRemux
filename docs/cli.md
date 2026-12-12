@@ -16,7 +16,8 @@ Swift 包提供 Apple 适配器，Python 工具用于研究和训练。两者不
 | `batch` | 接受多个文件或目录，为每个计划项报告结果。 |
 | `categorize` | 按资产类型和主要拍摄模式复制到分类目录，不转换媒体。 |
 | `inspect` | 报告解析到的源数据，不转换媒体。 |
-| `validate` | 检查支持的 ISO HDR HEIF、Live Photo 成员或 PVT 目录，不转换媒体。 |
+| `validate` | 检查支持的 ISO HDR HEIF、Apple 人像 HEIF、摄影风格/纹理风格 HEIF、Live Photo 成员或 PVT 目录，不转换媒体。 |
+| `models` | 离线查看（`list`）或校验（`verify`）本地可移植 ONNX 模型清单（`models.json`）及 `xdremux-infer` 可用性，不转换也不下载文件。 |
 | `reconstruct-styles` | 保留 SDR，使用内嵌 Apple Styles 数据重建相对场景 HDR（macOS）。 |
 | `hdr-look` | 从原始摄影风格照片或文件夹生成 HDR HEIC 照片（macOS）。 |
 
@@ -173,9 +174,15 @@ Google 目标通过 LibLivePhoto 的 `plan → execute` 写入器输出一个自
 | `--hdr-profile compatible\|bt2020-pq\|bt2020-hlg` | 默认为 `compatible`。为 ProXDR 静态照片显式选择 BT.2020 替代图像编码。Motion Photo 项拒绝显式 BT.2020 配置。 |
 | `--oppo-compatible` | 为 ProXDR 静态照片请求 OPPO 相册兼容输出。Motion Photo 项拒绝此请求。 |
 | `--jpeg-registered-metadata` | 在双层 JPEG 中写入成对的注册 APP8 载体。需要源文件注册元数据及 `.jpg` 或 `.jpeg` 目标。简化视图偏移尚未由独立生产者样本确认。 |
-| `--apple-portrait` | 请求完整 Apple 人像资源集，包括 Vision 语义资源。 |
+| `--apple-portrait` | 请求含完整 5 路语义蒙版的 Apple 人像资源集。通过 `--inference-backend portable` 同时支持 OPPO 人像 HEIC 与任意 HDR 或纯 SDR 静态照片（纯 SDR 绝不伪造 HDR）。 |
 | `--apple-portrait-oppo` | 使用 OPPO 深度和已有有效蒙版，仍需 macOS ImageIO 与 Core Image，人像效果有所减少。 |
-| `--apple-styles` | 在 macOS 27 上为受支持的 ProXDR 照片生成摄影风格与纹理风格。单文件 `convert` 也可用于受支持的 Motion Photo 转 Apple 实况。 |
+| `--apple-styles` | 为含 HDR 增益图的静态照片生成摄影风格与纹理风格（macOS Apple 适配器或跨平台 `--inference-backend portable`；纯 SDR 会被拒绝），并支持 macOS 实况照片。 |
+| `--inference-backend auto\|portable\|apple` | 默认为 `auto`。在 macOS 选择 Apple 框架适配器，或在 Linux、Windows 和 macOS 选择无 Apple SPI 的跨平台 `xdremux-infer` 后端。 |
+| `--models-dir DIR` | 指定 `--inference-backend portable` 使用的本地 `models.json` 与 ONNX 权重目录（覆盖 `XDREMUX_MODELS_DIR`）。 |
+| `--model-profile standard\|high-quality` | 默认为 `standard`。从 `models.json` 选择可商用可移植 ONNX 模型配置。 |
+| `--allow-research-models` | 显式允许用户自备的 `research_only: true` 研究用途权重（如 Depth Pro 2），仅供非商业研究使用。 |
+| `--focus-point X,Y` | 需要 `--apple-portrait`。传入 `[0, 1]` 归一化正向显示焦点坐标，覆盖自动主体对焦。 |
+| `--portrait-aperture F` | 需要 `--apple-portrait`。为单图人像渲染元数据指定 `[1.0, 32.0]` 范围内的模拟光圈值。 |
 | `--apple-cinematic` | 在 macOS 27 上为普通视频生成待处理的电影效果元数据，属于实验性功能。 |
 | `--focal-length-35mm MM` | 需要 `--apple-cinematic`，覆盖自动记录元数据或 GeoCalib 焦距选择。 |
 | `--cinematic-camera-estimate PATH` | 仅用于 `convert`。提供绑定源视频的显式相机观测，优先级低于显式焦距、高于自动选择。 |
@@ -340,7 +347,19 @@ xdremux validate capture.pvt --json
 
 PVT 验证还检查 XML plist 的字符串版本及无歧义的普通成员文件。成员缺失、嵌套、符号链接、重复或损坏时拒绝验证，且不改变文件。这是结构验证，不是 Photos 导入验证。
 
-`validate STYLES_OUTPUT --apple-styles` 额外要求在 macOS 27 上完成摄影风格与纹理风格原生回读。App 在跳过已有静态摄影风格输出前执行此检查。遇到已有实况文件对或 PVT 时会要求选择新路径。普通 HDR 文件不能通过这项功能检查。
+`validate STYLES_OUTPUT --apple-styles` 检查摄影风格与纹理风格元数据。使用 `--inference-backend apple`（或在安装适配器的 macOS 上使用 `auto`）时，要求完成 macOS 27 原生 ImageIO 与纹理回读（`evidence_class: "native-framework"`）；使用 `--inference-backend portable`（或在 Linux/Windows 上）时，执行纯 Rust 结构验证（`evidence_class: "portable-structural"`）。普通 HDR 文件不能通过这项功能检查。
+
+`validate PORTRAIT_OUTPUT --apple-portrait` 验证 HDR 或纯 SDR 输出中的 Apple 人像视差、Focus XMP 与全部 5 路语义蒙版（全平台执行 `portable-structural`，启用 Apple 后端时额外执行 macOS ImageIO 回读）。
+
+## `models`
+
+```bash
+xdremux models list --models-dir /path/to/models --json
+xdremux models verify --models-dir /path/to/models --model-profile standard
+xdremux models verify --models-dir /path/to/models --allow-research-models
+```
+
+离线检查或校验本地 `models.json` 清单以及 `xdremux-infer` 的 ONNX Runtime 可用性，不下载任何文件。`verify` 会逐项校验配置中所有模型的 SHA-256 摘要，并默认拒绝标记为 `research_only: true`（包含 `kind: "depth_pro_2"`）的模型条目，除非显式传入 `--allow-research-models`。
 
 ## macOS 电影效果视频
 
