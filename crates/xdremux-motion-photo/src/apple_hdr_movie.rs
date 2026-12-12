@@ -238,10 +238,20 @@ impl<'a> Movie<'a> {
 
     fn presentation(&self) -> Result<Vec<i64>> {
         let (edit_start, _) = self.edit()?;
-        self.presentation_from(edit_start)
+        Ok(self.presentation_from(edit_start)?.0)
     }
 
-    fn presentation_from(&self, edit_start: i64) -> Result<Vec<i64>> {
+    // Derived tracks that span every sample cannot infer a final duration
+    // from a header that disagrees with the decode timeline.
+    fn full_presentation(&self, edit_start: i64) -> Result<Vec<i64>> {
+        let (times, duration) = self.presentation_from(edit_start)?;
+        if duration != self.media_duration {
+            return Err(invalid("decode duration differs from the media header"));
+        }
+        Ok(times)
+    }
+
+    fn presentation_from(&self, edit_start: i64) -> Result<(Vec<i64>, u64)> {
         let (count, _) = self.sizes()?;
         let steps = &self.data[required(&self.tables, b"stts")?.payload_range()];
         let mut elapsed = 0i64;
@@ -302,7 +312,7 @@ impl<'a> Movie<'a> {
         if times[0] < 0 || times.windows(2).any(|v| v[0] >= v[1]) {
             return Err(invalid("invalid primary presentation timeline"));
         }
-        Ok(times)
+        Ok((times, elapsed as u64))
     }
 }
 
@@ -356,7 +366,7 @@ pub fn live_hlg_timeline(data: &[u8]) -> Result<LiveHlgTimeline> {
         return Err(invalid("too many HLG companion frames"));
     }
     let mut boundaries: Vec<u64> = movie
-        .presentation_from(start)?
+        .full_presentation(start)?
         .into_iter()
         .map(|p| p as u64)
         .collect();

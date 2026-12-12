@@ -629,9 +629,6 @@ mod tests {
         assert!(drift.abs() < 0.18, "top edge drifts {drift} EV");
     }
 
-    /// The paired still leaves every surface below 2.0 scene luminance at unit
-    /// gain and lifts the speculars above it. That is the whole input: the
-    /// video pixel's own SDR code value plays no part in choosing a gain.
     #[test]
     fn sparse_or_misregistered_gain_anchors_cannot_pass_a_holdout() {
         let pairs = |offset: f32| {
@@ -652,6 +649,9 @@ mod tests {
         assert!(model.held_out_p95_ev(wrong).unwrap() > 1.);
     }
 
+    /// The paired still leaves every surface below 2.0 scene luminance at unit
+    /// gain and lifts the speculars above it. That is the whole input: the
+    /// video pixel's own SDR code value plays no part in choosing a gain.
     fn still_gain_anchor() -> NativeLookAnchor {
         NativeLookAnchor::fit(
             (0..512).map(|index| {
