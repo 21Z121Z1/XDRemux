@@ -282,3 +282,10 @@ PY
     exit 1
   fi
 fi
+
+if command -v ffprobe >/dev/null 2>&1; then
+  python3 "$repo_root/scripts/apple/check_live_photo_styles.py" \
+    --cli "$cli" --adapter "$adapter" --probe-runtime-tags
+else
+  echo "ffprobe unavailable; skipping Live Photo Styles native render check" >&2
+fi

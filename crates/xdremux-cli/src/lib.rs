@@ -3,6 +3,7 @@
 mod categorize;
 mod hdr_look;
 mod i18n;
+mod live_style_bench;
 mod models;
 mod reconstruct_styles;
 mod validate;
@@ -108,6 +109,8 @@ enum DevCommand {
     Validate(validate::ValidateArgs),
     /// Reconstruct relative scene HDR using a photo's embedded Photographic Styles resources (macOS).
     ReconstructStyles(reconstruct_styles::ReconstructStylesArgs),
+    /// Strip, splice, or inspect Live Photo Photographic Styles resources for paired benchmarks.
+    LiveStyleBench(live_style_bench::LiveStyleBenchArgs),
 }
 
 #[derive(Debug)]
@@ -3364,6 +3367,7 @@ where
         DevCommand::ReconstructStyles(arguments) => {
             reconstruct_styles::run(arguments, stdout, stderr)
         }
+        DevCommand::LiveStyleBench(arguments) => live_style_bench::run(arguments, stdout, stderr),
     };
     outcome.exit_code()
 }

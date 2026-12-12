@@ -74,7 +74,7 @@ def rmse(first, second, plane):
     return sqrt(statistics.mean(delta * delta for delta in differences))
 
 
-def preview(probe, cover, movie, timeline, tone=0.0, color=0.0, enabled=True, texture="-"):
+def preview_full(probe, cover, movie, timeline, tone=0.0, color=0.0, enabled=True, texture="-"):
     result = json.loads(run(probe, cover, movie, str(tone), str(color), str(int(enabled)), texture))
     require(result["photographicStyles"] and result["textureStyles"], "Photos did not admit both Styles resources")
     require(result["compositor"] == "NUVideoPlaybackCompositorHDR", "Photos did not select the HDR compositor")
@@ -82,7 +82,11 @@ def preview(probe, cover, movie, timeline, tone=0.0, color=0.0, enabled=True, te
     require([Fraction(*frame["pts"]) for frame in frames] == timeline, "preview PTS differ from the source video")
     require(all((f["transfer"], f["primaries"]) == ("ITU_R_2100_HLG", "ITU_R_2020") for f in frames),
             "a rendered preview frame lost HLG or BT.2020")
-    return frames
+    return result
+
+
+def preview(probe, cover, movie, timeline, tone=0.0, color=0.0, enabled=True, texture="-"):
+    return preview_full(probe, cover, movie, timeline, tone=tone, color=color, enabled=enabled, texture=texture)["frames"]
 
 
 def compile_probe(temp):
@@ -144,6 +148,7 @@ def batch_styled(options, temp, env, fmt):
 
 def check(options, temp):
     probe = compile_probe(temp)
+    runtime_tags = json.loads(run(probe, "--probe-runtime-tags")) if options.probe_runtime_tags else None
     env = dict(os.environ, XDREMUX_APPLE_ADAPTER=str(options.adapter))
     _, unstyled_path = convert(options, temp, env, "base", "pair", False)
     cover, movie_path = convert(options, temp, env, "styled", "pvt", True)
@@ -161,17 +166,22 @@ def check(options, temp):
                 compressed_packets(result, main_track(result, kind)) == compressed_packets(base, main_track(base, kind)),
                 f"{kind} bytes or timestamps changed when generating Styles",
             )
-        auxiliary_tracks = [track for track in result["streams"] if pts(result, track) == timeline]
-        require([track["codec_tag_string"] for track in auxiliary_tracks] == ["hvc1", "hvc1", "mebx", "mebx"],
-                "Linear Thumbnail and Style tracks must cover every presentation timestamp")
-        for reference in auxiliary_tracks[1:3]:
+        aligned_tracks = [track for track in result["streams"] if pts(result, track) == timeline]
+        codec_tags = [track["codec_tag_string"] for track in aligned_tracks]
+        require(codec_tags.count("hvc1") >= 2 and codec_tags.count("mebx") == 2,
+                f"Linear Thumbnail, matte, and Style tracks must cover every presentation timestamp (got {codec_tags})")
+        hvc1_tracks = [t for t in aligned_tracks if t["codec_tag_string"] == "hvc1"]
+        mebx_tracks = [t for t in aligned_tracks if t["codec_tag_string"] == "mebx"]
+        for reference in (hvc1_tracks[1], mebx_tracks[0]):
             require(len({p["data_hash"] for p in track_packets(result, reference)}) > 1,
                     "the frame-derived thumbnail or tone curve did not vary over the clip")
 
     def render(**settings):
         return preview(probe, cover, movie_path, timeline, **settings)
 
-    tone_up, tone_down = render(tone=0.25), render(tone=-0.25)
+    tone_up_full = preview_full(probe, cover, movie_path, timeline, tone=0.25)
+    tone_up = tone_up_full["frames"]
+    tone_down = render(tone=-0.25)
     color_up, color_down = render(color=0.35), render(color=-0.35)
     tone_rmse = rmse(tone_up, tone_down, "y")
     color_rmse = rmse(color_up, color_down, "uv")
@@ -181,6 +191,11 @@ def check(options, temp):
     shadows = [frame["shadow"] for frame in tone_up[:72]]
     parity_delta = abs(statistics.mean(shadows[::2]) - statistics.mean(shadows[1::2]))
     require(parity_delta < 1, "the fixture shows alternating shadow brightness with Styles enabled")
+
+    if options.require_semantic_candidates:
+        cand = tone_up_full.get("semanticStyleCandidates", {})
+        require(cand.get("windowsWithCandidates", 0) > 0,
+                f"expected active PISemanticStyleLearnNode candidates, got {cand}")
 
     off, neutral = render(enabled=False), render()
     glowy = render(enabled=False, texture="Glowy")
@@ -199,7 +214,7 @@ def check(options, temp):
     raw_export = probe_movie(options.ffprobe, export, *raw_audio)
     require([p["data_hash"] for p in raw_export["packets"]] == [p["data_hash"] for p in raw_original["packets"]],
             "Photos export did not pass through the original AAC packets")
-    print(json.dumps({
+    summary = {
         "frames": len(timeline), "exportedAACPackets": len(raw_export["packets"]),
         "toneLumaRMSE": tone_rmse, "colorChromaRMSE": color_rmse,
         "shadowOddEvenDifference": parity_delta,
@@ -208,7 +223,12 @@ def check(options, temp):
         "fractionAbove721Off": statistics.median(f["above721"] for f in off),
         "fractionAbove721Neutral": statistics.median(f["above721"] for f in neutral),
         "glowyOnlyLumaRMSE": rmse(glowy, off, "y"), "glowyOnlyChromaRMSE": rmse(glowy, off, "uv"),
-    }, indent=2))
+        "auxiliaryTracks": tone_up_full.get("auxiliaryTracks", []),
+        "semanticStyleCandidates": tone_up_full.get("semanticStyleCandidates", {}),
+    }
+    if runtime_tags is not None:
+        summary["runtimeTags"] = runtime_tags
+    print(json.dumps(summary, indent=2))
 
 
 def main():
@@ -216,6 +236,8 @@ def main():
     parser.add_argument("--cli", required=True, type=Path)
     parser.add_argument("--adapter", required=True, type=Path)
     parser.add_argument("--ffprobe", default="ffprobe")
+    parser.add_argument("--probe-runtime-tags", action="store_true")
+    parser.add_argument("--require-semantic-candidates", action="store_true")
     options = parser.parse_args()
     options.cli = options.cli.resolve()
     options.adapter = options.adapter.resolve()

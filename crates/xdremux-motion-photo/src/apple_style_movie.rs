@@ -4,9 +4,14 @@ use xdremux_format::{FormatError, FourCC};
 
 type Result<T> = std::result::Result<T, FormatError>;
 const CONTEXT: &str = "Live Photo Styles MOV";
-const THUMBNAIL_NAME: &str = "com.apple.quicktime.video-map.smart-style-linear-thumbnail";
-const STYLE_NAME: &str = "com.apple.quicktime.smartstyle-info";
-const TEXTURE_NAME: &str = "com.apple.quicktime.texturestyle-info";
+pub const SMART_STYLE_LINEAR_THUMBNAIL_TAG: &str =
+    "com.apple.quicktime.video-map.smart-style-linear-thumbnail";
+pub const SMART_STYLE_INFO_KEY: &str = "com.apple.quicktime.smartstyle-info";
+pub const TEXTURE_STYLE_INFO_KEY: &str = "com.apple.quicktime.texturestyle-info";
+
+const THUMBNAIL_NAME: &str = SMART_STYLE_LINEAR_THUMBNAIL_TAG;
+const STYLE_NAME: &str = SMART_STYLE_INFO_KEY;
+const TEXTURE_NAME: &str = TEXTURE_STYLE_INFO_KEY;
 
 pub struct AppleLiveStyleFrames<'a> {
     pub track_id: u32,
@@ -22,35 +27,85 @@ pub struct AppleLiveStyleFrames<'a> {
     pub aac: &'a [AppleLiveStyleAac],
 }
 
+/// An additional auxiliary video (`auxv` / `vmap`) track linked to the primary
+/// video track (for example semantic mattes or a Style Delta Map).
+pub struct AppleLiveStyleAuxTrack<'a> {
+    pub tag: &'a str,
+    pub width: u16,
+    pub height: u16,
+    /// Display-order timestamps in `timescale`, followed by the exclusive end time.
+    pub boundaries: &'a [u64],
+    /// Complete `stsd` sample entry box (e.g. `hvc1` built with [`auxiliary_hvc1_sample_entry`]).
+    pub sample_entry: &'a [u8],
+    pub samples: &'a [Vec<u8>],
+}
+
+/// Top-level `moov/meta` SmartStyle and TextureStyle control values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AppleLiveStyleControls {
+    pub bypassed: bool,
+    pub cast: u64,
+    pub tone: f32,
+    pub color: f32,
+    pub intensity: f32,
+    pub texture_preset: u64,
+    pub texture_intensity: f32,
+    pub texture_grain: f32,
+}
+
+impl Default for AppleLiveStyleControls {
+    fn default() -> Self {
+        Self {
+            bypassed: true,
+            cast: 1,
+            tone: 0.0,
+            color: 0.0,
+            intensity: 1.0,
+            texture_preset: 1,
+            texture_intensity: 1.0,
+            texture_grain: 0.0,
+        }
+    }
+}
+
+pub struct AppleLiveStyleMovieOptions<'a> {
+    pub frames: AppleLiveStyleFrames<'a>,
+    /// Optional per-frame `texturestyle-info` binary plists (one per display frame).
+    /// When empty, `frames.texture_properties` is reused for every frame.
+    pub per_frame_texture_properties: &'a [Vec<u8>],
+    pub extra_auxiliary_tracks: &'a [AppleLiveStyleAuxTrack<'a>],
+    pub controls: AppleLiveStyleControls,
+}
+
 pub struct AppleLiveStyleAac {
     pub track_id: u32,
     pub frames_per_packet: u32,
     pub channel_count: u32,
 }
 
-fn invalid(detail: impl Into<String>) -> FormatError {
+pub(super) fn invalid(detail: impl Into<String>) -> FormatError {
     FormatError::invalid(CONTEXT, detail)
 }
 
-fn four(name: &[u8; 4]) -> FourCC {
+pub(super) fn four(name: &[u8; 4]) -> FourCC {
     FourCC::new(*name)
 }
-fn wrap(name: &[u8; 4], data: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn wrap(name: &[u8; 4], data: &[u8]) -> Result<Vec<u8>> {
     make_box(four(name), data)
 }
-fn u32_at(data: &[u8], at: usize) -> Result<u32> {
+pub(super) fn u32_at(data: &[u8], at: usize) -> Result<u32> {
     let bytes = data
         .get(at..at + 4)
         .ok_or_else(|| invalid("truncated integer"))?;
     Ok(u32::from_be_bytes(bytes.try_into().unwrap()))
 }
-fn count_usize(size: usize) -> Result<u32> {
+pub(super) fn count_usize(size: usize) -> Result<u32> {
     u32::try_from(size).map_err(|_| FormatError::overflow(CONTEXT))
 }
-fn push32(data: &mut Vec<u8>, value: u32) {
+pub(super) fn push32(data: &mut Vec<u8>, value: u32) {
     data.extend_from_slice(&value.to_be_bytes());
 }
-fn box_child<'a>(boxes: &'a [BoxHeader], kind: &[u8; 4]) -> Result<&'a BoxHeader> {
+pub(super) fn box_child<'a>(boxes: &'a [BoxHeader], kind: &[u8; 4]) -> Result<&'a BoxHeader> {
     let mut found = boxes.iter().filter(|header| header.kind == four(kind));
     let first = found
         .next()
@@ -61,7 +116,7 @@ fn box_child<'a>(boxes: &'a [BoxHeader], kind: &[u8; 4]) -> Result<&'a BoxHeader
     Ok(first)
 }
 
-fn track_id(data: &[u8]) -> Result<u32> {
+pub(super) fn track_id(data: &[u8]) -> Result<u32> {
     match data.first() {
         Some(0) => u32_at(data, 12),
         Some(1) => u32_at(data, 20),
@@ -118,19 +173,53 @@ fn sample_tables(entry: &[u8], deltas: &[u32], sizes: &[u32], offset: u64) -> Re
     wrap(b"stbl", &result)
 }
 
-fn log_sample_entry(frames: &AppleLiveStyleFrames<'_>) -> Result<Vec<u8>> {
+/// Build an `hvc1` QuickTime auxiliary video sample entry box.
+///
+/// `nclc` specifies `(primaries, transfer, matrix)` for the `colr` atom when
+/// present. `logs` specifies an optional `logs` transfer identifier (such as
+/// `"com.apple.rec2020.apple-log"`).
+pub fn auxiliary_hvc1_sample_entry(
+    width: u16,
+    height: u16,
+    hvcc: &[u8],
+    nclc: Option<(u16, u16, u16)>,
+    logs: Option<&str>,
+) -> Result<Vec<u8>> {
+    if width == 0 || height == 0 || hvcc.is_empty() {
+        return Err(invalid(
+            "auxiliary sample entry requires dimensions and hvcC",
+        ));
+    }
     let mut entry = vec![0; 78];
     entry[7] = 1;
-    entry[24..26].copy_from_slice(&frames.width.to_be_bytes());
-    entry[26..28].copy_from_slice(&frames.height.to_be_bytes());
+    entry[24..26].copy_from_slice(&width.to_be_bytes());
+    entry[26..28].copy_from_slice(&height.to_be_bytes());
     entry[28..36].copy_from_slice(&[0, 72, 0, 0, 0, 72, 0, 0]);
     entry[41] = 1;
     entry[74..78].copy_from_slice(&[0, 24, 255, 255]);
-    entry.extend_from_slice(&wrap(b"hvcC", frames.hvcc)?);
-    // Apple Log's Rec.2020 sample entry includes its own transfer identifier.
-    entry.extend_from_slice(&wrap(b"colr", b"nclc\0\x09\0\x01\0\x09")?);
-    entry.extend_from_slice(&wrap(b"logs", b"com.apple.rec2020.apple-log")?);
+    entry.extend_from_slice(&wrap(b"hvcC", hvcc)?);
+    if let Some((primaries, transfer, matrix)) = nclc {
+        let mut colr = b"nclc".to_vec();
+        colr.extend_from_slice(&primaries.to_be_bytes());
+        colr.extend_from_slice(&transfer.to_be_bytes());
+        colr.extend_from_slice(&matrix.to_be_bytes());
+        entry.extend_from_slice(&wrap(b"colr", &colr)?);
+    }
+    if let Some(logs) = logs {
+        entry.extend_from_slice(&wrap(b"logs", logs.as_bytes())?);
+    }
     wrap(b"hvc1", &entry)
+}
+
+fn log_sample_entry(frames: &AppleLiveStyleFrames<'_>) -> Result<Vec<u8>> {
+    // Apple Log's Rec.2020 sample entry includes its own transfer identifier.
+    auxiliary_hvc1_sample_entry(
+        frames.width,
+        frames.height,
+        frames.hvcc,
+        Some((9, 1, 9)),
+        Some("com.apple.rec2020.apple-log"),
+    )
 }
 
 pub(super) fn metadata_sample_entry(keys: &[(&str, u64)]) -> Result<Vec<u8>> {
@@ -149,13 +238,15 @@ pub(super) fn metadata_sample_entry(keys: &[(&str, u64)]) -> Result<Vec<u8>> {
     wrap(b"mebx", &entry)
 }
 
-/// A display-ordered derived track. Only the thumbnail has a pixel canvas.
+/// A display-ordered derived track. Auxiliary video tracks have a pixel canvas
+/// and `udta/tagc` tag; metadata tracks carry `mebx` timed metadata samples.
 pub(super) struct DerivedTrack<'a> {
     pub header: &'a [u8],
     pub id: u32,
     pub main_id: u32,
     pub timescale: u32,
     pub canvas: Option<[u16; 2]>,
+    pub tag: Option<&'a str>,
     pub deltas: &'a [u32],
 }
 
@@ -220,13 +311,18 @@ impl DerivedTrack<'_> {
         mdia.extend_from_slice(&wrap(b"minf", &minf)?);
         data.extend_from_slice(&wrap(b"mdia", &mdia)?);
         if auxiliary {
-            data.extend_from_slice(&wrap(b"udta", &wrap(b"tagc", THUMBNAIL_NAME.as_bytes())?)?);
+            let tag = self.tag.unwrap_or(THUMBNAIL_NAME);
+            data.extend_from_slice(&wrap(b"udta", &wrap(b"tagc", tag.as_bytes())?)?);
         }
         wrap(b"trak", &data)
     }
 }
 
-fn append_styles_metadata(data: &[u8], meta: &BoxHeader) -> Result<Vec<u8>> {
+fn append_styles_metadata(
+    data: &[u8],
+    meta: &BoxHeader,
+    controls: AppleLiveStyleControls,
+) -> Result<Vec<u8>> {
     let children = parse_boxes(data, meta.payload_range())?;
     let keys_box = box_child(&children, b"keys")?;
     let items_box = box_child(&children, b"ilst")?;
@@ -238,21 +334,26 @@ fn append_styles_metadata(data: &[u8], meta: &BoxHeader) -> Result<Vec<u8>> {
         return Err(invalid("invalid keys count"));
     }
     let mut items = data[items_box.payload_range()].to_vec();
-    let neutral = 0f32.to_be_bytes();
-    let full = 1f32.to_be_bytes();
+    let tone = controls.tone.to_be_bytes();
+    let color = controls.color.to_be_bytes();
+    let intensity = controls.intensity.to_be_bytes();
     let version = 1u32.to_be_bytes();
-    let standard = 1u64.to_be_bytes();
+    let bypassed = [u8::from(controls.bypassed)];
+    let cast = controls.cast.to_be_bytes();
+    let texture_preset = controls.texture_preset.to_be_bytes();
+    let texture_intensity = controls.texture_intensity.to_be_bytes();
+    let texture_grain = controls.texture_grain.to_be_bytes();
     let fields: [(&str, u32, &[u8]); 10] = [
         ("smartstyle.rendering-version", 21, &version),
-        ("smartstyle.tone", 23, &neutral),
-        ("smartstyle.color", 23, &neutral),
-        ("smartstyle.intensity", 23, &full),
-        ("smartstyle.bypassed", 21, &[1]),
-        ("smartstyle.cast", 21, &standard),
+        ("smartstyle.tone", 23, &tone),
+        ("smartstyle.color", 23, &color),
+        ("smartstyle.intensity", 23, &intensity),
+        ("smartstyle.bypassed", 21, &bypassed),
+        ("smartstyle.cast", 21, &cast),
         ("texturestyle.rendering-version", 21, &version),
-        ("texturestyle.preset", 21, &standard),
-        ("texturestyle.intensity", 23, &full),
-        ("texturestyle.grain", 23, &neutral),
+        ("texturestyle.preset", 21, &texture_preset),
+        ("texturestyle.intensity", 23, &texture_intensity),
+        ("texturestyle.grain", 23, &texture_grain),
     ];
     let mut index = original_count;
     for (key, format, value) in fields {
@@ -388,6 +489,19 @@ fn replace_one_child(
     make_box(parent.kind, &payload)
 }
 
+fn boundary_deltas(boundaries: &[u64]) -> Result<Vec<u32>> {
+    boundaries
+        .windows(2)
+        .map(|range| {
+            range[1]
+                .checked_sub(range[0])
+                .filter(|value| *value > 0)
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| invalid("invalid presentation sample duration"))
+        })
+        .collect()
+}
+
 /// Preserve the canonical movie's original media bytes and track offsets.
 /// These new tracks describe an unstyled motion complement. Each displayed
 /// frame has its own valid reference even when it cannot use matte interpolation.
@@ -395,6 +509,37 @@ pub fn add_apple_live_style_tracks(
     movie: &[u8],
     frames: &AppleLiveStyleFrames<'_>,
 ) -> Result<Vec<u8>> {
+    add_apple_live_style_tracks_with_options(
+        movie,
+        &AppleLiveStyleMovieOptions {
+            frames: AppleLiveStyleFrames {
+                track_id: frames.track_id,
+                timescale: frames.timescale,
+                boundaries: frames.boundaries,
+                width: frames.width,
+                height: frames.height,
+                hvcc: frames.hvcc,
+                thumbnail_samples: frames.thumbnail_samples,
+                style_properties: frames.style_properties,
+                texture_properties: frames.texture_properties,
+                aac: frames.aac,
+            },
+            per_frame_texture_properties: &[],
+            extra_auxiliary_tracks: &[],
+            controls: AppleLiveStyleControls::default(),
+        },
+    )
+}
+
+/// Preserve the canonical movie's original media bytes and track offsets while
+/// adding Linear Thumbnail, SmartStyle/TextureStyle timed metadata, optional
+/// auxiliary video tracks (such as Person/Skin/Sky mattes or StyleDeltaMap),
+/// and configurable static style controls.
+pub fn add_apple_live_style_tracks_with_options(
+    movie: &[u8],
+    options: &AppleLiveStyleMovieOptions<'_>,
+) -> Result<Vec<u8>> {
+    let frames = &options.frames;
     let count = frames.thumbnail_samples.len();
     if count == 0
         || frames.timescale == 0
@@ -409,22 +554,17 @@ pub fn add_apple_live_style_tracks(
             "inconsistent style samples or unsupported nonzero start",
         ));
     }
-    let deltas = frames
-        .boundaries
-        .windows(2)
-        .map(|range| {
-            range[1]
-                .checked_sub(range[0])
-                .filter(|value| *value > 0)
-                .and_then(|value| u32::try_from(value).ok())
-                .ok_or_else(|| invalid("invalid presentation sample duration"))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    if !options.per_frame_texture_properties.is_empty()
+        && options.per_frame_texture_properties.len() != count
+    {
+        return Err(invalid(
+            "per-frame texture metadata count must match display frames",
+        ));
+    }
+    let deltas = boundary_deltas(frames.boundaries)?;
     let top = parse_boxes(movie, 0..movie.len())?;
     let moov = box_child(&top, b"moov")?;
-    if moov.data_end != movie.len() {
-        return Err(invalid("expected the canonical movie header at the end"));
-    }
+    let moov_at_end = moov.data_end == movie.len();
     let children = parse_boxes(movie, moov.payload_range())?;
     let meta = box_child(&children, b"meta")?;
     let header = box_child(&children, b"mvhd")?;
@@ -463,6 +603,11 @@ pub fn add_apple_live_style_tracks(
     let mut id = max_id
         .checked_add(1)
         .ok_or_else(|| FormatError::overflow(CONTEXT))?;
+    let overlay_start = if moov_at_end {
+        u64::try_from(moov.box_start).map_err(|_| FormatError::overflow(CONTEXT))?
+    } else {
+        u64::try_from(movie.len()).map_err(|_| FormatError::overflow(CONTEXT))?
+    };
     let mut payload = Vec::new();
     let mut added = Vec::new();
     #[derive(Clone, Copy)]
@@ -482,15 +627,19 @@ pub fn add_apple_live_style_tracks(
             metadata_sample_entry(&[(TEXTURE_NAME, 0)])?,
         ),
     ] {
-        let offset = u64::try_from(moov.box_start).map_err(|_| FormatError::overflow(CONTEXT))?
-            + 8
-            + payload.len() as u64;
+        let offset = overlay_start + 8 + payload.len() as u64;
         let mut sizes = Vec::with_capacity(count);
         for index in 0..count {
             let sample = match kind {
                 Resource::Thumbnail => &frames.thumbnail_samples[index],
                 Resource::SemanticStyle => &frames.style_properties[index],
-                Resource::TextureStyle => frames.texture_properties,
+                Resource::TextureStyle => {
+                    if !options.per_frame_texture_properties.is_empty() {
+                        &options.per_frame_texture_properties[index]
+                    } else {
+                        frames.texture_properties
+                    }
+                }
             };
             if sample.is_empty() {
                 return Err(invalid("empty style sample"));
@@ -517,9 +666,48 @@ pub fn add_apple_live_style_tracks(
                 timescale: frames.timescale,
                 canvas: matches!(kind, Resource::Thumbnail)
                     .then_some([frames.width, frames.height]),
+                tag: matches!(kind, Resource::Thumbnail).then_some(THUMBNAIL_NAME),
                 deltas: &deltas,
             }
             .pack(&entry, &sizes, offset)?,
+        );
+        id = id
+            .checked_add(1)
+            .ok_or_else(|| FormatError::overflow(CONTEXT))?;
+    }
+    for aux in options.extra_auxiliary_tracks {
+        if aux.tag.is_empty()
+            || aux.width == 0
+            || aux.height == 0
+            || aux.sample_entry.is_empty()
+            || aux.samples.is_empty()
+            || aux.boundaries.len() != aux.samples.len() + 1
+            || aux.boundaries.first() != Some(&0)
+        {
+            return Err(invalid("invalid auxiliary video track specification"));
+        }
+        let aux_deltas = boundary_deltas(aux.boundaries)?;
+        let offset = overlay_start + 8 + payload.len() as u64;
+        let mut sizes = Vec::with_capacity(aux.samples.len());
+        for sample in aux.samples {
+            if sample.is_empty() {
+                return Err(invalid("empty auxiliary video sample"));
+            }
+            let size = count_usize(sample.len())?;
+            payload.extend_from_slice(sample);
+            sizes.push(size);
+        }
+        added.extend_from_slice(
+            &DerivedTrack {
+                header: main,
+                id,
+                main_id: frames.track_id,
+                timescale: frames.timescale,
+                canvas: Some([aux.width, aux.height]),
+                tag: Some(aux.tag),
+                deltas: &aux_deltas,
+            }
+            .pack(aux.sample_entry, &sizes, offset)?,
         );
         id = id
             .checked_add(1)
@@ -529,7 +717,7 @@ pub fn add_apple_live_style_tracks(
     let mut new_header = Vec::new();
     for atom in &children {
         if atom.kind == four(b"meta") {
-            new_header.extend_from_slice(&append_styles_metadata(movie, meta)?);
+            new_header.extend_from_slice(&append_styles_metadata(movie, meta, options.controls)?);
         } else if atom.kind == four(b"mvhd") {
             new_header.extend_from_slice(&wrap(b"mvhd", &mvhd)?);
         } else if let Some((_, rebuilt)) = quicktime_audio
@@ -548,13 +736,16 @@ pub fn add_apple_live_style_tracks(
     if overlay.len() != payload.len() + 8 {
         return Err(invalid("unexpected extended overlay header"));
     }
-    let result = [
-        &movie[..moov.box_start],
-        overlay.as_slice(),
-        &wrap(b"moov", &new_header)?,
-    ]
-    .concat();
-    Ok(result)
+    let new_moov = wrap(b"moov", &new_header)?;
+    if moov_at_end {
+        Ok([&movie[..moov.box_start], overlay.as_slice(), &new_moov].concat())
+    } else {
+        let mut result = movie.to_vec();
+        result[moov.box_start + 4..moov.box_start + 8].copy_from_slice(b"free");
+        result.extend_from_slice(&overlay);
+        result.extend_from_slice(&new_moov);
+        Ok(result)
+    }
 }
 
 #[cfg(test)]

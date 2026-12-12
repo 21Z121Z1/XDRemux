@@ -100,6 +100,9 @@ fn about(name: &str) -> &'static str {
         "inspect" => "检查一个输入文件，不进行转换。",
         "validate" => "验证一个标准输出，不进行转换。",
         "reconstruct-styles" => "使用内嵌摄影风格资源重建相对场景 HDR（macOS）。",
+        "live-style-bench" => "剥离、拼接或检查实况照片摄影风格资源，用于配对基准与消融实验。",
+        "strip" => "从原生实况照片中剥离摄影风格、纹理与蒙版资源并输出到隔离目录。",
+        "splice" => "从候选 MOV 中拼接单类资源（A–F）到原生参考 MOV 中。",
         _ => "",
     }
 }
@@ -147,7 +150,14 @@ fn description(command: &str, id: &str) -> Option<&'static str> {
         ("categorize", "dry_run") => "仅规划并报告分类结果，不发布文件。",
         ("categorize", "json") => "输出一个稳定的 JSON 回执，而不是终端进度信息。",
         ("inspect", "input") => "输入 ProXDR HEIC 或支持的 Motion Photo。",
+        ("inspect", "movie") => "要检查的实况照片 MOV 路径。",
         ("inspect", "json") => "输出稳定的机器可读检查 schema。",
+        ("strip", "input") => "原生实况照片路径（.pvt 目录、含伴随 .mov 的 .heic 或 .mov）。",
+        ("strip", "output") => "输出剥离后干净输入对的目标目录。",
+        ("splice", "native") => "原生参考实况照片 MOV 路径。",
+        ("splice", "candidate") => "XDRemux 生成的候选实况照片 MOV 路径。",
+        ("splice", "ablation") => "单变量消融项：A/linear-thumbnail、B/key3、C/exposure、D/mattes、E/texture、F/full。",
+        ("splice", "output") => "拼接后消融 MOV 的输出路径（不能已存在）。",
         ("validate", "input") => {
             "ISO HDR HEIC/HEIF、Apple Live Photo 文件对中的一个资源，或 PVT 目录。"
         }

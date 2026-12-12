@@ -28,6 +28,11 @@ pub mod infer_client;
 mod jpeg_export;
 mod live_photo;
 mod live_photo_package;
+mod live_style_bench;
+pub use live_style_bench::{
+    inspect_live_style_movie, splice_live_photo_ablation, strip_live_photo_styles, AuxTrackSummary,
+    LiveStyleAblation, LiveStyleMovieReport, LiveStyleSpliceReceipt, LiveStyleStripReceipt,
+};
 mod oppo_portrait;
 mod oppo_tail;
 mod portable_live;
