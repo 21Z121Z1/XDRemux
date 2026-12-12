@@ -190,15 +190,14 @@ func generateVisionSemanticMattes(
     // Keep heterogeneous segmentation requests out of Vision's compound
     // request path. On macOS 27 that path has produced an internal
     // EXC_BAD_ACCESS in VNGenerateSemanticSegmentationCompoundRequest.
-    // Execute each framework request in its own handler call instead. The
-    // complete profile still requests and validates the same semantic roles;
-    // only scheduling changes at the Apple framework boundary.
+    // Perform each request separately while sharing the decoded image and
+    // orientation through a single handler for this photo.
+    let handler = VNImageRequestHandler(
+        cgImage: image,
+        orientation: orientation,
+        options: [:]
+    )
     try performVisionRequests(requests) { requestBatch in
-        let handler = VNImageRequestHandler(
-            cgImage: image,
-            orientation: orientation,
-            options: [:]
-        )
         try handler.perform(requestBatch)
     }
 

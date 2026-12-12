@@ -4,6 +4,7 @@ mod canonical;
 mod data_information;
 mod direct;
 pub mod error;
+mod graph;
 mod hdr_metadata;
 pub mod maker_apple;
 mod native;
@@ -20,10 +21,10 @@ pub use direct::{
     GainMapEncodeProfile, GainMapTile,
 };
 pub use error::{HeifError, Result};
+pub use hdr_metadata::{extract_hdr_metadata, HdrMetadataProvenance, SourceHdrMetadata};
 // Canonical portable final-file assembly. It consumes an ordinary source HEIF
 // directly, replaces an existing canonical gain-map graph when present, and
 // does not depend on an externally generated intermediate graph.
-pub use hdr_metadata::{extract_hdr_metadata, HdrMetadataProvenance, SourceHdrMetadata};
 pub use maker_apple::{
     parse_bplist_int_dict, patch_exif_item_maker_apple, patch_heif_exif_maker_apple,
     read_exif_item_maker_apple_state, read_heif_maker_apple_state, serialize_bplist_int_dict,
@@ -31,7 +32,9 @@ pub use maker_apple::{
     APPLE_SMART_STYLE_EDIT_STATE_TAG, STYLES_IMAGE_PROCESSING_FLAG, TEXTURE_IMAGE_PROCESSING_FLAG,
     TEXTURE_IMAGE_PROCESSING_FLAGS,
 };
-pub use native::{HdrGainMapProfile, HdrMetadataAssembly, IsoGainMapAssembly};
+pub use native::{
+    has_legacy_apple_gain_map, HdrGainMapProfile, HdrMetadataAssembly, IsoGainMapAssembly,
+};
 pub use orientation::{primary_coded_geometry, PrimaryCodedGeometry};
 pub use portable_validate::{
     validate_portable_portrait_heif, validate_portable_styles_and_texture_heif,
@@ -44,7 +47,7 @@ pub use semantic::{
 };
 pub use style_reconstruction::{
     extract_style_display_mattes, extract_style_reconstruction_resources, primary_image_signature,
-    StyleDisplayMatte, StyleReconstructionResources,
+    validate_deltm_linear_thumbnail, StyleDisplayMatte, StyleReconstructionResources,
 };
 pub use styles::{assemble_photographic_styles_heif, PhotographicStylesAssembly};
 pub use texture::{

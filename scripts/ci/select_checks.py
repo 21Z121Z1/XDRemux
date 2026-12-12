@@ -5,48 +5,22 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+from pathlib import Path
 
 from scripts.ci.agent_completion_gate import changed_files, repository_root, resolve_commit
 
 
-# Changes to selection or its owning workflow exercise every selected consumer.
-COMMON = (
-    ".github/workflows/research.yml", "scripts/ci/select_checks.py",
-    "tests/validation/test_ci_selection.py",
-)
-RESEARCH = {
-    "portable-evidence": (
-        "tests/**", "research/**", "scripts/**", "xdremux_py/**",
-        "model_adapters/**", "pyproject.toml", ".gitignore",
-    ),
-    "video-carrier": ("research/video_styles/**", "tests/test_video_style*.py"),
-    "coreml-candidate": (
-        "research/oppo_styles/CoreMLProbe.swift", "research/oppo_styles/models/**",
-        "research/texture_styles/oracle.py", "research/texture_styles/sparse.py",
-        "tests/test_texture_sparse_lowering.py", "tests/test_texture_evidence_provenance.py",
-    ),
-    "texture-probe-build": (
-        "research/texture_styles/**", "tests/test_texture_research_probe.py",
-    ),
-    "styles-version-control": (
-        "scripts/apple/check_styles_version_hypothesis.sh",
-        "research/oppo_styles/tools/probe_style_version.py", "tests/test_style_version_probe.py",
-    ),
-    "style-tone-response": (
-        "scripts/apple/run_style_tone_sweep.sh", "scripts/apple/check_style_tone_response.py",
-        "scripts/apple/check_rust_style_consumer.sh", "tests/test_style_tone_response.py",
-        "research/oppo_styles/tools/measure_style_editor_response.py",
-    ),
-    "system-heif-hdr-api": (
-        "scripts/apple/probe_system_heif_hdr_api.sh", "scripts/apple/measure_system_heif_hdr.sh",
-        "scripts/apple/score_system_hdr_tone.py", "tests/test_style_tone_response.py",
-        "crates/xdremux-runtime/tests/system_heif_hdr.rs",
-    ),
-    "pvt-native-import": (
-        "scripts/apple/pvt_native_import/**", "tests/test_pvt*.py",
-        "tests/fixtures/pvt_boot_status/**",
-    ),
-}
+def load_rules() -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]]:
+    groups: dict[str, list[str]] = {}
+    for line in Path(__file__).with_name("check-selection.tsv").read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            job, pattern = line.split("\t", 1)
+            groups.setdefault(job, []).append(pattern)
+    common = tuple(groups.pop("common"))
+    return common, {name: tuple(patterns) for name, patterns in groups.items()}
+
+
+COMMON, RESEARCH = load_rules()
 
 
 def select(paths: list[str], *, manual: bool = False) -> dict[str, str]:

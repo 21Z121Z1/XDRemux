@@ -1,6 +1,6 @@
 //! Exercise explicit HDR profiles through the conversion transaction and decode
 //! the final bytes. Fixtures and any previously published output stay intact.
-use std::{fs, path::PathBuf};
+use std::fs;
 
 use xdremux_codec::{LibHeifProvider, PrimaryHeifEncodeRequest, Raster8, RasterPixelFormat};
 use xdremux_engine::{ConversionRequest, HdrExportProfile};
@@ -12,14 +12,9 @@ use xdremux_format::{
 use xdremux_heif::{validate_gain_map_structure, validate_hdr_gain_map_profile};
 use xdremux_runtime::{reconstruct_hdr_gain_map, HdrTransfer, PortableRuntime};
 
-fn fixture(path: &str) -> Vec<u8> {
-    fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures")
-            .join(path),
-    )
-    .unwrap()
-}
+#[path = "../../test_support/fixture_bytes.rs"]
+mod fixture_bytes;
+use fixture_bytes::fixture;
 
 fn body(source: &[u8]) -> &[u8] {
     let boundary = xdremux_container::extract(source)

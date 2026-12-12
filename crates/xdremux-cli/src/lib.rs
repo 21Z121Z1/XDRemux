@@ -76,7 +76,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum RootCommand {
-    /// Redesign the HDR look of original Photographic Styles photos or a directory (macOS).
+    /// Render HDR stills and Live Photos with De-LTM or the original look.
     HdrLook(hdr_look::HdrLookArgs),
     /// Reconstruct relative scene HDR using a photo's embedded Photographic Styles resources (macOS).
     ReconstructStyles(reconstruct_styles::ReconstructStylesArgs),

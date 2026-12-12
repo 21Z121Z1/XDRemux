@@ -709,9 +709,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.2"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures",
@@ -979,7 +979,7 @@ checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
 
 [[package]]
 name = "xdremux-classification"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -987,12 +987,15 @@ dependencies = [
 
 [[package]]
 name = "xdremux-cli"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "clap",
+ "half",
  "jpeg-encoder",
  "serde_json",
+ "sha2",
  "tempfile",
+ "uuid",
  "xdremux-codec",
  "xdremux-container",
  "xdremux-engine",
@@ -1006,7 +1009,7 @@ dependencies = [
 
 [[package]]
 name = "xdremux-codec"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "libheif-rs",
  "xdremux-engine",
@@ -1018,14 +1021,14 @@ dependencies = [
 
 [[package]]
 name = "xdremux-container"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "xdremux-engine"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "half",
  "serde",
@@ -1036,21 +1039,21 @@ dependencies = [
 
 [[package]]
 name = "xdremux-format"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "liblivephoto-format",
 ]
 
 [[package]]
 name = "xdremux-hdr"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "xdremux-metadata",
 ]
 
 [[package]]
 name = "xdremux-heif"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "xdremux-format",
  "xdremux-metadata",
@@ -1058,7 +1061,7 @@ dependencies = [
 
 [[package]]
 name = "xdremux-infer"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "ort",
  "serde",
@@ -1070,7 +1073,7 @@ dependencies = [
 
 [[package]]
 name = "xdremux-metadata"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "moxcms",
  "quick-xml",
@@ -1079,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "xdremux-motion-photo"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "liblivephoto",
  "serde_json",
@@ -1089,9 +1092,10 @@ dependencies = [
 
 [[package]]
 name = "xdremux-runtime"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "atomic-write-file",
+ "half",
  "jpeg-encoder",
  "quick-xml",
  "rustix",
@@ -1116,7 +1120,7 @@ dependencies = [
 
 [[package]]
 name = "xdremux-source"
-version = "0.1.0"
+version = "1.5.0"
 dependencies = [
  "serde",
  "xdremux-container",

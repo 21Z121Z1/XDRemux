@@ -8,6 +8,8 @@ import fnmatch
 import re
 import unittest
 
+from scripts.ci.select_checks import RESEARCH
+
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_ROOT = REPOSITORY_ROOT / ".github" / "workflows"
@@ -172,6 +174,8 @@ class WorkflowConfigurationTests(unittest.TestCase):
             # One reusable research-evidence workflow, not a product gate or
             # another per-hypothesis writer. Historical one-shot workflows stay out.
             "research.yml",
+            # One reusable Draft Release workflow for tagged or manually dispatched releases.
+            "release.yml",
         }
         actual = {path.name for path in WORKFLOW_ROOT.glob("*.yml")}
         self.assertEqual(actual, expected,
@@ -184,7 +188,14 @@ class WorkflowConfigurationTests(unittest.TestCase):
         self.assertIn("ref: ${{ github.event.pull_request.head.sha || github.sha }}", workflow)
         self.assertIn(CONCURRENCY, workflow)
         self.assertIn("    branches: [main]", self.event_block(workflow, "push"))
-        self.assertIn("python3 -m scripts.ci.select_checks", workflow)
+        for owner in ("research.yml", "ci.yml"):
+            with self.subTest(workflow=owner):
+                changes = self.workflow(owner).split("\n  changes:\n", 1)[1]
+                job = re.split(r"(?m)^  [a-z][a-z0-9-]*:", changes, maxsplit=1)[0]
+                self.assertIn("cargo run --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml", job)
+                self.assertIn('--base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$EVENT_NAME"', job)
+                self.assertIn('>> "$GITHUB_OUTPUT"', job)
+                self.assertIn("sparse-checkout: scripts/ci", job)
         for forbidden in ("contents: write", "secrets.", "pull_request_target", "git push",
                           "agent_completion_gate.py"):
             self.assertNotIn(forbidden, workflow)
@@ -193,13 +204,58 @@ class WorkflowConfigurationTests(unittest.TestCase):
     def test_manual_evidence_runs_are_read_only_and_accept_no_inputs(self) -> None:
         # Exact-main acceptance sometimes needs a workflow whose path filter
         # did not fire. Manual replay may not accept alternate code or secrets.
-        for name in ("research.yml", "rust-cli-core.yml", "rust-proxdr-real-fixtures.yml"):
+        workflow = self.workflow("rust-proxdr-real-fixtures.yml")
+        self.assertRegex(workflow, r"(?m)^  workflow_dispatch:\s*\n\npermissions:")
+        self.assertIn("permissions:\n  contents: read", workflow)
+        for forbidden in ("inputs:", "contents: write", "secrets.", "pull_request_target"):
+            self.assertNotIn(forbidden, workflow)
+
+    def test_manual_selection_only_accepts_supported_jobs_and_defaults_to_all(self):
+        for name, field, supported in (
+            ("research.yml", "job", RESEARCH),
+            ("rust-cli-core.yml", "target", (
+                "ubuntu-latest", "macos-latest", "windows-latest",
+                "linux-package", "windows-package", "macos-package",
+            )),
+        ):
             with self.subTest(workflow=name):
                 workflow = self.workflow(name)
-                self.assertRegex(workflow, r"(?m)^  workflow_dispatch:\s*\n\npermissions:")
+                dispatch = self.event_block(workflow, "workflow_dispatch")
+                self.assertEqual(re.findall(r"(?m)^      ([\w-]+):$", dispatch), [field])
+                self.assertIn("type: choice", dispatch)
+                self.assertIn("default: all", dispatch)
+                self.assertEqual(set(re.findall(r"(?m)^          - ([\w-]+)$", dispatch)), {"all", *supported})
                 self.assertIn("permissions:\n  contents: read", workflow)
-                for forbidden in ("inputs:", "contents: write", "secrets.", "pull_request_target"):
-                    self.assertNotIn(forbidden, workflow)
+                self.assertNotRegex(workflow, r"(?m)^ +ref:.*inputs\.")
+        self.assertIn('--research-job "$REQUESTED_JOB"', self.workflow("research.yml"))
+        self.assertIn("github.event_name != 'workflow_dispatch'", self.workflow("rust-cli-core.yml"))
+
+    def test_rust_jobs_share_platform_and_provider_scoped_dependency_caches(self):
+        action = (REPOSITORY_ROOT / ".github/actions/setup-rust-ci/action.yml").read_text()
+        for required in ("shared-key:", "ImageOS XDREMUX_NATIVE_", "PKG_CONFIG_",
+                         "cache-bin: false", "cache-workspace-crates: false", "cache-on-failure: false"):
+            self.assertIn(required, action)
+        self.assertNotIn("ImageVersion", action)
+        for name in ("ci.yml", "research.yml", "rust-cli-core.yml", "rust-proxdr-real-fixtures.yml"):
+            with self.subTest(workflow=name):
+                self.assertIn("cache-group: system-hevc-debug", self.workflow(name))
+        for name in ("research.yml", "rust-proxdr-real-fixtures.yml"):
+            with self.subTest(workflow=name):
+                for consumer in re.findall(r"uses: \./\.github/actions/setup-rust-ci\n(?:        [^\n]*\n)+", self.workflow(name)):
+                    self.assertIn("save-cache: false", consumer)
+        self.assertIn("cache-group: system-hevc-release", self.workflow("performance.yml"))
+        self.assertIn("cache-group: pinned-hevc-release", self.workflow("rust-cli-core.yml"))
+
+    def test_native_dependency_cache_preserves_installation_and_release_smoke_test(self):
+        workflow = self.workflow("rust-cli-core.yml")
+        self.assertIn("VCPKG_BINARY_SOURCES=clear;files,$cache,readwrite", workflow)
+        self.assertIn('install "libheif[hevc]:$triplet"', workflow)
+        self.assertIn("CMAKE_C_COMPILER_LAUNCHER: ccache", workflow)
+        self.assertIn("CMAKE_CXX_COMPILER_LAUNCHER: ccache", workflow)
+        self.assertIn("CCACHE_COMPILERCHECK: content", workflow)
+        self.assertIn("scripts/distribution/build_native.py --arch arm64", workflow)
+        self.assertIn("scripts/distribution/smoke_macos.py", workflow)
+        self.assertNotIn("cache-hit", workflow)
 
     def test_portability_and_fixtures_test_the_requested_exact_head(self) -> None:
         for name in ("rust-cli-core.yml", "rust-proxdr-real-fixtures.yml"):
@@ -229,7 +285,7 @@ class WorkflowConfigurationTests(unittest.TestCase):
     def test_rust_cli_workflow_is_portability_only(self) -> None:
         workflow = self.workflow("rust-cli-core.yml")
         self.assertIn("name: Rust CLI portability", workflow)
-        self.assertIn("os: [ubuntu-latest, macos-latest, windows-latest]", workflow)
+        self.assertIn('fromJSON(\'["ubuntu-latest", "macos-latest", "windows-latest"]\')', workflow)
         self.assertNotIn("agent_completion_gate.py", workflow)
         self.assertNotIn("cargo clippy", workflow)
         self.assertNotIn("cargo fmt", workflow)
@@ -280,13 +336,12 @@ class WorkflowConfigurationTests(unittest.TestCase):
         self.assertIn("ref: ${{ github.event.pull_request.head.sha || github.sha }}", workflow)
         self.assertIn("retention-days: 1", workflow)
         self.assertIn("cancel-in-progress: true", workflow)
-        self.assertRegex(workflow, r"(?m)^  workflow_dispatch:\s*\n\npermissions:")
+        self.assertIn("workflow_dispatch:", workflow)
         for forbidden in (
             "contents: write",
             "secrets.",
             "pull_request_target",
             "git push",
-            "inputs:",
             "agent_completion_gate.py",
         ):
             self.assertNotIn(forbidden, workflow)
@@ -299,13 +354,12 @@ class WorkflowConfigurationTests(unittest.TestCase):
         self.assertIn("retention-days: 1", workflow)
         self.assertIn("cancel-in-progress: true", workflow)
         self.assertIn("scripts/apple/probe_system_heif_hdr_api.sh", workflow)
-        self.assertRegex(workflow, r"(?m)^  workflow_dispatch:\s*\n\npermissions:")
+        self.assertIn("workflow_dispatch:", workflow)
         for forbidden in (
             "contents: write",
             "secrets.",
             "pull_request_target",
             "git push",
-            "inputs:",
             "agent_completion_gate.py",
         ):
             self.assertNotIn(forbidden, workflow)
@@ -339,18 +393,34 @@ class WorkflowConfigurationTests(unittest.TestCase):
             block = re.split(r"(?m)^  [a-z][a-z0-9-]*:", workflow.split("  " + job + ":\n", 1)[1], 1)[0]
             self.assertIn("needs.changes.outputs.", block, job)
 
+    def test_system_heif_hdr_builds_its_tone_scorer_before_using_it(self):
+        workflow = self.workflow("research.yml")
+        job = workflow.split("\n  system-heif-hdr-api:\n", 1)[1].split("\n  pvt-native-import:\n", 1)[0]
+        build = re.search(r"(?m)^\s*cargo build[^\n]*--example score_system_hdr_tone\b", job)
+        self.assertIsNotNone(build, "the system HEIF job has its own checkout and build directory")
+        self.assertLess(build.start(), job.index("check_system_hdr_tone_equivalence.py"))
+
     def test_real_fixture_job_does_not_repeat_portable_unit_suite(self):
         workflow = self.workflow("rust-proxdr-real-fixtures.yml")
         self.assertNotIn("cargo test", workflow)
         self.assertIn("sha256sum -c SHA256SUMS", workflow)
-        self.assertIn("Inspect every ProXDR fixture through Rust", workflow)
-        self.assertIn("Convert representative real fixtures through Rust CLI", workflow)
+
+    def test_real_fixture_job_runs_one_rust_verifier_per_event(self):
+        workflow = self.workflow("rust-proxdr-real-fixtures.yml")
+        self.assertNotIn("python3", workflow)
+        example = "target/debug/examples/revision_equivalence"
+        self.assertRegex(workflow, r"cargo build[^\n]*--bin xdremux --example revision_equivalence")
+        steps = re.split(r"(?m)^      - ", workflow)
+        standalone, differential = [step for step in steps if f"run: {example}" in step]
+        self.assertIn("if: github.event_name != 'pull_request'", standalone)
+        self.assertIn(f"{example} --check-only target/debug/xdremux", standalone)
+        self.assertIn("if: github.event_name == 'pull_request'", differential)
+        self.assertIn("archive/differential-base/target/debug/xdremux target/debug/xdremux", differential)
 
     def test_broad_performance_diagnostics_require_manual_replay(self):
         workflow = self.workflow("performance.yml")
         for name in ("Measure isolated portable Gain Map codec primitives",
-                     "Measure Apple VideoToolbox primitive separately",
-                     "Compare exact Styles revisions on the same runner"):
+                     "Measure Apple VideoToolbox primitive separately"):
             block = workflow.split("- name: " + name, 1)[1].split("- name:", 1)[0]
             self.assertIn("github.event_name == 'workflow_dispatch'", block)
         for name in ("Measure representative end-to-end product workloads",
@@ -358,6 +428,10 @@ class WorkflowConfigurationTests(unittest.TestCase):
                      "Enforce stable-runner performance regression budget"):
             block = workflow.split("- name: " + name, 1)[1].split("- name:", 1)[0]
             self.assertNotIn("workflow_dispatch", block)
+        native = workflow.split("- name: Compare exact Styles revisions on the same runner", 1)[1].split("- name:", 1)[0]
+        self.assertIn("github.event_name == 'pull_request'", native)
+        self.assertIn("--require-equivalent", native)
+        self.assertNotIn("continue-on-error", native)
 
 
     def test_runner_paths_are_defined_after_runner_allocation(self):
@@ -368,6 +442,38 @@ class WorkflowConfigurationTests(unittest.TestCase):
         gate_step = workflow.split("- name: Run exact-HEAD completion gate", 1)[1].split("- name:", 1)[0]
         self.assertIn("XDREMUX_DERIVED_DATA:", gate_step)
         self.assertIn("runner.temp", gate_step)
+
+    def test_portable_packages_run_relocated_smoke_before_upload(self) -> None:
+        workflow = self.workflow("rust-cli-core.yml")
+        linux_job = workflow.split("  linux-package:\n", 1)[1].split("\n  windows-package:\n", 1)[0]
+        windows_job = workflow.split("  windows-package:\n", 1)[1].split("\n  macos-package:\n", 1)[0]
+        self.assertIn("scripts/distribution/linux.py build-native --arch x86_64", linux_job)
+        self.assertIn("scripts/distribution/linux.py archive", linux_job)
+        self.assertIn("scripts/distribution/linux.py smoke", linux_job)
+        self.assertLess(linux_job.index("scripts/distribution/linux.py smoke"), linux_job.index("actions/upload-artifact@"))
+        self.assertIn("scripts/distribution/windows.py build-native --arch x86_64", windows_job)
+        self.assertIn("scripts/distribution/windows.py archive", windows_job)
+        self.assertIn("scripts/distribution/windows.py smoke", windows_job)
+        self.assertLess(windows_job.index("scripts/distribution/windows.py smoke"), windows_job.index("actions/upload-artifact@"))
+        for job in (linux_job, windows_job):
+            self.assertNotIn("continue-on-error", job)
+            self.assertNotIn("|| true", job)
+
+    def test_release_workflow_is_exact_head_draft_only_and_verified(self) -> None:
+        workflow = self.workflow("release.yml")
+        self.assertIn("permissions:\n  contents: read", workflow)
+        self.assertIn("scripts/distribution/release.py validate-tag", workflow)
+        self.assertIn("scripts/distribution/release.py verify-smoke", workflow)
+        self.assertIn("scripts/distribution/linux.py smoke", workflow)
+        self.assertIn("scripts/distribution/windows.py smoke", workflow)
+        self.assertIn("scripts/distribution/smoke_macos.py", workflow)
+        self.assertIn("ref: ${{ env.EXPECTED_HEAD }}", workflow)
+        self.assertIn('test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"', workflow)
+        self.assertIn("--draft", workflow)
+        self.assertIn("Refusing to modify an already-published release", workflow)
+        self.assertNotIn("continue-on-error", workflow)
+        self.assertNotIn("|| true", workflow)
+        self.assertNotIn("pull_request_target", workflow)
 
 
 if __name__ == "__main__":

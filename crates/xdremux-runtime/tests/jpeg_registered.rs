@@ -2,9 +2,9 @@
 //! offsets that reach the real image boundary, and the enhanced payload must
 //! match the source-declared registered metadata.
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use xdremux_codec::{GainMapTileEncodeRequest, LibHeifProvider, Raster8, RasterPixelFormat};
+use xdremux_codec::{GainMapTileEncodeRequest, LibHeifProvider};
 use xdremux_engine::{
     ConversionRequest, GainMapChannels, GainMapCodecLayout, GainMapEncodeProfile,
     GainMapTileEncoder, OutputContainer,
@@ -17,89 +17,21 @@ use xdremux_heif::{
     HdrMetadataAssembly, IsoGainMapAssembly,
 };
 use xdremux_metadata::{
-    registered_jpeg_base_payload_len, ContentLightLevel, DynamicHdrMetadata, HdrStaticMetadata,
-    HdrTransfer, MasteringDisplay, RegisteredHdrMetadata, RegisteredJpegBaseDeclaration,
+    registered_jpeg_base_payload_len, HdrStaticMetadata, HdrTransfer, RegisteredHdrMetadata,
+    RegisteredJpegBaseDeclaration,
 };
 use xdremux_runtime::{validate_dual_layer_jpeg, PortableRuntime};
 
-const APPLE_TMAP_HEX: &str = concat!(
-    "000000000040000000000000000100933a9300400000000000000000000100",
-    "933a9300400000000000010000000100000000000000010000000000000001"
-);
-const HDRGM_XMP: &[u8] = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
-<x:xmpmeta xmlns:x="adobe:ns:meta/">
-  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-    <rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/">
-      <hdrgm:Version>1.0</hdrgm:Version>
-    </rdf:Description>
-  </rdf:RDF>
-</x:xmpmeta>
-<?xpacket end="w"?>"#;
+#[path = "../../test_support/metadata_vectors.rs"]
+mod metadata_vectors;
+use metadata_vectors::{
+    content_light, decode_hex, expected_registered, gain_map_raster, mastering, APPLE_TMAP_HEX,
+    HDRGM_XMP,
+};
 
-fn fixture(path: &str) -> Vec<u8> {
-    fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures")
-            .join(path),
-    )
-    .unwrap()
-}
-
-fn mastering() -> MasteringDisplay {
-    MasteringDisplay {
-        primaries: [[8500, 39850], [6550, 2300], [35400, 14600]],
-        white_point: [15635, 16450],
-        maximum_luminance: 10_000_000,
-        minimum_luminance: 50,
-    }
-}
-
-fn content_light() -> ContentLightLevel {
-    ContentLightLevel {
-        maximum_content_light_level: 1000,
-        maximum_frame_average_light_level: 400,
-    }
-}
-
-fn expected_registered() -> RegisteredHdrMetadata {
-    RegisteredHdrMetadata {
-        static_metadata: Some((mastering(), content_light())),
-        dynamic_metadata: Some(DynamicHdrMetadata::parse(&[1, 0, 0, 0, 0, 0, 0, 0]).unwrap()),
-        mapping_extension: None,
-    }
-}
-
-fn decode_hex(value: &str) -> Vec<u8> {
-    value
-        .as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| {
-            let digit = |byte: u8| match byte {
-                b'0'..=b'9' => byte - b'0',
-                b'a'..=b'f' => byte - b'a' + 10,
-                _ => panic!("non-hex byte in test vector"),
-            };
-            (digit(pair[0]) << 4) | digit(pair[1])
-        })
-        .collect()
-}
-
-fn gain_map_raster(width: u32, height: u32) -> Raster8 {
-    let row_bytes = usize::try_from(width).unwrap() * 3;
-    let mut data = vec![0u8; row_bytes * usize::try_from(height).unwrap()];
-    for y in 0..height {
-        for x in 0..width {
-            let value = ((x * 7 + y * 11) & 0xff) as u8;
-            let offset = usize::try_from(y).unwrap() * row_bytes + usize::try_from(x).unwrap() * 3;
-            data[offset] = value;
-            data[offset + 1] = value.wrapping_add(23);
-            data[offset + 2] = value.wrapping_add(47);
-        }
-    }
-    Raster8::new(width, height, row_bytes, RasterPixelFormat::Rgb8, data).unwrap()
-}
+#[path = "../../test_support/fixture_bytes.rs"]
+mod fixture_bytes;
+use fixture_bytes::fixture;
 
 /// Author a canonical ISO dual-layer HEIF that declares registered metadata.
 fn iso_source_with_registered_metadata() -> Vec<u8> {

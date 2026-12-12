@@ -8,7 +8,7 @@ This guide describes Photographic Styles, Texture Styles, and Apple Portrait. Th
 
 ## Availability and commands
 
-The complete product, App, and Apple adapter require Apple silicon (`arm64`) and macOS 27 or newer. The adapter has no Intel build. It checks the host before it reports capabilities or executes an operation.
+The complete product and Apple adapter require Apple silicon (`arm64`) and macOS 27 or newer. The adapter has no Intel build. It checks the host before it reports capabilities or executes an operation.
 
 The portable Rust core retains Linux, Windows, and macOS tests. These checks do not establish Apple feature availability on those hosts. A supported host still needs the required APIs, source resources, GPU results, and final-file validation.
 
@@ -60,7 +60,7 @@ On macOS 27.3, the repository's [headless Photos check](../scripts/apple/check_l
 
 ### Texture Styles from the same switch
 
-`--apple-styles` and the App's Photographic Styles switch generate Texture Styles as part of the same operation. There is no separate Texture option. Before reusing an output, the App runs `validate --apple-styles`. A plain HDR output does not satisfy that check.
+`--apple-styles` generates Texture Styles as part of the same operation. There is no separate Texture option. Use `validate --apple-styles` to check a Styles output; a plain HDR output does not satisfy that check.
 
 Texture generation needs the private Vision and CMImaging APIs tested on macOS 27. A missing API or failed native operation rejects the entire Styles transaction before publication.
 
@@ -272,6 +272,6 @@ On Linux, Windows, and macOS without Apple SPI, `--inference-backend portable` (
 
 The completion gate requires the Rust workspace and a real Rust-to-adapter handshake on macOS. Feature checks invoke the Rust CLI, then inspect native consumer results. Structural and native checks do not establish visual equivalence or Photos device acceptance.
 
-CLI acceptance covers commands, media conversion, source-dependent resource contracts, and the Apple adapter. App integration is a separate scope. Reduced source-native effects remain a product tradeoff. Interactive Photos editing requires its own evidence.
+CLI acceptance covers commands, media conversion, source-dependent resource contracts, and the Apple adapter. Reduced source-native effects remain a product tradeoff. Interactive Photos editing requires its own evidence.
 
 Research models such as `ReverseKey1Ensemble` are training assets, not product modes. See the [model card](../research/oppo_styles/models/ReverseKey1Ensemble.model-card.en.md).

@@ -62,29 +62,29 @@ Swift package 对外提供一个可执行产品 `xdremux-apple-adapter`，其 Sw
 
 每次辅助进程调用必须有运行时限，并显式回收子进程。诊断信息与机器可读结果必须分开。运行时必须检查 Apple 私有 API 的兼容性。私有 Objective-C 方法的运行时签名不支持某个 ABI 时，不得按该 ABI 调用。
 
-## 构建与验证 macOS 包
+## 构建与验证发布包
 
-完整 macOS 产品面向 Apple silicon（`arm64`）和 macOS 27 或更新版本。Swift package 和产品归档使用 macOS 27.0 部署目标。适配器在报告能力前拒绝不支持的主机。
+完整 macOS 产品面向 Apple silicon（`arm64`）和 macOS 27 或更新版本。Swift package 和 macOS 产品归档使用 macOS 27.0 部署目标。适配器在报告能力前拒绝不支持的主机。
 
-[`rust-cli-core.yml`](../.github/workflows/rust-cli-core.yml) 工作流使用 `xcode-27` 运行器构建一个 arm64 产品包。打包实现位于 [`scripts/distribution/`](../scripts/distribution/)，保留根 Swift package 和两个原生目标。Linux、Windows 和 macOS 分别构建并测试 `xdremux-cli` 与 `xdremux-infer`。可移植检查建立的是 `portable-structural` 证据；macOS 原生框架检查与实机 Apple Photos 验收仍是独立证据级别。
+[`rust-cli-core.yml`](../.github/workflows/rust-cli-core.yml) 工作流在保留可移植 Rust 核心与 `xdremux-infer` 测试的同时，分别构建并测试 macOS（`xcode-27` 上的 `arm64`）、Linux（`ubuntu-latest` 上的 `x86_64`）和 Windows（`windows-latest` 上的 `x86_64`）可迁移压缩包。专用的 [`release.yml`](../.github/workflows/release.yml) 工作流复用 [`scripts/distribution/`](../scripts/distribution/) 脚本生成带版本号的归档，并创建或更新 GitHub Draft Release。可移植检查建立的是 `portable-structural` 证据；macOS 原生框架检查与实机 Apple Photos 验收仍是独立证据级别。
 
-产品包包含：
+每个压缩包包含：
 
-- Rust CLI 和 Apple 适配器。
-- 以校验和固定的原生依赖、依赖源码归档和许可文本。
-- 使用相对加载路径并带有临时签名的必需动态库。
+- Rust CLI 可执行文件（macOS 包另含 `libexec/xdremux-apple-adapter`）。
+- 以校验和固定的原生 HEVC/SharpYUV 库（`libde265`、8/10/12-bit `x265`、`libwebp` 与关闭动态插件加载的 `libheif`）、对应上游源码归档（`share/sources/`）以及项目、Rust 依赖和原生依赖许可文本（`share/licenses/`、`CORRESPONDING_SOURCE.md`）。
+- 经审计的自包含动态链接闭环：macOS 采用 `@loader_path` Mach-O 重定位与临时签名；Linux 采用 `$ORIGIN` ELF 重定位并经 `readelf` 审计；Windows 采用静态 CRT 与同级 DLL，并经 PE32+ 导入表解析器审计。
 
-上传前，CI 在检出目录之外解包。它使用 `env -i` 和仅含系统目录的 `PATH` 启动包内程序。检查会转换真实 Samsung HEIF Motion Photo 和 OPPO ProXDR 样本，验证 Live Photo 文件对及 HDR 输出，确认输入未被修改，并拒绝再次写入已有文件对。
+上传前，CI 在检出目录之外解包，并在仅含系统目录的隔离环境中启动包内程序。检查会转换真实 Samsung HEIF Motion Photo 和 OPPO ProXDR 样本，验证 Live Photo 文件对及 HDR 输出，确认输入未被修改，并拒绝再次写入已有文件对。
 
-dyld 日志必须显示使用包内 libheif，不得显示从包外加载的非系统库。可移植打包检查命令为：
+macOS 通过 `DYLD_PRINT_LIBRARIES`、Linux 通过 `LD_DEBUG=libs` 验证包内 `libheif` 实际被加载，且没有从包外加载任何非系统库。可移植打包单元测试命令为：
 
 ```bash
-python3 -m unittest tests.test_macos_distribution
+python3 -m unittest tests.test_macos_distribution tests.test_cross_platform_distribution
 ```
 
-产品包检查只证明被测 arm64/macOS 27 主机上的可移植转换行为。Photographic Styles、Texture Styles 和 Cinematic 仍需要各自的框架、运行时、硬件和原生验收证据。
+产品包冒烟检查只证明被测主机上的可移植转换行为。Photographic Styles、Texture Styles、Portrait 和 Cinematic 仍需要 macOS 27 以及各自的框架、运行时、硬件和原生验收证据。
 
-仓库不构建 Intel 产品包。个别 API 早于 macOS 27 引入，并不降低完整产品或私有 SPI 的支持要求。归档对固定暂存字节统一时间戳和所有者信息，但不据此声称编译器级构建可复现。产品包是带临时签名的 CI 产物，不是经过公证的发行版。
+仓库不构建 Intel macOS 产品包。个别 API 早于 macOS 27 引入，并不降低完整 macOS 产品或私有 SPI 的支持要求。归档对固定暂存字节统一时间戳和所有者信息，但不据此声称编译器级构建可复现。macOS 二进制仅有 ad-hoc 签名（无 Developer ID 签名与公证），Windows 二进制未签名。
 
 ## 安装 Python 研究工具
 

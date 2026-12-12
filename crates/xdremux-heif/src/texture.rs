@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{HeifError, Result};
+use crate::graph::{invalid, AUXC, AUXL, CDSC, DIMG, MIME, URI};
 use xdremux_format::exif::read_item_payload;
 use xdremux_format::isobmff::{
     make_box, make_full_box, make_iinf_box, make_iloc_box, make_ipma_box, make_iref_box,
@@ -12,12 +13,6 @@ use xdremux_format::isobmff::{
 use xdremux_format::{Cursor, Endian, FourCC};
 
 pub const TEXTURE_METADATA_URI: &str = "tag:apple.com,2026:photo:metadata:texture_styles";
-const AUXC: FourCC = FourCC::new(*b"auxC");
-const AUXL: FourCC = FourCC::new(*b"auxl");
-const CDSC: FourCC = FourCC::new(*b"cdsc");
-const DIMG: FourCC = FourCC::new(*b"dimg");
-const URI: FourCC = FourCC::new(*b"uri ");
-const MIME: FourCC = FourCC::new(*b"mime");
 const APPLE_MAKERNOTE_PREFIX: &[u8] = b"Apple iOS\0\0\x01";
 const APPLE_IMAGE_PROCESSING_FLAGS_TAG: u16 = 0x0019;
 const TIFF_TYPE_LONG: u16 = 4;
@@ -43,11 +38,6 @@ pub struct PortableTextureStyleMask<'a> {
     pub matte_heif: &'a [u8],
     pub instance_reference_key: Option<&'a str>,
 }
-
-fn invalid(message: impl Into<String>) -> HeifError {
-    HeifError::invalid(message)
-}
-
 #[derive(Debug, Clone, Copy)]
 struct MakerNoteEntry {
     field_type: u16,

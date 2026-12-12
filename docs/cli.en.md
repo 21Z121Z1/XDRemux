@@ -19,7 +19,7 @@ The Swift package provides the Apple adapter. Python tools support research and 
 | `validate` | Supported ISO HDR HEIF, Apple Portrait HEIF, Styles/Texture HEIF, a Live Photo member, or a PVT directory. No conversion. |
 | `models` | Inspect (`list`) or verify (`verify`) local portable ONNX model manifests (`models.json`) and `xdremux-infer` readiness. No conversion or downloads. |
 | `reconstruct-styles` | Reconstruct relative scene HDR from embedded Apple Styles data while preserving SDR (macOS). |
-| `hdr-look` | Generate HDR HEIC photos from original Styles photos or folders (macOS). |
+| `hdr-look` | Render HDR stills and Apple Live Photos with De-LTM or the original look. |
 
 ```bash
 xdremux --help
@@ -31,26 +31,48 @@ The option definitions are in [the CLI source](../crates/xdremux-cli/src/lib.rs)
 ## `hdr-look`
 
 ```bash
-xdremux hdr-look '/path/to/photo.HEIC'
-xdremux hdr-look '/path/to/folder' --recursive --output-dir '/path/to/results'
+xdremux hdr-look capture.HEIC capture.MOV --live-photo-output pvt --output-dir results
+xdremux hdr-look /path/to/folder --recursive --output-dir results
+xdremux hdr-look capture.HEIC --no-de-ltm --hdr-upconvert --output-dir native-look
 ```
 
-Accepts multiple photo or folder paths. The default uses original pixels and
-8× headroom; `--headroom` accepts 2, 4 or 8. A new `HDR-Look-<id>` directory
-beside the first input is used unless `--output-dir` is supplied. The output
-contains only `.hdr-look.heic` photos, with path-derived suffixes to avoid
-same-name collisions. No report, manifest or EXR sidecar is retained. Results
-and failures are displayed in the terminal; `--json` emits them to stdout.
-`--dry-run` lists inputs and destinations without native calls or file writes.
+Both `--de-ltm` and `--hdr-upconvert` default to enabled.
 
-Originals and existing destinations are preserved. Folder discovery skips
-symlinks and generated HDR-look files. A failed photo does not stop the batch;
-any failure produces a nonzero exit status. Requires supported embedded Styles
-data, Apple Silicon and macOS 27 or newer. Missing data fails explicitly.
+- **De-LTM** renders stills from the embedded Photographic Styles resources.
+  Stills keep their compressed SDR primary and use an ISO 21496-1 RGB Gain
+  Map for HDR. Live Photo video uses unstyled color, a 203-nit diffuse white
+  and a 1000-nit shoulder.
+- **Original look** with `--no-de-ltm --hdr-upconvert` copies a still with a valid
+  ISO or Apple HDR Gain Map byte for byte. Live Photo video keeps its styled
+  color and diffuse tone mapping. Its gain follows the paired still's own gain
+  at each object point, measured against the video's physical scene luminance,
+  so a sunlit diffuse surface stays diffuse and only the still's highlights
+  brighten.
 
-See [Styles HDR reconstruction](styles-reconstruction.en.md) for algorithm and
-native-readback limits. The separate research command below retains its full
-intermediate outputs.
+De-LTM produces the same result with either upconvert setting. Disabling both
+options exits with usage status 2. De-LTM and Live Photo HLG require Apple
+silicon, macOS 27 or newer, and the Apple adapter. Missing LinearThumbnail or
+required Styles data fails the item. The original-look mode requires a valid
+still Gain Map.
+
+Live Photo video uses Main 10 HEVC with BT.2020 HLG at the source coded size
+and presentation timestamps, encoded with frame reordering at the clip's own
+frame rate. The target video bitrate is 2.2 times the source rate, bounded to
+28–60 Mb/s. The source aperture, display matrix, companion tracks, and pairing
+identifier travel with the output. `--live-photo-output pair` creates sibling
+HEIC and MOV files by default. `pvt` publishes a package. Standalone photos
+produce a single HEIC in either setting.
+
+Directory discovery visits HEIC/HEIF files and their MOV companions.
+`--recursive` includes subdirectories and skips symlinks, PVT packages, and
+generated outputs. `--max-edge` caps the still's De-LTM Gain Map long edge.
+The default value of 0 uses half the coded primary size. Without
+`--output-dir`, XDRemux creates an `HDR-Look-<id>` directory beside the first
+input. Output publication preserves source files and existing destinations.
+
+`--dry-run` emits a JSON plan without writing files or invoking the adapter.
+`--json` emits a batch receipt, including the movie frame count, still anchor, and bitrate facts
+for successful Live Photos. The batch continues after an item fails.
 
 ## `reconstruct-styles`
 
@@ -225,7 +247,7 @@ PVT selection affects Motion Photo items only. A mixed batch retains normal HDR 
 
 Reuse requires matching source provenance and the requested container. An old flat pair or an unrelated valid package cannot satisfy a PVT request. Existing PVT packages and their members are not input assets for `convert`, `batch`, or `categorize`.
 
-Directory discovery skips PVT directories. Output and checkpoint writers reject destinations inside an existing package, including paths through aliases. The app exposes the same choice and delegates creation to Rust. Structural validity alone does not permit the app to adopt an existing package.
+Directory discovery skips PVT directories. Output and checkpoint writers reject destinations inside an existing package, including paths through aliases.
 
 Package generation and validation do not establish Photos import or dynamic wallpaper support. See [Live Photo integration](liblivephoto-integration.en.md).
 
@@ -313,7 +335,7 @@ xdremux categorize --input photo_dump/ --output-dir categorized/ --dry-run --jso
 
 The command copies assets into folders by asset type and primary capture mode. A validated Live Photo still and MOV are one asset. Explicit symbolic-link inputs are rejected. Directory discovery skips symbolic links and PVT directories.
 
-The JSON preview includes a `plan_id`. Supply it as `--require-plan ID` on the copy command with the same inputs and destination to reject a changed source, layout, or plan before copying. The App uses this check and invalidates the preview when its inputs or destination change.
+The JSON preview includes a `plan_id`. Supply it as `--require-plan ID` on the copy command with the same inputs and destination to reject a changed source, layout, or plan before copying.
 
 ## `inspect`
 

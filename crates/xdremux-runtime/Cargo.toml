@@ -1,6 +1,6 @@
 [package]
 name = "xdremux-runtime"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 
@@ -11,7 +11,7 @@ ruzstd = "=0.9.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 same-file = "=1.0.6"
-sha2 = "=0.11.2"
+sha2 = "=0.11.3"
 tempfile = "=3.27.0"
 quick-xml = "=0.42.0"
 uuid = { version = "=1.29.3", features = ["v4"] }
@@ -26,6 +26,8 @@ xdremux-metadata = { path = "../xdremux-metadata" }
 xdremux-motion-photo = { path = "../xdremux-motion-photo" }
 xdremux-source = { path = "../xdremux-source" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+half = "2.7"
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "=1.1.6", features = ["event", "fs", "process"] }
 

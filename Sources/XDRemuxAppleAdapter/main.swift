@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -29,6 +30,7 @@ private struct AdapterRequest: Decodable {
     let makerAppleIntegerDictionaries: [String: [String: Int64]]?
     let edgePreserveUpsample: EdgePreserveUpsampleRequest?
     let renderL8: RenderL8Request?
+    let portraitCarrierPath: String?
     let metadataSourcePath: String?
     let lossyQuality: Double?
     let primaryMetadataXMPPath: String?
@@ -48,6 +50,7 @@ private struct AdapterRequest: Decodable {
         case makerAppleIntegerDictionaries = "maker_apple_integer_dictionaries"
         case edgePreserveUpsample = "edge_preserve_upsample"
         case renderL8 = "render_l8"
+        case portraitCarrierPath = "portrait_carrier_path"
         case metadataSourcePath = "metadata_source_path"
         case lossyQuality = "lossy_quality"
         case primaryMetadataXMPPath = "primary_metadata_xmp_path"
@@ -645,7 +648,7 @@ private func imageIOEncodeSourceImage(
     inputPath: String,
     outputPath: String,
     lossyQuality: Double
-) throws {
+) {
     guard lossyQuality.isFinite, (0.0...1.0).contains(lossyQuality) else {
         fail("imageio-encode-source-image requires lossy_quality from 0 through 1")
     }
@@ -765,7 +768,7 @@ private func encodedResponse(for input: Data) throws -> Data {
         fail("XDRemux Apple adapter requires arm64 and macOS 27 or newer", status: 1)
     }
 
-    if ["styles-decode-reverse", "styles-encode-linear", "styles-readback", "styles-decode-matte"].contains(request.operation) {
+    if ["styles-decode-reverse", "styles-decode-deltm", "styles-encode-linear", "styles-readback", "styles-decode-matte", "styles-decode-linear-thumbnail", "live-styles-decode", "live-hlg-readback"].contains(request.operation) {
         let object = try JSONSerialization.jsonObject(with: input) as! [String: Any]
         var nativeError: NSError?
         guard let result = XDStylesPerform(object, &nativeError) else {
@@ -774,6 +777,14 @@ private func encodedResponse(for input: Data) throws -> Data {
         var encoded = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
         encoded.append(0x0A)
         return encoded
+    }
+
+    if request.operation == "live-hlg-encode" {
+        guard let input = request.inputPath, let output = request.outputPath else {
+            fail("live-hlg-encode requires input_path and output_path")
+        }
+        try encodeLivePhotoHLG(manifestPath: input, outputPath: output)
+        return Data("{\"schema_version\":2}\n".utf8)
     }
 
     let response: AdapterResponse
@@ -938,6 +949,24 @@ private func encodedResponse(for input: Data) throws -> Data {
               let roles = request.roles, !roles.isEmpty else {
             fail("vision-semantic-mattes requires input_path, output_path, and roles")
         }
+        let carrierWork = DispatchGroup()
+        if let carrierPath = request.portraitCarrierPath {
+            guard !carrierPath.isEmpty, let quality = request.lossyQuality else {
+                fail("portrait_carrier_path requires an output path and lossy_quality")
+            }
+            // The source JPEG is immutable. ImageIO creates its own source
+            // and destination while Vision reads the same photo.
+            DispatchQueue.global(qos: .userInitiated).async(group: carrierWork) {
+                autoreleasepool {
+                    imageIOEncodeSourceImage(
+                        inputPath: inputPath,
+                        outputPath: carrierPath,
+                        lossyQuality: quality
+                    )
+                }
+            }
+        }
+        defer { carrierWork.wait() }
         response = AdapterResponse(
             schemaVersion: schemaVersion,
             capabilities: nil,
@@ -1039,7 +1068,7 @@ private func encodedResponse(for input: Data) throws -> Data {
               let lossyQuality = request.lossyQuality else {
             fail("imageio-encode-source-image requires input_path, output_path, and lossy_quality")
         }
-        try imageIOEncodeSourceImage(
+        imageIOEncodeSourceImage(
             inputPath: inputPath,
             outputPath: outputPath,
             lossyQuality: lossyQuality
@@ -1100,6 +1129,18 @@ private func encodedResponse(for input: Data) throws -> Data {
                 gainMapAsRgb: gainMapAsRgb
             )
         )
+    case "imageio-read-legacy-gain-map":
+        guard let inputPath = request.inputPath, !inputPath.isEmpty else {
+            fail("imageio-read-legacy-gain-map requires input_path")
+        }
+        let facts = try readLegacyAppleGainMap(inputPath: inputPath)
+        var encoded = try JSONSerialization.data(withJSONObject: [
+            "schema_version": schemaVersion,
+            "width": facts.width, "height": facts.height,
+            "byte_count": facts.bytes, "headroom": facts.headroom,
+        ])
+        encoded.append(0x0A)
+        return encoded
     case "imageio-read-system-hdr":
         guard let inputPath = request.inputPath, !inputPath.isEmpty,
               let configuration = request.systemHeifHdr else {

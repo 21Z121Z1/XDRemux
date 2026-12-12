@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "scope": "Canonical Rust product, Apple adapter, native consumers, app, and repository contracts",
+  "scope": "Canonical Rust product, Apple adapter, native consumers, and repository contracts",
   "checks": [
     {
       "name": "rust-workspace-lock",
@@ -103,7 +103,7 @@
       "command": [
         "bash",
         "-c",
-        "set -euo pipefail\nswift scripts/apple/read_oriented_heif_imageio.swift \\\n  artifacts/product-integration/orientation/oriented-gain-map.heic \\\n  artifacts/product-integration/orientation/expected.json \\\n  | tee artifacts/product-integration/orientation/imageio.json"
+        "set -euo pipefail\n# A preceding unrelated test failure must not prevent independent native evidence.\nexport XDREMUX_ORIENTATION_OUTPUT=\"$PWD/artifacts/product-integration/orientation\"\nif [[ ! -s \"$XDREMUX_ORIENTATION_OUTPUT/oriented-gain-map.heic\" || ! -s \"$XDREMUX_ORIENTATION_OUTPUT/expected.json\" ]]; then\n  cargo test --locked -p xdremux-codec --test orientation_roundtrip rotated_gain_map_matches_primary_coded_orientation_after_libheif_transform -- --exact\nfi\ntest -s \"$XDREMUX_ORIENTATION_OUTPUT/oriented-gain-map.heic\"\ntest -s \"$XDREMUX_ORIENTATION_OUTPUT/expected.json\"\nswift scripts/apple/read_oriented_heif_imageio.swift \\\n  artifacts/product-integration/orientation/oriented-gain-map.heic \\\n  artifacts/product-integration/orientation/expected.json \\\n  | tee artifacts/product-integration/orientation/imageio.json"
       ],
       "timeout_seconds": 600
     },

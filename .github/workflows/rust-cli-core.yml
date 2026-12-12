@@ -10,7 +10,9 @@ on:
       - "Sources/**"
       - "scripts/distribution/**"
       - "tests/test_macos_distribution.py"
+      - "tests/test_cross_platform_distribution.py"
       - "crates/xdremux-classification/**"
+      - "crates/test_support/**"
       - "crates/xdremux-cli/**"
       - "crates/xdremux-infer/**"
       - "crates/xdremux-runtime/**"
@@ -24,6 +26,8 @@ on:
       - "crates/xdremux-format/**"
       - "crates/xdremux-container/**"
       - "crates/xdremux-motion-photo/**"
+      - ".github/actions/setup-rust-ci/**"
+      - "scripts/ci/rust/**"
       - ".github/workflows/rust-cli-core.yml"
   pull_request:
     paths:
@@ -33,7 +37,9 @@ on:
       - "Sources/**"
       - "scripts/distribution/**"
       - "tests/test_macos_distribution.py"
+      - "tests/test_cross_platform_distribution.py"
       - "crates/xdremux-classification/**"
+      - "crates/test_support/**"
       - "crates/xdremux-cli/**"
       - "crates/xdremux-infer/**"
       - "crates/xdremux-runtime/**"
@@ -47,9 +53,24 @@ on:
       - "crates/xdremux-format/**"
       - "crates/xdremux-container/**"
       - "crates/xdremux-motion-photo/**"
+      - ".github/actions/setup-rust-ci/**"
+      - "scripts/ci/rust/**"
       - ".github/workflows/rust-cli-core.yml"
 
   workflow_dispatch:
+    inputs:
+      target:
+        description: Portability platform or package check to run
+        type: choice
+        default: all
+        options:
+          - all
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+          - linux-package
+          - windows-package
+          - macos-package
 
 permissions:
   contents: read
@@ -61,10 +82,17 @@ concurrency:
 jobs:
   portable-cli:
     name: portable-cli (${{ matrix.os }})
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      !contains(fromJSON('["linux-package", "windows-package", "macos-package"]'), inputs.target)
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: >-
+          ${{ (inputs.target == 'ubuntu-latest' && fromJSON('["ubuntu-latest"]')) ||
+              (inputs.target == 'macos-latest' && fromJSON('["macos-latest"]')) ||
+              (inputs.target == 'windows-latest' && fromJSON('["windows-latest"]')) ||
+              fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -92,19 +120,44 @@ jobs:
           brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
 
+      - name: Configure the vcpkg binary cache
+        if: runner.os == 'Windows'
+        id: vcpkg-cache
+        shell: pwsh
+        run: |
+          $cache = Join-Path $env:RUNNER_TEMP xdremux-vcpkg-archives
+          New-Item -ItemType Directory -Force -Path $cache | Out-Null
+          $baseline = Join-Path $env:VCPKG_INSTALLATION_ROOT 'versions\baseline.json'
+          if (-not (Test-Path -LiteralPath $baseline)) { return }
+          $ports = (Get-FileHash -Algorithm SHA256 -LiteralPath $baseline).Hash
+          "VCPKG_BINARY_SOURCES=clear;files,$cache,readwrite" >> $env:GITHUB_ENV
+          "XDREMUX_VCPKG_PORTS=$ports" >> $env:GITHUB_ENV
+          "ports=$ports" >> $env:GITHUB_OUTPUT
+          "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
+
+      - name: Restore vcpkg dependency archives
+        if: runner.os == 'Windows' && steps.vcpkg-cache.outputs.ports != ''
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/xdremux-vcpkg-archives
+          key: v1-vcpkg-libheif-hevc-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-md-${{ steps.vcpkg-cache.outputs.image }}-${{ steps.vcpkg-cache.outputs.ports }}
+          # vcpkg validates each archive against its own dependency ABI hash.
+          restore-keys: v1-vcpkg-libheif-hevc-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-md-
+
       - name: Install libheif + HEVC on Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $triplet = "x64-windows-static-md"
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "libheif[hevc]:$triplet"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "VCPKG_DEFAULT_TRIPLET=$triplet" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "$env:VCPKG_INSTALLATION_ROOT\installed\$triplet\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: ./.github/actions/setup-rust-ci
         with:
-          toolchain: stable
+          cache-group: system-hevc-debug
 
       - name: Build canonical Rust CLI and portable inference helper
         run: cargo build --locked -p xdremux-cli -p xdremux-infer
@@ -116,8 +169,207 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test --locked -p xdremux-codec portable::primary_heif::tests::encodes_exif_with_android_readable_identifier_without_changing_tiff
 
+  linux-package:
+    name: linux-package (x86_64)
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.target == 'all' || inputs.target == 'linux-package'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install build tools and check cross-platform packaging contracts
+        id: native-tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build nasm pkg-config patchelf ccache
+          printf 'image=%s\n' "${ImageVersion:-ubuntu}" >> "$GITHUB_OUTPUT"
+          python3 -m unittest tests.test_cross_platform_distribution -v
+      - name: Restore native compiler objects
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/xdremux-native-ccache
+          key: v1-native-ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-tools.outputs.image }}-${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/linux.py', 'scripts/distribution/common.py') }}
+          restore-keys: v1-native-ccache-${{ runner.os }}-${{ runner.arch }}-
+      - name: Build checksum-pinned native dependencies
+        shell: bash
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/xdremux-native-ccache
+          CCACHE_BASEDIR: ${{ runner.temp }}/xdremux-native
+          CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 256M
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/distribution-artifacts/evidence"
+          python3 scripts/distribution/linux.py build-native --arch x86_64 \
+            --work "$RUNNER_TEMP/xdremux-native" \
+            2>&1 | tee "$RUNNER_TEMP/distribution-artifacts/evidence/native-build.log"
+          ccache --show-stats | tee -a "$RUNNER_TEMP/distribution-artifacts/evidence/native-build.log"
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          cache-group: pinned-hevc-release
+          native-provider: pinned
+          native-manifest: ${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/linux.py', 'scripts/distribution/common.py') }}
+      - name: Build and archive the current Linux x86_64 Rust CLI package
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PKG_CONFIG_PATH="$RUNNER_TEMP/xdremux-native/prefix/lib/pkgconfig"
+          export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
+          cargo build --locked --release --target x86_64-unknown-linux-gnu -p xdremux-cli
+          package="$RUNNER_TEMP/staging/XDRemux-linux-x86_64"
+          python3 scripts/distribution/linux.py stage \
+            --cli target/x86_64-unknown-linux-gnu/release/xdremux \
+            --native "$RUNNER_TEMP/xdremux-native" --output "$package" \
+            --arch x86_64 --head "$EXPECTED_HEAD"
+          python3 scripts/distribution/linux.py archive --package "$package" \
+            --output "$RUNNER_TEMP/distribution-artifacts/XDRemux-linux-x86_64.tar.gz" \
+            --epoch "$(git show -s --format=%ct HEAD)"
+          cp "$RUNNER_TEMP/staging/XDRemux-linux-x86_64-linkage.json" "$RUNNER_TEMP/distribution-artifacts/evidence/"
+          cp "$RUNNER_TEMP/xdremux-native/build/libheif/CMakeCache.txt" "$RUNNER_TEMP/distribution-artifacts/evidence/libheif-cmake-cache.txt"
+      - name: Run the extracted Linux package outside the checkout with only system environment
+        shell: bash
+        run: |
+          python3 scripts/distribution/linux.py smoke \
+            --archive "$RUNNER_TEMP/distribution-artifacts/XDRemux-linux-x86_64.tar.gz" \
+            --fixtures "$GITHUB_WORKSPACE/fixtures" --arch x86_64 \
+            --expected-head "$EXPECTED_HEAD" \
+            --output "$RUNNER_TEMP/distribution-artifacts/evidence/relocated"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: XDRemux-linux-x86_64
+          path: ${{ runner.temp }}/distribution-artifacts/
+          retention-days: 14
+          if-no-files-found: error
+
+  windows-package:
+    name: windows-package (x86_64)
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.target == 'all' || inputs.target == 'windows-package'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install build tools and check cross-platform packaging contracts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install -y --no-progress ninja
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install -y --no-progress nasm
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($dir in @("C:\Program Files\NASM", "C:\ProgramData\chocolatey\bin")) {
+            if (Test-Path -LiteralPath $dir) {
+              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              $env:PATH = "$dir;$env:PATH"
+            }
+          }
+          python -m unittest tests.test_cross_platform_distribution -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build checksum-pinned native dependencies with MSVC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ x64 build tools not found" }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "`"$vcvars`" && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') {
+              [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process')
+            }
+          }
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\distribution-artifacts\evidence" | Out-Null
+          python scripts/distribution/windows.py build-native --arch x86_64 `
+            --work "$env:RUNNER_TEMP\xdremux-native" 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\distribution-artifacts\evidence\native-build.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          cache-group: pinned-hevc-release
+          native-provider: pinned
+          native-manifest: ${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/windows.py', 'scripts/distribution/common.py') }}
+      - name: Build and archive the current Windows x86_64 Rust CLI package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nativeLib = ("$env:RUNNER_TEMP\xdremux-native\prefix\lib") -replace '\\', '/'
+          $cargoConfig = "$env:RUNNER_TEMP\heif-links.toml"
+          @(
+            '[target.x86_64-pc-windows-msvc.heif]'
+            "rustc-link-search = [`"native=$nativeLib`"]"
+            'rustc-link-lib = ["heif"]'
+          ) | Set-Content -Path $cargoConfig -Encoding utf8
+          $env:RUSTFLAGS = "-C target-feature=+crt-static"
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p xdremux-cli --config $cargoConfig
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $package = "$env:RUNNER_TEMP\staging\XDRemux-windows-x86_64"
+          $epoch = (git show -s --format=%ct HEAD).Trim()
+          python scripts/distribution/windows.py stage `
+            --cli target/x86_64-pc-windows-msvc/release/xdremux.exe `
+            --native "$env:RUNNER_TEMP\xdremux-native" --output $package `
+            --arch x86_64 --head "$env:EXPECTED_HEAD"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/distribution/windows.py archive --package $package `
+            --output "$env:RUNNER_TEMP\distribution-artifacts\XDRemux-windows-x86_64.zip" `
+            --epoch $epoch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$env:RUNNER_TEMP\staging\XDRemux-windows-x86_64-linkage.json" "$env:RUNNER_TEMP\distribution-artifacts\evidence\"
+          Copy-Item "$env:RUNNER_TEMP\xdremux-native\build\libheif\CMakeCache.txt" "$env:RUNNER_TEMP\distribution-artifacts\evidence\libheif-cmake-cache.txt"
+      - name: Run the extracted Windows package outside the checkout with only system environment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/distribution/windows.py smoke `
+            --archive "$env:RUNNER_TEMP\distribution-artifacts\XDRemux-windows-x86_64.zip" `
+            --fixtures "$env:GITHUB_WORKSPACE\fixtures" --arch x86_64 `
+            --expected-head "$env:EXPECTED_HEAD" `
+            --output "$env:RUNNER_TEMP\distribution-artifacts\evidence\relocated"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: XDRemux-windows-x86_64
+          path: ${{ runner.temp }}/distribution-artifacts/
+          retention-days: 14
+          if-no-files-found: error
+
   macos-package:
     name: macos-package (arm64)
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.target == 'all' || inputs.target == 'macos-package'
     runs-on: xcode-27
     timeout-minutes: 120
     env:
@@ -134,22 +386,41 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          toolchain: stable
       - name: Install build tools and check portable packaging contracts
+        id: native-tools
         shell: bash
         run: |
-          brew install cmake ninja nasm pkgconf
+          brew install cmake ninja nasm pkgconf ccache
+          printf 'image=%s\n' "$ImageVersion" >> "$GITHUB_OUTPUT"
           python3 -m unittest tests.test_macos_distribution -v
+      - name: Restore native compiler objects
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/xdremux-native-ccache
+          key: v1-native-ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-tools.outputs.image }}-${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/build_native.py', 'scripts/distribution/common.py') }}
+          # ccache checks compiler content, compilation arguments and headers.
+          restore-keys: v1-native-ccache-${{ runner.os }}-${{ runner.arch }}-
       - name: Build checksum-pinned native dependencies
         shell: bash
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/xdremux-native-ccache
+          CCACHE_BASEDIR: ${{ runner.temp }}/xdremux-native
+          CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 256M
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/distribution-artifacts/evidence"
           python3 scripts/distribution/build_native.py --arch arm64 \
             --work "$RUNNER_TEMP/xdremux-native" \
             2>&1 | tee "$RUNNER_TEMP/distribution-artifacts/evidence/native-build.log"
+          ccache --show-stats | tee -a "$RUNNER_TEMP/distribution-artifacts/evidence/native-build.log"
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          cache-group: pinned-hevc-release
+          native-provider: pinned
+          native-manifest: ${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/build_native.py', 'scripts/distribution/common.py') }}
       - name: Build and archive the current Rust CLI and complete Apple adapter
         shell: bash
         run: |

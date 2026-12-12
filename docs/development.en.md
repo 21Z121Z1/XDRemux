@@ -62,29 +62,29 @@ A transport change must preserve engine and public CLI behavior. Use an in-proce
 
 Every helper invocation must have a time limit and must explicitly reap its child process. Keep diagnostics separate from machine-readable output. Check private Apple API compatibility at runtime. Do not call a private Objective-C selector through an ABI that its runtime signature does not support.
 
-## Build and verify the macOS package
+## Build and verify release packages
 
-The complete macOS product targets Apple silicon (`arm64`) and macOS 27 or newer. The app, Swift package, and product archive use a macOS 27.0 deployment target. The adapter rejects unsupported hosts before it reports capabilities.
+The complete macOS product targets Apple silicon (`arm64`) and macOS 27 or newer. The Swift package and macOS product archive use a macOS 27.0 deployment target. The adapter rejects unsupported hosts before it reports capabilities.
 
-The [`rust-cli-core.yml`](../.github/workflows/rust-cli-core.yml) workflow builds one arm64 product package on the `xcode-27` runner. It uses [`scripts/distribution/`](../scripts/distribution/) and retains the root Swift package and both native targets. Separate Rust core jobs build and test `xdremux-cli` and `xdremux-infer` on Linux, Windows, and macOS. Portable checks establish `portable-structural` evidence; native Apple framework checks and real-device Photos acceptance remain distinct evidence classes.
+The [`rust-cli-core.yml`](../.github/workflows/rust-cli-core.yml) workflow builds and tests relocatable packages for macOS (`arm64` on `xcode-27`), Linux (`x86_64` on `ubuntu-latest`), and Windows (`x86_64` on `windows-latest`), alongside portable Rust core and `xdremux-infer` tests. The dedicated [`release.yml`](../.github/workflows/release.yml) workflow uses the same [`scripts/distribution/`](../scripts/distribution/) entry points to produce verified versioned archives and create or update a GitHub Draft Release. Portable checks establish `portable-structural` evidence; native Apple framework checks and real-device Photos acceptance remain distinct evidence classes.
 
-The package includes:
+Each package includes:
 
-- The Rust CLI and the Apple adapter.
-- Checksum-pinned native dependencies, their source archives, and their license notices.
-- The required dynamic libraries, with loader-relative paths and ad-hoc signatures.
+- The Rust CLI binary (plus `libexec/xdremux-apple-adapter` in the macOS package).
+- Checksum-pinned native HEVC/SharpYUV libraries (`libde265`, 8/10/12-bit `x265`, `libwebp`, `libheif` with plugin loading disabled), their upstream source archives (`share/sources/`), and project, Rust, and native license notices (`share/licenses/`, `CORRESPONDING_SOURCE.md`).
+- Audited self-contained dynamic linkage: `@loader_path` Mach-O relocation with ad-hoc signatures on macOS, `$ORIGIN` ELF relocation audited with `readelf` on Linux, and static-CRT binaries with co-located DLLs audited with a PE32+ import parser on Windows.
 
-Before upload, CI extracts the archive outside the checkout. It launches the packaged programs with `env -i` and a `PATH` that contains only system directories. The check converts a real Samsung HEIF Motion Photo and an OPPO ProXDR fixture. It validates the Live Photo pair and the HDR output, checks input preservation, and rejects a second write to the existing pair.
+Before upload, CI extracts each archive outside the checkout with a clean system-only environment. It converts a real Samsung HEIF Motion Photo and an OPPO ProXDR fixture, validates the Live Photo pair and HDR output, checks input preservation, and rejects a second write to the existing pair.
 
-The dyld log must identify the bundled libheif. It must not show a non-system library loaded from outside the package. Run the portable packaging tests with:
+macOS checks `DYLD_PRINT_LIBRARIES` and Linux checks `LD_DEBUG=libs` to prove that bundled `libheif` loads from inside the package and no non-system library loads from outside it. Run the portable packaging unit tests with:
 
 ```bash
-python3 -m unittest tests.test_macos_distribution
+python3 -m unittest tests.test_macos_distribution tests.test_cross_platform_distribution
 ```
 
-The package check establishes portable conversion on the tested arm64/macOS 27 host. Photographic Styles, Texture Styles, and Cinematic require their own framework, runtime, hardware, and native acceptance evidence.
+The package smoke tests establish portable conversion on the tested hosts. Photographic Styles, Texture Styles, Portrait, and Cinematic require macOS 27 and their own framework, runtime, hardware, and native acceptance evidence.
 
-No Intel product package is built. An API introduced before macOS 27 does not lower the complete product or private-SPI support requirement. Archive timestamps and owners are normalized for fixed staged bytes. This does not establish compiler-level reproducibility. The packages are CI artifacts with ad-hoc signatures, not notarized releases.
+No Intel macOS package is built. An API introduced before macOS 27 does not lower the complete macOS product or private-SPI support requirement. Archive timestamps and owners are normalized for fixed staged bytes; this does not establish compiler-level reproducibility. macOS binaries carry ad-hoc signatures only (not Developer ID or notarized), and Windows binaries are unsigned.
 
 ## Install Python research tools
 

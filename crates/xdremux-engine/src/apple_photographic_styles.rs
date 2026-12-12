@@ -731,6 +731,10 @@ pub fn apple_style_polynomial_basis(
     ])
 }
 
+fn huber_weight(threshold: f64, residual: f64) -> f64 {
+    (threshold / threshold.max(residual.abs())).min(1.0)
+}
+
 /// Fit the bounded global quadratic style transform used to initialize the
 /// constrained solver.
 ///
@@ -796,8 +800,7 @@ pub fn apple_style_fit_global_polynomial(
                     })
                     .sum::<f64>();
                 let residual = observed - predicted;
-                let huber_threshold = 4.0_f64 / 255.0;
-                let mut weight = (huber_threshold / huber_threshold.max(residual.abs())).min(1.0);
+                let mut weight = huber_weight(4.0 / 255.0, residual);
                 if source_value <= 2.0 || source_value >= 253.0 {
                     weight *= 0.25;
                 }
@@ -991,7 +994,7 @@ pub fn apple_style_solve_refinement_update(
         for channel in 0..3 {
             let sample = pixel * 3 + channel;
             let residual = f64::from(target_rgb[sample] - current_rgb[sample]);
-            let huber_weight = (12.0 / 12.0_f64.max(residual.abs())).min(1.0);
+            let huber_weight = huber_weight(12.0, residual);
             sample_count += 1;
             for row in 0..count {
                 let row_value = f64::from(jacobian.derivative(row, sample_ordinal));
@@ -1259,7 +1262,8 @@ pub struct AppleStyleDistribution {
 pub fn apple_style_distribution(values: &[f32]) -> AppleStyleDistribution {
     let mut sorted = values
         .iter()
-        .filter_map(|value| value.is_finite().then_some(f64::from(*value)))
+        .copied()
+        .filter(|value| value.is_finite())
         .collect::<Vec<_>>();
     if sorted.is_empty() {
         return AppleStyleDistribution {
@@ -1274,29 +1278,55 @@ pub fn apple_style_distribution(values: &[f32]) -> AppleStyleDistribution {
             white_point: 0.0,
         };
     }
-    sorted.sort_by(f64::total_cmp);
-    let percentile = |percent: f64| {
-        let position = (percent.clamp(0.0, 100.0) / 100.0) * (sorted.len() - 1) as f64;
+    let positions = [0.5, 2.0, 10.0, 25.0, 50.0, 75.0, 95.0, 98.0, 99.5]
+        .map(|percent| (percent / 100.0) * (sorted.len() - 1) as f64);
+    let mut ranks: [usize; 18] = std::array::from_fn(|i| {
+        let position = positions[i / 2];
+        if i % 2 == 0 {
+            position.floor() as usize
+        } else {
+            position.ceil() as usize
+        }
+    });
+    ranks.sort_unstable();
+    // A finite f32 and its exact f64 widening have the same total order.
+    // Partition only at the required ranks and keep interpolation in f64.
+    partition_percentile_ranks(&mut sorted, 0, &ranks);
+    let percentile = |position: f64| {
         let lower = position.floor() as usize;
         let upper = position.ceil() as usize;
+        let lower_value = f64::from(sorted[lower]);
         if lower == upper {
-            sorted[lower]
+            lower_value
         } else {
             let fraction = position - lower as f64;
-            sorted[lower] * (1.0 - fraction) + sorted[upper] * fraction
+            lower_value * (1.0 - fraction) + f64::from(sorted[upper]) * fraction
         }
     };
+    let [black_point, p02, p10, p25, p50, p75, high_key, p98, white_point] =
+        positions.map(percentile);
     AppleStyleDistribution {
-        black_point: percentile(0.5),
-        high_key: percentile(95.0),
-        p02: percentile(2.0),
-        p10: percentile(10.0),
-        p25: percentile(25.0),
-        p50: percentile(50.0),
-        p75: percentile(75.0),
-        p98: percentile(98.0),
-        white_point: percentile(99.5),
+        black_point,
+        high_key,
+        p02,
+        p10,
+        p25,
+        p50,
+        p75,
+        p98,
+        white_point,
     }
+}
+
+fn partition_percentile_ranks(values: &mut [f32], offset: usize, ranks: &[usize]) {
+    let Some(&rank) = ranks.get(ranks.len() / 2) else {
+        return;
+    };
+    let (lower, _, upper) = values.select_nth_unstable_by(rank - offset, f32::total_cmp);
+    let lower_count = ranks.partition_point(|value| *value < rank);
+    let upper_start = ranks.partition_point(|value| *value <= rank);
+    partition_percentile_ranks(lower, offset, &ranks[..lower_count]);
+    partition_percentile_ranks(upper, rank + 1, &ranks[upper_start..]);
 }
 
 /// The fixed statistics dictionary consumed by the Apple style property-list
@@ -2442,6 +2472,44 @@ mod tests {
         assert!((distribution.high_key - 2.85).abs() < 1e-12);
         assert_eq!(distribution.p50, 1.5);
         assert!((distribution.white_point - 2.985).abs() < 1e-12);
+    }
+
+    #[test]
+    fn selected_percentiles_match_full_sort_bit_for_bit() {
+        for count in [1, 2, 3, 10, 201, 12_345] {
+            let mut input = vec![-0.0, 0.0, f32::INFINITY, f32::NAN];
+            input.extend((0..count).map(|i| ((i * 7411 % 3191) as f32 - 1595.0) / 127.0));
+            let mut sorted: Vec<_> = input
+                .iter()
+                .filter(|value| value.is_finite())
+                .map(|value| f64::from(*value))
+                .collect();
+            sorted.sort_by(f64::total_cmp);
+            let expected = [0.5, 2.0, 10.0, 25.0, 50.0, 75.0, 95.0, 98.0, 99.5].map(|percent| {
+                let position = (percent / 100.0) * (sorted.len() - 1) as f64;
+                let lower = position.floor() as usize;
+                let upper = position.ceil() as usize;
+                if lower == upper {
+                    sorted[lower]
+                } else {
+                    let fraction = position - lower as f64;
+                    sorted[lower] * (1.0 - fraction) + sorted[upper] * fraction
+                }
+            });
+            let result = apple_style_distribution(&input);
+            let actual = [
+                result.black_point,
+                result.p02,
+                result.p10,
+                result.p25,
+                result.p50,
+                result.p75,
+                result.high_key,
+                result.p98,
+                result.white_point,
+            ];
+            assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+        }
     }
 
     #[test]

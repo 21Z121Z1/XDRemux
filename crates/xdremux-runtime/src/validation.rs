@@ -708,7 +708,23 @@ fn validate_live_photo_pair(
     };
     let video_bytes = read_file(video, "Live Photo movie read")?;
 
-    let image_identifier = apple::read_still_identifier(&image_bytes)
+    let (image_identifier, presentation) = validate_apple_pair_bytes(&image_bytes, &video_bytes)?;
+    let still_time_seconds = presentation.seconds();
+
+    Ok(ValidationReport::LivePhoto(LivePhotoValidationReport {
+        input: input.to_path_buf(),
+        image: image.to_path_buf(),
+        video: video.to_path_buf(),
+        content_identifier: image_identifier,
+        still_time_seconds,
+    }))
+}
+
+pub(crate) fn validate_apple_pair_bytes(
+    image_bytes: &[u8],
+    video_bytes: &[u8],
+) -> Result<(String, xdremux_motion_photo::MediaTime)> {
+    let image_identifier = apple::read_still_identifier(image_bytes)
         .map_err(|error| RuntimeError::external("Live Photo still validation", error))?
         .ok_or_else(|| {
             RuntimeError::new(
@@ -716,7 +732,7 @@ fn validate_live_photo_pair(
                 "HEIC/HEIF is missing the Apple ContentIdentifier MakerNote",
             )
         })?;
-    let video_identifier = apple::read_movie_identifier(&video_bytes)
+    let video_identifier = apple::read_movie_identifier(video_bytes)
         .map_err(|error| RuntimeError::external("Live Photo movie validation", error))?
         .ok_or_else(|| {
             RuntimeError::new(
@@ -733,7 +749,7 @@ fn validate_live_photo_pair(
         ));
     }
 
-    let presentation = apple::read_presentation(&video_bytes)
+    let presentation = apple::read_presentation(video_bytes)
         .map_err(|error| RuntimeError::external("Live Photo still-time validation", error))?
         .ok_or_else(|| {
             RuntimeError::new(
@@ -741,23 +757,28 @@ fn validate_live_photo_pair(
                 "MOV is missing the still-image-time metadata sample",
             )
         })?;
-    MotionPhoto::parse(
+    match MotionPhoto::parse(
         Input::ApplePair {
-            still: &image_bytes,
-            movie: &video_bytes,
+            still: image_bytes,
+            movie: video_bytes,
         },
         ParseOptions::strict(),
-    )
-    .map_err(|error| RuntimeError::external("Live Photo pair validation", error))?;
-    let still_time_seconds = presentation.seconds();
-
-    Ok(ValidationReport::LivePhoto(LivePhotoValidationReport {
-        input: input.to_path_buf(),
-        image: image.to_path_buf(),
-        video: video.to_path_buf(),
-        content_identifier: image_identifier,
-        still_time_seconds,
-    }))
+    ) {
+        Ok(_) => {}
+        Err(xdremux_motion_photo::MotionPhotoReadError::InvalidStill)
+            if !image_bytes.starts_with(&[0xff, 0xd8]) =>
+        {
+            // Camera HEICs can carry many XMP items associated only with
+            // auxiliary images. Pairing needs the coded primary, Apple
+            // identifier and tracked presentation, independent of XMP export.
+            xdremux_heif::primary_coded_geometry(image_bytes)
+                .map_err(|e| RuntimeError::external("Live Photo HEIF primary validation", e))?;
+            xdremux_motion_photo::remux::track_summary(video_bytes)
+                .map_err(|e| RuntimeError::external("Live Photo MOV track validation", e))?;
+        }
+        Err(e) => return Err(RuntimeError::external("Live Photo pair validation", e)),
+    }
+    Ok((image_identifier, presentation))
 }
 
 fn companion_still_path(video: &Path) -> Result<PathBuf> {

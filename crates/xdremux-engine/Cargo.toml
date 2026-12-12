@@ -1,12 +1,12 @@
 [package]
 name = "xdremux-engine"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 half = "2.7"
-sha2 = "=0.11.2"
+sha2 = "=0.11.3"
 serde = { version = "1", features = ["derive"] }
 xdremux-format = { path = "../xdremux-format" }
 xdremux-metadata = { path = "../xdremux-metadata" }

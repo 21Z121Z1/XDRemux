@@ -1,9 +1,12 @@
 """Conservative interpretation of the owned simctl boot monitor's stdout."""
 import hashlib
+import json
+import os
 import re
+import subprocess
 
 
-def observe_boot_status(stdout, owned_udid):
+def _observe_boot_status_python(stdout, owned_udid):
     # simctl can exit zero after a terminal Data Migration Failed status.
     # This observed CLI format is not a readiness or Photos API guarantee.
     facts = {'state': 'blocked', 'owned_udid': owned_udid,
@@ -33,3 +36,15 @@ def observe_boot_status(stdout, owned_udid):
     elif status == '3' and terminal == 'YES':
         facts['reason'] = 'boot monitor reported Data Migration Failed (terminal status 3)'
     return facts
+
+
+def observe_boot_status(stdout, owned_udid):
+    reference = _observe_boot_status_python(stdout, owned_udid)
+    if helper := os.environ.get("XDREMUX_PVT_BOOT_STATUS"):
+        result = subprocess.run([helper, owned_udid], input=stdout,
+                                capture_output=True, check=True, timeout=30)
+        observed = json.loads(result.stdout)
+        if observed != reference:
+            raise ValueError(f"Rust/Python boot observation mismatch: {observed!r} != {reference!r}")
+        return observed
+    return reference

@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt;
 
@@ -327,67 +326,62 @@ fn ensure_same_geometry(left: &AppleL8Mask, right: &AppleL8Mask) -> Result<(), A
 
 /// Grayscale morphology maximum with a circular structuring element.
 ///
-/// Core Image documents `CIMorphologyMaximum` as a circular maximum filter.
-/// Each horizontal span is evaluated with a monotonic deque, keeping the
-/// implementation O(radius * pixels) without a new image-processing dependency.
+/// Each disk span can reuse the maximum of the narrower span. Growing by one
+/// pixel requires only three adjacent maxima and can be vectorized across a
+/// row. The same horizontal result contributes to both symmetric offsets.
 fn circular_maximum(pixels: &[u8], width: u32, height: u32, radius: f64) -> Vec<u8> {
     let width = usize::try_from(width).expect("validated u32 width fits usize");
     let height = usize::try_from(height).expect("validated u32 height fits usize");
+    let radius_squared = radius * radius;
+    let spans: Vec<_> = (0..=(radius.floor() as usize).min(height - 1))
+        .rev()
+        .map(|dy| {
+            let width = (radius_squared - (dy as f64) * (dy as f64))
+                .max(0.0)
+                .sqrt()
+                .floor() as usize;
+            (dy, width)
+        })
+        .collect();
     let mut output = vec![0_u8; pixels.len()];
     let mut horizontal = vec![0_u8; width];
-    let vertical_radius = radius.floor() as isize;
-    let radius_squared = radius * radius;
-
-    for dy in -vertical_radius..=vertical_radius {
-        let dy_squared = (dy as f64) * (dy as f64);
-        let horizontal_radius = (radius_squared - dy_squared).max(0.0).sqrt().floor() as usize;
-        for source_y in 0..height {
-            let output_y = source_y as isize - dy;
-            if !(0..height as isize).contains(&output_y) {
+    let mut expanded = vec![0_u8; width];
+    for (source_y, source) in pixels.chunks_exact(width).enumerate() {
+        horizontal.copy_from_slice(source);
+        let mut span_radius = 0;
+        for &(dy, horizontal_radius) in &spans {
+            let destination_rows = [
+                source_y.checked_sub(dy),
+                (dy != 0 && source_y + dy < height).then_some(source_y + dy),
+            ];
+            if destination_rows.iter().all(Option::is_none) {
                 continue;
             }
-            let row_start = source_y * width;
-            horizontal_maximum(
-                &pixels[row_start..row_start + width],
-                horizontal_radius,
-                &mut horizontal,
-            );
-            let output_start = usize::try_from(output_y).expect("bounded output row") * width;
-            for (destination, &value) in output[output_start..output_start + width]
-                .iter_mut()
-                .zip(&horizontal)
-            {
-                *destination = (*destination).max(value);
+            while span_radius < horizontal_radius.min(width - 1) {
+                expand_horizontal_maximum(&horizontal, &mut expanded);
+                std::mem::swap(&mut horizontal, &mut expanded);
+                span_radius += 1;
+            }
+            for output_y in destination_rows.into_iter().flatten() {
+                let start = output_y * width;
+                for (destination, &value) in
+                    output[start..start + width].iter_mut().zip(&horizontal)
+                {
+                    *destination = (*destination).max(value);
+                }
             }
         }
     }
     output
 }
 
-fn horizontal_maximum(row: &[u8], radius: usize, output: &mut [u8]) {
-    debug_assert_eq!(row.len(), output.len());
-    if row.is_empty() {
-        return;
+fn expand_horizontal_maximum(row: &[u8], output: &mut [u8]) {
+    let last = row.len() - 1;
+    output[0] = row[0].max(row[1]);
+    for (destination, window) in output[1..last].iter_mut().zip(row.windows(3)) {
+        *destination = window[0].max(window[1]).max(window[2]);
     }
-
-    let mut deque = VecDeque::with_capacity(radius.saturating_mul(2).saturating_add(1));
-    let mut next = 0_usize;
-    for (x, destination) in output.iter_mut().enumerate() {
-        let right = x.saturating_add(radius).min(row.len() - 1);
-        while next <= right {
-            while deque.back().is_some_and(|&index| row[index] <= row[next]) {
-                deque.pop_back();
-            }
-            deque.push_back(next);
-            next += 1;
-        }
-
-        let left = x.saturating_sub(radius);
-        while deque.front().is_some_and(|&index| index < left) {
-            deque.pop_front();
-        }
-        *destination = row[*deque.front().expect("non-empty morphology window")];
-    }
+    output[last] = row[last - 1].max(row[last]);
 }
 
 /// ImageIO observations about one ISO Gain Map auxiliary image.
@@ -656,6 +650,35 @@ mod tests {
         assert_eq!(dilated[index(7, 5, 3)], 255);
         assert_eq!(dilated[index(7, 4, 4)], 255);
         assert_eq!(dilated[index(7, 5, 5)], 0);
+    }
+
+    #[test]
+    fn morphology_matches_the_exact_disk_at_edges_and_fractional_radii() {
+        for (width, height) in [(1_usize, 7_usize), (8, 1), (19, 13)] {
+            let pixels: Vec<_> = (0..width * height)
+                .map(|i| ((i * 191 + i * i * 17) % 251) as u8)
+                .collect();
+            for radius in [0.0_f64, 1.0, 2.0, 3.875, 5.0, 21.5] {
+                let maximum = circular_maximum(&pixels, width as u32, height as u32, radius);
+                for (i, &actual) in maximum.iter().enumerate() {
+                    let expected = pixels
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| {
+                            let dx = (i % width).abs_diff(j % width) as f64;
+                            let dy = (i / width).abs_diff(j / width) as f64;
+                            dx * dx + dy * dy <= radius * radius
+                        })
+                        .map(|(_, &value)| value)
+                        .max()
+                        .unwrap();
+                    assert_eq!(
+                        actual, expected,
+                        "{width}x{height}, radius {radius}, pixel {i}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

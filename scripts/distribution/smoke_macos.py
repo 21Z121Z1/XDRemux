@@ -7,14 +7,24 @@ import json
 from pathlib import Path
 import platform
 import re
-import shutil
 import subprocess
 import tempfile
-from urllib.parse import urlsplit
 
 if __package__:
+    from .common import (
+        run_fixture_smoke_checks,
+        verify_archive_checksum,
+        verify_bundled_sources,
+        verify_license_payload,
+    )
     from .macos import MINIMUM_MACOS, PRODUCT_ARCH, audit, extract_archive, require_native_host, sha256, system_reference
 else:
+    from common import (
+        run_fixture_smoke_checks,
+        verify_archive_checksum,
+        verify_bundled_sources,
+        verify_license_payload,
+    )
     from macos import MINIMUM_MACOS, PRODUCT_ARCH, audit, extract_archive, require_native_host, sha256, system_reference
 
 
@@ -42,33 +52,6 @@ def loaded_libraries(stderr: str, package: Path, *, require_heif: bool = True) -
     return libraries
 
 
-def verify_license_payload(package: Path, manifest: dict, expected_head: str) -> dict:
-    notices = package / "share/licenses/xdremux"
-    for name in ("LICENSE", "LICENSING.md", "LICENSING.zh-CN.md"):
-        item = notices / name
-        if not item.is_file() or not item.stat().st_size:
-            raise ValueError(f"Missing XDRemux license notice: {name}")
-    if "GNU GENERAL PUBLIC LICENSE" not in (notices / "LICENSE").read_text():
-        raise ValueError("Missing GPLv3 legal text")
-    source_notice = (package / "CORRESPONDING_SOURCE.md").read_text()
-    if f"https://github.com/21Z121Z1/XDRemux/tree/{expected_head}" not in source_notice:
-        raise ValueError("Missing exact corresponding-source URL")
-    inventory = json.loads((package / "share/licenses/rust-dependencies.json").read_text())
-    dependencies = inventory["packages"]
-    if not dependencies or len(dependencies) != manifest["rust_dependencies"]:
-        raise ValueError("Incomplete resolved Rust dependency license inventory")
-    for dependency in dependencies:
-        names = dependency["notices"]
-        if not names:
-            raise ValueError(f"Missing Rust dependency license: {dependency['name']}")
-        for notice in names:
-            item = package / "share/licenses/rust" / f"{dependency['name']}-{dependency['version']}" / notice["file"]
-            if not item.is_file() or sha256(item) != notice["sha256"]:
-                raise ValueError(f"Rust dependency license mismatch: {item}")
-    return {"project_license": "GPL-3.0-only", "rust_dependencies": len(dependencies),
-            "rust_packages": [entry["name"] for entry in dependencies]}
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", required=True, type=Path)
@@ -88,10 +71,7 @@ def main() -> None:
               "native_feature_acceptance": False, "commands": [], "fixtures": []}
     work = None
     try:
-        expected_archive = args.archive.with_suffix(args.archive.suffix + ".sha256").read_text().split()[0]
-        report["archive_sha256"] = sha256(args.archive)
-        if report["archive_sha256"] != expected_archive:
-            raise ValueError("Archive checksum mismatch")
+        report["archive_sha256"] = verify_archive_checksum(args.archive)
         with tempfile.TemporaryDirectory(prefix="xdremux-relocated-") as temporary:
             work = Path(temporary).resolve()
             checkout = Path(__file__).resolve().parents[2]
@@ -109,17 +89,7 @@ def main() -> None:
                     or manifest.get("minimum_macos") != MINIMUM_MACOS):
                 raise ValueError("Package identity differs from requested source/architecture/minimum OS")
             report["licenses"] = verify_license_payload(package, manifest, args.expected_head)
-            report["sources"] = []
-            for name, dependency in manifest["packages"].items():
-                source = package / "share/sources" / Path(urlsplit(dependency["url"]).path).name
-                if sha256(source) != dependency["sha256"]:
-                    raise ValueError(f"Bundled source archive checksum mismatch: {name}")
-                notices = sorted((package / "share/licenses" / name).iterdir())
-                if not notices or any(not notice.is_file() or not notice.stat().st_size for notice in notices):
-                    raise ValueError(f"Missing bundled upstream license notices: {name}")
-                report["sources"].append({"name": name, "archive": source.name,
-                                          "sha256": dependency["sha256"],
-                                          "notices": {item.name: sha256(item) for item in notices}})
+            report["sources"] = verify_bundled_sources(package, manifest)
             cli = package / "bin/xdremux"
             home = work / "home"
             home.mkdir()
@@ -152,40 +122,12 @@ def main() -> None:
             chinese = run("help-zh", [cli, "--lang", "zh-CN", "--help"])
             if "用法：" not in chinese.decode():
                 raise ValueError("Packaged Chinese help was not selected")
+            report["cli_version"] = run("version", [cli, "--version"]).decode().strip()
             adapter = package / "libexec/xdremux-apple-adapter"
             capabilities = json.loads(run("adapter-handshake", [adapter], stdin=b'{"schema_version":2,"operation":"capabilities"}\n'))
             if capabilities.get("schema_version") != 2:
                 raise ValueError("Packaged adapter protocol handshake failed")
-            fixtures = args.fixtures.resolve()
-            identities = {line.split(maxsplit=1)[1].strip(): line.split()[0]
-                          for line in (fixtures / "SHA256SUMS").read_text().splitlines() if line.strip()}
-            for index, relative in enumerate((
-                "motion-photo/samsung/heif-ultrahdr-01.heic",
-                "proxdr/oppo/find-x6-pro/lhdr-v1-01.heic",
-            )):
-                source = fixtures / relative
-                original_hash = sha256(source)
-                if identities[relative] != original_hash:
-                    raise ValueError(f"Fixture identity mismatch: {relative}")
-                input_path = work / f"input-{index}.heic"
-                shutil.copy2(source, input_path)
-                output = work / f"converted-{index}.heic"
-                run(f"convert-{index}", [cli, "convert", "--input", input_path, "--output", output])
-                outputs = [output, output.with_suffix(".mov")] if index == 0 else [output]
-                records = []
-                for item in outputs:
-                    validation = json.loads(run(f"validate-{index}-{item.suffix[1:]}", [cli, "validate", item, "--json"]))
-                    expected_kind = "live-photo" if index == 0 else "iso-hdr-heif"
-                    if validation.get("valid") is not True or validation.get("kind") != expected_kind:
-                        raise ValueError(f"Unexpected validation: {validation}")
-                    records.append({"name": item.name, "bytes": item.stat().st_size, "sha256": sha256(item)})
-                if sha256(source) != original_hash or sha256(input_path) != original_hash:
-                    raise ValueError("Conversion changed the original input")
-                if index == 0:
-                    run("reject-existing-pair", [cli, "convert", "--input", input_path, "--output", output], success=False)
-                    if any(sha256(item) != record["sha256"] for item, record in zip(outputs, records)):
-                        raise ValueError("Rejected conversion changed the existing pair")
-                report["fixtures"].append({"source": relative, "sha256": original_hash, "outputs": records})
+            run_fixture_smoke_checks(cli, args.fixtures, work, run, report)
             report["passed"] = True
     finally:
         report["scratch_removed"] = work is not None and not work.exists()

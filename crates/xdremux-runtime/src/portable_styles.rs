@@ -240,6 +240,13 @@ pub(crate) fn convert_file(
     let _ = validate_portable_styles_and_texture_heif(&final_bytes, expected_tag84).map_err(
         |error| RuntimeError::external("portable Styles + Texture structural validation", error),
     )?;
+    let maker_state = xdremux_heif::read_heif_maker_apple_state(&final_bytes)
+        .map_err(|error| RuntimeError::external("portable Styles MakerApple readback", error))?;
+    let mut observed_maker = BTreeMap::new();
+    if let Some(tag84) = maker_state.tag84_smart_style {
+        observed_maker.insert("84".to_owned(), tag84);
+    }
+    crate::apple_styles::validate_maker_apple_properties(&maker_apple_dict, &observed_maker)?;
 
     let mut publisher = AtomicFilePublisher::new(output.to_path_buf());
     let published = publisher.publish_bytes(final_bytes)?;

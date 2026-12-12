@@ -242,6 +242,13 @@ fn main() -> ExitCode {
             println!("xdremux-infer {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
+        Some("--help") | Some("-h") => {
+            println!("xdremux-infer: cross-platform ONNX Runtime observation runner for XDRemux");
+            println!("usage:");
+            println!("  xdremux-infer --persistent-json-lines");
+            println!("  xdremux-infer verify-models --models-dir <DIR> [--profile standard|high-quality] [--allow-research-models]");
+            ExitCode::SUCCESS
+        }
         _ => {
             eprintln!("xdremux-infer: cross-platform ONNX Runtime observation runner for XDRemux");
             eprintln!("usage:");

@@ -1,0 +1,453 @@
+name: Release Draft Packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag name (e.g. v1.5)
+        type: string
+        required: true
+      notes:
+        description: Optional path to release notes markdown (defaults to docs/releases/<tag>.md)
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: prepare-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      semver: ${{ steps.meta.outputs.semver }}
+      notes: ${{ steps.meta.outputs.notes }}
+      head: ${{ steps.meta.outputs.head }}
+      epoch: ${{ steps.meta.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Validate release tag, crate versions, and notes
+        id: meta
+        shell: bash
+        env:
+          REQUESTED_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+          REQUESTED_NOTES: ${{ github.event_name == 'workflow_dispatch' && inputs.notes || '' }}
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/distribution/release.py validate-tag \
+            --repo "$GITHUB_WORKSPACE" \
+            --tag "$REQUESTED_TAG" \
+            --notes "$REQUESTED_NOTES" >> "$GITHUB_OUTPUT"
+          printf 'head=%s\n' "$EXPECTED_HEAD" >> "$GITHUB_OUTPUT"
+          printf 'epoch=%s\n' "$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
+
+  linux-package:
+    name: release-linux (x86_64)
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      EXPECTED_HEAD: ${{ needs.prepare.outputs.head }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_SEMVER: ${{ needs.prepare.outputs.semver }}
+      RELEASE_EPOCH: ${{ needs.prepare.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install build tools and check cross-platform packaging contracts
+        id: native-tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build nasm pkg-config patchelf ccache
+          printf 'image=%s\n' "${ImageVersion:-ubuntu}" >> "$GITHUB_OUTPUT"
+          python3 -m unittest tests.test_cross_platform_distribution -v
+      - name: Restore native compiler objects
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/xdremux-native-ccache
+          key: v1-native-ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-tools.outputs.image }}-${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/linux.py', 'scripts/distribution/common.py') }}
+          restore-keys: v1-native-ccache-${{ runner.os }}-${{ runner.arch }}-
+      - name: Build checksum-pinned native dependencies
+        shell: bash
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/xdremux-native-ccache
+          CCACHE_BASEDIR: ${{ runner.temp }}/xdremux-native
+          CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 256M
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-assets" "$RUNNER_TEMP/release-evidence"
+          python3 scripts/distribution/linux.py build-native --arch x86_64 \
+            --work "$RUNNER_TEMP/xdremux-native" \
+            2>&1 | tee "$RUNNER_TEMP/release-evidence/native-build.log"
+          ccache --show-stats | tee -a "$RUNNER_TEMP/release-evidence/native-build.log"
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          cache-group: pinned-hevc-release
+          native-provider: pinned
+          native-manifest: ${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/linux.py', 'scripts/distribution/common.py') }}
+      - name: Build, stage, archive, and smoke-test Linux x86_64 release package
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PKG_CONFIG_PATH="$RUNNER_TEMP/xdremux-native/prefix/lib/pkgconfig"
+          export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
+          cargo build --locked --release --target x86_64-unknown-linux-gnu -p xdremux-cli
+          name="XDRemux-${RELEASE_TAG}-linux-x86_64"
+          package="$RUNNER_TEMP/staging/$name"
+          archive="$RUNNER_TEMP/release-assets/${name}.tar.gz"
+          python3 scripts/distribution/linux.py stage \
+            --cli target/x86_64-unknown-linux-gnu/release/xdremux \
+            --native "$RUNNER_TEMP/xdremux-native" \
+            --output "$package" \
+            --arch x86_64 --head "$EXPECTED_HEAD"
+          python3 scripts/distribution/linux.py archive \
+            --package "$package" --output "$archive" --epoch "$RELEASE_EPOCH"
+          python3 scripts/distribution/linux.py smoke \
+            --archive "$archive" \
+            --fixtures "$GITHUB_WORKSPACE/fixtures" \
+            --arch x86_64 --expected-head "$EXPECTED_HEAD" \
+            --output "$RUNNER_TEMP/release-evidence/relocated"
+          python3 scripts/distribution/release.py verify-smoke \
+            --smoke-json "$RUNNER_TEMP/release-evidence/relocated/package-smoke.json" \
+            --expected-semver "$RELEASE_SEMVER"
+          cp "$RUNNER_TEMP/staging/${name}-linkage.json" "$RUNNER_TEMP/release-evidence/"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-asset-linux-x86_64
+          path: ${{ runner.temp }}/release-assets/
+          retention-days: 14
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: release-evidence-linux-x86_64
+          path: ${{ runner.temp }}/release-evidence/
+          retention-days: 14
+          if-no-files-found: warn
+
+  windows-package:
+    name: release-windows (x86_64)
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      EXPECTED_HEAD: ${{ needs.prepare.outputs.head }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_SEMVER: ${{ needs.prepare.outputs.semver }}
+      RELEASE_EPOCH: ${{ needs.prepare.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install build tools and check cross-platform packaging contracts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install -y --no-progress ninja
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install -y --no-progress nasm
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($dir in @("C:\Program Files\NASM", "C:\ProgramData\chocolatey\bin")) {
+            if (Test-Path -LiteralPath $dir) {
+              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              $env:PATH = "$dir;$env:PATH"
+            }
+          }
+          python -m unittest tests.test_cross_platform_distribution -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build checksum-pinned native dependencies with MSVC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ x64 build tools not found" }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "`"$vcvars`" && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') {
+              [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process')
+            }
+          }
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\release-assets", "$env:RUNNER_TEMP\release-evidence" | Out-Null
+          python scripts/distribution/windows.py build-native --arch x86_64 `
+            --work "$env:RUNNER_TEMP\xdremux-native" 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\release-evidence\native-build.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          cache-group: pinned-hevc-release
+          native-provider: pinned
+          native-manifest: ${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/windows.py', 'scripts/distribution/common.py') }}
+      - name: Build, stage, archive, and smoke-test Windows x86_64 release package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nativeLib = ("$env:RUNNER_TEMP\xdremux-native\prefix\lib") -replace '\\', '/'
+          $cargoConfig = "$env:RUNNER_TEMP\heif-links.toml"
+          @(
+            '[target.x86_64-pc-windows-msvc.heif]'
+            "rustc-link-search = [`"native=$nativeLib`"]"
+            'rustc-link-lib = ["heif"]'
+          ) | Set-Content -Path $cargoConfig -Encoding utf8
+          $env:RUSTFLAGS = "-C target-feature=+crt-static"
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p xdremux-cli --config $cargoConfig
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $name = "XDRemux-$($env:RELEASE_TAG)-windows-x86_64"
+          $package = "$env:RUNNER_TEMP\staging\$name"
+          $archive = "$env:RUNNER_TEMP\release-assets\$name.zip"
+          python scripts/distribution/windows.py stage `
+            --cli target/x86_64-pc-windows-msvc/release/xdremux.exe `
+            --native "$env:RUNNER_TEMP\xdremux-native" `
+            --output $package `
+            --arch x86_64 --head "$env:EXPECTED_HEAD"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/distribution/windows.py archive `
+            --package $package --output $archive --epoch "$env:RELEASE_EPOCH"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/distribution/windows.py smoke `
+            --archive $archive `
+            --fixtures "$env:GITHUB_WORKSPACE\fixtures" `
+            --arch x86_64 --expected-head "$env:EXPECTED_HEAD" `
+            --output "$env:RUNNER_TEMP\release-evidence\relocated"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/distribution/release.py verify-smoke `
+            --smoke-json "$env:RUNNER_TEMP\release-evidence\relocated\package-smoke.json" `
+            --expected-semver "$env:RELEASE_SEMVER"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$env:RUNNER_TEMP\staging\$name-linkage.json" "$env:RUNNER_TEMP\release-evidence\"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-asset-windows-x86_64
+          path: ${{ runner.temp }}/release-assets/
+          retention-days: 14
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: release-evidence-windows-x86_64
+          path: ${{ runner.temp }}/release-evidence/
+          retention-days: 14
+          if-no-files-found: warn
+
+  macos-package:
+    name: release-macos (arm64)
+    needs: prepare
+    runs-on: xcode-27
+    timeout-minutes: 120
+    env:
+      EXPECTED_HEAD: ${{ needs.prepare.outputs.head }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_SEMVER: ${{ needs.prepare.outputs.semver }}
+      RELEASE_EPOCH: ${{ needs.prepare.outputs.epoch }}
+      MACOSX_DEPLOYMENT_TARGET: "27.0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install build tools and check portable packaging contracts
+        id: native-tools
+        shell: bash
+        run: |
+          brew install cmake ninja nasm pkgconf ccache
+          printf 'image=%s\n' "$ImageVersion" >> "$GITHUB_OUTPUT"
+          python3 -m unittest tests.test_macos_distribution -v
+      - name: Restore native compiler objects
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/xdremux-native-ccache
+          key: v1-native-ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-tools.outputs.image }}-${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/build_native.py', 'scripts/distribution/common.py') }}
+          restore-keys: v1-native-ccache-${{ runner.os }}-${{ runner.arch }}-
+      - name: Build checksum-pinned native dependencies
+        shell: bash
+        env:
+          CCACHE_DIR: ${{ runner.temp }}/xdremux-native-ccache
+          CCACHE_BASEDIR: ${{ runner.temp }}/xdremux-native
+          CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 256M
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-assets" "$RUNNER_TEMP/release-evidence"
+          python3 scripts/distribution/build_native.py --arch arm64 \
+            --work "$RUNNER_TEMP/xdremux-native" \
+            2>&1 | tee "$RUNNER_TEMP/release-evidence/native-build.log"
+          ccache --show-stats | tee -a "$RUNNER_TEMP/release-evidence/native-build.log"
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          cache-group: pinned-hevc-release
+          native-provider: pinned
+          native-manifest: ${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/build_native.py', 'scripts/distribution/common.py') }}
+      - name: Build, stage, archive, and smoke-test macOS arm64 release package
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PKG_CONFIG_PATH="$RUNNER_TEMP/xdremux-native/prefix/lib/pkgconfig"
+          export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
+          export RUSTFLAGS='-C link-arg=-Wl,-headerpad_max_install_names'
+          cargo build --locked --release --target aarch64-apple-darwin -p xdremux-cli
+          swift build -c release --product xdremux-apple-adapter -Xlinker -headerpad_max_install_names
+          adapter="$(swift build -c release --show-bin-path)/xdremux-apple-adapter"
+          name="XDRemux-${RELEASE_TAG}-macOS-arm64"
+          package="$RUNNER_TEMP/staging/$name"
+          archive="$RUNNER_TEMP/release-assets/${name}.tar.gz"
+          python3 scripts/distribution/macos.py stage \
+            --cli target/aarch64-apple-darwin/release/xdremux --adapter "$adapter" \
+            --native "$RUNNER_TEMP/xdremux-native" --output "$package" \
+            --arch arm64 --head "$EXPECTED_HEAD"
+          python3 scripts/distribution/macos.py archive \
+            --package "$package" --output "$archive" --epoch "$RELEASE_EPOCH"
+          python3 scripts/distribution/smoke_macos.py \
+            --archive "$archive" \
+            --fixtures "$GITHUB_WORKSPACE/fixtures" --arch arm64 \
+            --expected-head "$EXPECTED_HEAD" \
+            --output "$RUNNER_TEMP/release-evidence/relocated"
+          python3 scripts/distribution/release.py verify-smoke \
+            --smoke-json "$RUNNER_TEMP/release-evidence/relocated/package-smoke.json" \
+            --expected-semver "$RELEASE_SEMVER"
+          cp "$RUNNER_TEMP/staging/${name}-linkage.json" "$RUNNER_TEMP/release-evidence/"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-asset-macos-arm64
+          path: ${{ runner.temp }}/release-assets/
+          retention-days: 14
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: release-evidence-macos-arm64
+          path: ${{ runner.temp }}/release-evidence/
+          retention-days: 14
+          if-no-files-found: warn
+
+  draft-release:
+    name: create-draft-release
+    needs: [prepare, linux-package, windows-package, macos-package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      EXPECTED_HEAD: ${{ needs.prepare.outputs.head }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_NOTES: ${{ needs.prepare.outputs.notes }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-asset-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-assets
+      - name: Verify all platform release archives and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release-assets"
+          for file in \
+            "XDRemux-${RELEASE_TAG}-macOS-arm64.tar.gz" \
+            "XDRemux-${RELEASE_TAG}-linux-x86_64.tar.gz" \
+            "XDRemux-${RELEASE_TAG}-windows-x86_64.zip"; do
+            test -s "$file"
+            test -s "${file}.sha256"
+            sha256sum -c "${file}.sha256"
+          done
+      - name: Create or update GitHub Draft Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          assets=(
+            "$RUNNER_TEMP/release-assets/XDRemux-${RELEASE_TAG}-macOS-arm64.tar.gz"
+            "$RUNNER_TEMP/release-assets/XDRemux-${RELEASE_TAG}-macOS-arm64.tar.gz.sha256"
+            "$RUNNER_TEMP/release-assets/XDRemux-${RELEASE_TAG}-linux-x86_64.tar.gz"
+            "$RUNNER_TEMP/release-assets/XDRemux-${RELEASE_TAG}-linux-x86_64.tar.gz.sha256"
+            "$RUNNER_TEMP/release-assets/XDRemux-${RELEASE_TAG}-windows-x86_64.zip"
+            "$RUNNER_TEMP/release-assets/XDRemux-${RELEASE_TAG}-windows-x86_64.zip.sha256"
+          )
+          state="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | python3 -c '
+          import json, os, sys
+          tag = os.environ["RELEASE_TAG"]
+          matches = [r for r in json.load(sys.stdin) if r.get("tag_name") == tag]
+          if not matches:
+              print("none")
+          elif any(not r.get("draft", False) for r in matches):
+              print("published")
+          else:
+              print("draft")
+          ')"
+          if [ "$state" = "published" ]; then
+            echo "Refusing to modify an already-published release: $RELEASE_TAG" >&2
+            exit 1
+          elif [ "$state" = "draft" ]; then
+            gh release edit "$RELEASE_TAG" \
+              --draft \
+              --target "$EXPECTED_HEAD" \
+              --title "XDRemux ${RELEASE_TAG}" \
+              --notes-file "$RELEASE_NOTES"
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              --draft \
+              --target "$EXPECTED_HEAD" \
+              --title "XDRemux ${RELEASE_TAG}" \
+              --notes-file "$RELEASE_NOTES" \
+              "${assets[@]}"
+          fi

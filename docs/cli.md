@@ -19,7 +19,7 @@ Swift 包提供 Apple 适配器，Python 工具用于研究和训练。两者不
 | `validate` | 检查支持的 ISO HDR HEIF、Apple 人像 HEIF、摄影风格/纹理风格 HEIF、Live Photo 成员或 PVT 目录，不转换媒体。 |
 | `models` | 离线查看（`list`）或校验（`verify`）本地可移植 ONNX 模型清单（`models.json`）及 `xdremux-infer` 可用性，不转换也不下载文件。 |
 | `reconstruct-styles` | 保留 SDR，使用内嵌 Apple Styles 数据重建相对场景 HDR（macOS）。 |
-| `hdr-look` | 从原始摄影风格照片或文件夹生成 HDR HEIC 照片（macOS）。 |
+| `hdr-look` | 为静态照片和 Apple 实况照片生成 De-LTM 或保留原观感的 HDR。 |
 
 ```bash
 xdremux --help
@@ -31,25 +31,38 @@ xdremux convert --help
 ## `hdr-look`
 
 ```bash
-xdremux hdr-look '/path/to/photo.HEIC'
-xdremux hdr-look '/path/to/folder' --recursive --output-dir '/path/to/results'
+xdremux hdr-look capture.HEIC capture.MOV --live-photo-output pvt --output-dir results
+xdremux hdr-look /path/to/folder --recursive --output-dir results
+xdremux hdr-look capture.HEIC --no-de-ltm --hdr-upconvert --output-dir native-look
 ```
 
-接受多个照片或文件夹路径。默认保留原图尺寸，使用 8× HDR 亮度余量；
-`--headroom` 支持 2、4、8。不指定 `--output-dir` 时，在首个输入旁创建新的
-`HDR-Look-<id>` 文件夹。输出仅有 `.hdr-look.heic` 照片，文件名包含根据源路径
-生成的后缀，避免不同文件夹内的同名照片冲突。不保留报告、清单或 EXR。
-完成和失败信息显示在终端；`--json` 仅向标准输出返回结果。
-`--dry-run` 只列出输入与目标，不调用原生处理，也不写文件。
+`--de-ltm` 和 `--hdr-upconvert` 默认开启。
 
-保留原图和已有目标文件。扫描文件夹时跳过符号链接和已生成的 HDR-look 文件。
-某张失败后继续处理其余照片；任何失败都会返回非零退出码。输入需包含受支持的
-摄影风格内嵌数据，并要求 Apple Silicon、macOS 27 或更新版本；缺少数据会明确
-报错。macOS 应用的 **摄影风格 HDR** 工作区使用同一命令，提供照片／文件夹选择、
-HDR 亮度余量与输出目录设置。
+- **De-LTM** 通过内嵌摄影风格资源恢复静图亮度，保留压缩 SDR 主图，
+  以 ISO 21496-1 RGB Gain Map 保存 HDR。实况照片视频使用去风格化色彩、
+  203 nit 漫反射白点和 1000 nit 肩部。
+- **原始观感** 使用 `--no-de-ltm --hdr-upconvert`，逐字节复制带有效 ISO
+  或 Apple HDR Gain Map 的静图。实况视频保留摄影风格色彩及漫反射色调映射，
+  逐点按配对静图自身的增益跟随高光：增益以视频的物理场景亮度衡量，
+  阳光下漫反射表面保持漫反射，只有静图判定为高光的像素被提亮。
 
-算法与原生回读边界见[摄影风格 HDR 重建](styles-reconstruction.md)。
-下方独立研究命令仍保留完整中间结果。
+开启 De-LTM 时，两种 HDR 升转换设置的结果相同。关闭两个选项会以用法错误退出，
+退出码为 2。De-LTM 和实况照片 HLG 需要 Apple 芯片、macOS 27 或更新版本以及
+Apple 适配器。缺少 LinearThumbnail 或必需的 Styles 数据会使该项失败。
+原始观感模式需要有效的静图 Gain Map。
+
+实况视频使用 BT.2020 HLG HEVC Main 10，沿用源视频编码尺寸和呈现时间戳，
+以帧重排序按片段自身帧率编码。目标码率为源码率的 2.2 倍，范围为 28–60 Mb/s。
+输出保留源画幅、显示矩阵、伴随轨和配对标识。`--live-photo-output pair` 默认输出同名 HEIC 和 MOV 文件，
+`pvt` 输出 PVT 包。独立静图在两种设置下都输出单个 HEIC。
+
+目录扫描识别 HEIC/HEIF 和对应的 MOV。`--recursive` 递归扫描，跳过符号链接、
+PVT 包和已生成的输出。`--max-edge` 限制静图 De-LTM Gain Map 长边，默认值 0
+使用编码主图长边的一半。省略 `--output-dir` 时，命令会在首个输入旁新建
+`HDR-Look-<id>` 目录。命令保留原件和已有目标。
+
+`--dry-run` 输出 JSON 计划，无需写文件或调用适配器。`--json` 输出批处理回执，
+包含成功实况照片的帧数、静图锚点和码率数据。单项失败时批次继续处理。
 
 ## `reconstruct-styles`
 
@@ -224,7 +237,7 @@ PVT 选项只影响 Motion Photo 项。混合批次中的静态照片保持原�
 
 复用要求来源记录和请求容器匹配。已有文件对或来源无关的有效包不能满足 PVT 请求。`convert`、`batch` 和 `categorize` 不把已有 PVT 或包内成员视为输入资产。
 
-目录扫描跳过 PVT 目录。输出和检查点写入拒绝包内目标，也拒绝通过路径别名写入。App 提供相同选项并交给 Rust 创建；仅结构有效不足以接管已有包。
+目录扫描跳过 PVT 目录。输出和检查点写入拒绝包内目标，也拒绝通过路径别名写入。
 
 包生成和验证不证明 Photos 导入或动态墙纸可用，详见 [Live Photo 集成](liblivephoto-integration.md)。
 
@@ -308,7 +321,7 @@ Google 目标逐项拒绝 ProXDR 静态照片、JPEG/HEIC 格式不匹配及无�
 xdremux categorize --input photo_dump/ --output-dir categorized/ --dry-run --json
 ```
 
-JSON 预览包含 `plan_id`。正式复制时对相同的输入和目标传入 `--require-plan ID`，来源、布局或计划变化时会在复制前报错。App 会验证计划，并在输入或目标变化时清除旧预览。
+JSON 预览包含 `plan_id`。正式复制时对相同的输入和目标传入 `--require-plan ID`，来源、布局或计划变化时会在复制前报错。
 
 `--input PATH` 至少提供一次，可以重复。`--output-dir DIR` 必填。输入目录递归扫描，`--dry-run` 只报告计划，不发布文件，`--json` 输出结构化回执。
 
