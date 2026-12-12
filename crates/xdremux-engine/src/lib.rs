@@ -64,7 +64,15 @@ pub use apple_auxiliary::{
     APPLE_SEMANTIC_SEGMENTATION_MATTE_NAMESPACE,
 };
 pub use apple_live_styles::{
-    apple_live_frame_style, apple_live_texture_metadata, AppleLiveFrameStyle,
+    apple_live_apply_portable_style, apple_live_clip_styles, apple_live_eval_reverse_key1,
+    apple_live_frame_style, apple_live_learn_reverse_key1_and_delta,
+    apple_live_non_bypass_frame_style, apple_live_texture_metadata,
+    apple_live_texture_metadata_for_frame, estimate_live_clip_exposure_and_gain,
+    fit_live_constrained_global_tone_curve, AppleLiveConstrainedGtc, AppleLiveFaceAttitude,
+    AppleLiveFrameStyle, AppleLiveReverseStyleFrame, AppleLiveStyleApplyParams, AppleLiveStyleCast,
+    LiveClipExposurePlan, APPLE_LIVE_DELTA_LINEAR_RANGE, APPLE_LIVE_KEY1_BYTE_COUNT,
+    APPLE_LIVE_KEY1_CHANNELS, APPLE_LIVE_KEY1_GRID_H, APPLE_LIVE_KEY1_GRID_W,
+    APPLE_LIVE_KEY1_PLANES, APPLE_LIVE_KEY1_TERMS, APPLE_LIVE_KEY1_VALUE_COUNT,
 };
 pub use apple_photographic_styles::{
     apple_log_decode, apple_log_encode, apple_style_apply_global_tone_curve,

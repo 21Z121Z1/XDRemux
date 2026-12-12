@@ -183,9 +183,13 @@ xdremux convert portrait.heic -o portrait_oppo.heic --apple portrait-oppo
 xdremux convert portrait.heic -o source_masks.heic --apple portrait-oppo --inference-backend portable
 xdremux convert portraits/ -r -o converted/ --apple portrait-oppo -j 2
 xdremux convert motion.jpg --apple styles --motion-format pvt -o motion.pvt
+xdremux convert motion.jpg --apple styles --inference-backend portable --models-dir ./models --motion-format pvt -o motion.pvt
+xdremux convert motion.jpg --apple styles --apply-style amber --style-tone -0.25 --style-color 0.2 --style-intensity 0.9 --motion-format pvt -o styled.pvt
 ```
 
-`--apple portrait` 生成完整 5 路语义蒙版（macOS Apple 适配器或跨平台 `--inference-backend portable`）；`--apple portrait-oppo` 使用 OPPO 深度与已有蒙版而不调用 Vision（效果受限）。单文件可指定 `--inference-backend portable`，无须适配器或模型即可写出新 HEIC。此路径要求原始 OPPO 资源，拒绝原地替换和批处理。`--apple styles` 支持 HDR 静态图（macOS 或 portable）、受支持的 DNG 预览图（macOS）与 Apple 实况照片（macOS）。
+`--apple portrait` 生成完整 5 路语义蒙版（macOS Apple 适配器或跨平台 `--inference-backend portable`）；`--apple portrait-oppo` 使用 OPPO 深度与已有蒙版而不调用 Vision（效果受限）。单文件可指定 `--inference-backend portable`，无须适配器或模型即可写出新 HEIC。此路径要求原始 OPPO 资源，拒绝原地替换和批处理。`--apple styles` 支持 HDR 静态图（macOS 或 portable）、受支持的 DNG 预览图（macOS）与 Apple 实况照片（默认使用 macOS Apple 适配器，或显式传入 `--inference-backend portable` 跨平台执行：外部 `ffmpeg` 仅用于视频帧解码，全部辅助 HEVC 轨道均由进程内 `libheif` + `x265` 编码）。
+
+传入 `--apply-style <CAST>`（`standard`、`amber`、`gold`、`rose-gold`、`neutral`、`cool-rose`、`vibrant`、`natural`、`luminous`、`dramatic`、`quiet`、`cozy`、`ethereal`、`muted-bw`、`stark-bw`）、`--style-tone <F32>`（`[-1.0, 1.0]`）、`--style-color <F32>`（`[-1.0, 1.0]`）或 `--style-intensity <F32>`（`[0.0, 1.0]`）可显式启用 Mode B（`bypassed = 0`），主动向实况视频应用摄影风格（重编码主视频轨道），并写入逐帧逆向 `Key 1`（1,152 字节）与 `StyleDeltaMap` 辅助轨道。这些参数需要配合 `--apple styles` 使用。
 
 ### 批量与恢复选项
 
@@ -291,6 +295,16 @@ xdremux-dev reconstruct-styles --input original.HEIC --output-dir reconstructed
 ```
 
 在保留 SDR 的前提下，根据内嵌 Apple 摄影风格资源重建相对场景 HDR（macOS），支持 `--max-edge` 与 `--display-headroom 2|4|8`。详见[摄影风格 HDR 重建](styles-reconstruction.md)。
+
+### `xdremux-dev live-style-bench`
+
+```bash
+xdremux-dev live-style-bench strip native.pvt -o stripped/
+xdremux-dev live-style-bench splice --native native.mov --candidate candidate.mov --ablation D -o ablated_d.mov
+xdremux-dev live-style-bench inspect movie.mov --json
+```
+
+用于实况照片摄影风格自监督配对基准测试与单变量消融实验（`A` Linear Thumbnail、`B` Key 3 GTC、`C` Key 4 + `h` + 匹配缩略图尺度、`D` Person/Skin/Sky 语义蒙版、`E` Texture 元数据、`F` 完整候选叠加），不修改原始主视频压缩数据、音频或 `still-image-time` 轨道。
 
 ## 退出码与 JSON
 

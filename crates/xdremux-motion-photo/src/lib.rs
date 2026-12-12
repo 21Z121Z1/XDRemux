@@ -8,8 +8,9 @@ mod payload;
 mod publication;
 
 pub use apple_hdr_movie::{
-    add_cinematic_center_focus, live_hdr_primary, live_hlg_timeline, replace_live_hdr_primary,
-    LiveHdrPrimary, LiveHlgTimeline,
+    add_cinematic_center_focus, live_hdr_primary, live_hlg_timeline, live_primary_video_timeline,
+    replace_live_hdr_primary, replace_live_styled_primary, LiveHdrPrimary, LiveHlgTimeline,
+    LivePrimaryVideoTimeline,
 };
 pub use apple_style_bench::{
     extract_apple_live_style_movie, is_semantic_matte_aux_tag, is_style_or_matte_aux_tag,
@@ -19,7 +20,8 @@ pub use apple_style_bench::{
 pub use apple_style_movie::{
     add_apple_live_style_tracks, add_apple_live_style_tracks_with_options,
     auxiliary_hvc1_sample_entry, AppleLiveStyleAac, AppleLiveStyleAuxTrack, AppleLiveStyleControls,
-    AppleLiveStyleFrames, AppleLiveStyleMovieOptions, SMART_STYLE_INFO_KEY,
+    AppleLiveStyleFrames, AppleLiveStyleMovieOptions, PERSON_MATTE_VIDEO_TAG, SKIN_MATTE_VIDEO_TAG,
+    SKY_MATTE_VIDEO_TAG, SMART_STYLE_DELTA_MAP_TAG, SMART_STYLE_INFO_KEY,
     SMART_STYLE_LINEAR_THUMBNAIL_TAG, TEXTURE_STYLE_INFO_KEY,
 };
 pub use liblivephoto::*;

@@ -19,6 +19,7 @@ mod edr;
 mod error;
 mod gainmap;
 mod info;
+mod live_styles_scene;
 mod scene_guidance;
 mod scene_reconstruction;
 pub use display_family::{
@@ -27,6 +28,11 @@ pub use display_family::{
 };
 pub use display_methods::{
     render_display_pixel, render_styles_display, DisplayMethods, DisplayTarget,
+};
+pub use live_styles_scene::{
+    display_p3_luma_plane, linear_rec2020_luminance, reconstruct_live_scene_sequence,
+    stabilize_live_matte_sequence, LiveFrameSemanticGuides, LiveSceneReconstruction,
+    LiveStillSceneAnchor, LiveVideoMotionChain,
 };
 pub use scene_guidance::{SceneGuidanceMetrics, SceneGuidancePolicy};
 pub use scene_reconstruction::{

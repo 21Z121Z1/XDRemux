@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import CoreVideo
 import Foundation
 import ImageIO
@@ -159,10 +160,8 @@ func generateVisionSemanticMattes(
     }
 
     let personRequest: VNGeneratePersonSegmentationRequest? = selectedRoles.contains("person")
-        ? VNGeneratePersonSegmentationRequest()
+        ? makePersonSegmentationRequest()
         : nil
-    personRequest?.qualityLevel = personSegmentationPrimitiveQuality
-    personRequest?.outputPixelFormat = kCVPixelFormatType_OneComponent8
 
     let glassesRequest: VNRequest? = selectedRoles.contains("glasses")
         ? (NSClassFromString("VNGenerateGlassesSegmentationRequest") as? VNRequest.Type)?.init()
@@ -292,4 +291,130 @@ func generateVisionSemanticMattes(
     }
 
     return masks.sorted { $0.role < $1.role }
+}
+
+private func makePersonSegmentationRequest() -> VNGeneratePersonSegmentationRequest {
+    let personRequest: VNGeneratePersonSegmentationRequest? = VNGeneratePersonSegmentationRequest()
+    personRequest?.qualityLevel = personSegmentationPrimitiveQuality
+    personRequest?.outputPixelFormat = kCVPixelFormatType_OneComponent8
+    return personRequest!
+}
+
+struct LiveStyleFaceObservation: Encodable {
+    let bboxXywh: [Double]
+    let confidence: Double
+    let pitchDeg: Double
+    let yawDeg: Double
+    let rollDeg: Double
+}
+
+struct LiveFrameVisionObservation {
+    let person: Data
+    let skin: Data
+    let sky: Data
+    let faces: [LiveStyleFaceObservation]
+}
+
+private func resampleL8PixelBuffer(
+    _ pixelBuffer: CVPixelBuffer,
+    targetWidth: Int,
+    targetHeight: Int
+) -> Data {
+    let pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
+    guard pixelFormat == kCVPixelFormatType_OneComponent8 else {
+        return Data(count: targetWidth * targetHeight)
+    }
+    CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+    guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
+        return Data(count: targetWidth * targetHeight)
+    }
+    let srcW = CVPixelBufferGetWidth(pixelBuffer)
+    let srcH = CVPixelBufferGetHeight(pixelBuffer)
+    let stride = CVPixelBufferGetBytesPerRow(pixelBuffer)
+    guard srcW > 0, srcH > 0 else {
+        return Data(count: targetWidth * targetHeight)
+    }
+    let src = baseAddress.assumingMemoryBound(to: UInt8.self)
+    var out = Data(count: targetWidth * targetHeight)
+    out.withUnsafeMutableBytes { dstBytes in
+        guard let dst = dstBytes.bindMemory(to: UInt8.self).baseAddress else { return }
+        for y in 0..<targetHeight {
+            let fy = (Double(y) + 0.5) * Double(srcH) / Double(targetHeight) - 0.5
+            let y0 = max(0, min(srcH - 1, Int(floor(fy))))
+            let y1 = min(srcH - 1, y0 + 1)
+            let wy = max(0.0, min(1.0, fy - Double(y0)))
+            let row0 = src.advanced(by: y0 * stride)
+            let row1 = src.advanced(by: y1 * stride)
+            for x in 0..<targetWidth {
+                let fx = (Double(x) + 0.5) * Double(srcW) / Double(targetWidth) - 0.5
+                let x0 = max(0, min(srcW - 1, Int(floor(fx))))
+                let x1 = min(srcW - 1, x0 + 1)
+                let wx = max(0.0, min(1.0, fx - Double(x0)))
+                let top = Double(row0[x0]) * (1.0 - wx) + Double(row0[x1]) * wx
+                let bot = Double(row1[x0]) * (1.0 - wx) + Double(row1[x1]) * wx
+                let val = top * (1.0 - wy) + bot * wy
+                dst[y * targetWidth + x] = UInt8(max(0, min(255, Int(val.rounded()))))
+            }
+        }
+    }
+    return out
+}
+
+/// Run singleton-batch Vision segmentation (Person, Skin, Sky) and face pose
+/// detection on one decoded video frame image.
+func observeLiveFrameVisionMattes(
+    ciImage: CIImage,
+    matteWidth: Int,
+    matteHeight: Int
+) throws -> LiveFrameVisionObservation {
+    let personRequest = makePersonSegmentationRequest()
+    let humanRequest = (NSClassFromString("VNGenerateHumanAttributesSegmentationRequest") as? VNRequest.Type)?.init()
+    let skyRequest = (NSClassFromString("VNGenerateSkySegmentationRequest") as? VNRequest.Type)?.init()
+    let faceRequest = VNDetectFaceRectanglesRequest()
+    guard let humanRequest, let skyRequest else {
+        throw NSError(
+            domain: "XDRemuxAppleAdapter",
+            code: 20,
+            userInfo: [NSLocalizedDescriptionKey: "Vision human-attributes or sky segmentation is unavailable"]
+        )
+    }
+    let requests: [VNRequest] = [humanRequest, personRequest, skyRequest, faceRequest]
+    let handler = VNImageRequestHandler(ciImage: ciImage, orientation: .up, options: [:])
+    try performVisionRequests(requests) { requestBatch in
+        try handler.perform(requestBatch)
+    }
+
+    let empty = Data(count: matteWidth * matteHeight)
+    let personData: Data = {
+        guard let obs = personRequest.results?.first else { return empty }
+        return resampleL8PixelBuffer(obs.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
+    }()
+    let skinData: Data = {
+        let obsList = humanRequest.results?.compactMap { $0 as? VNPixelBufferObservation } ?? []
+        guard let obs = obsList.first(where: { $0.featureName == "human_attribute_skin" }) else {
+            return empty
+        }
+        return resampleL8PixelBuffer(obs.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
+    }()
+    let skyData: Data = {
+        guard let obs = skyRequest.results?.first as? VNPixelBufferObservation else { return empty }
+        return resampleL8PixelBuffer(obs.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
+    }()
+    let faces: [LiveStyleFaceObservation] = (faceRequest.results ?? []).map { face in
+        let box = face.boundingBox
+        // Vision boundingBox origin is lower-left; normalize to upper-left [x, y, w, h].
+        let yTop = max(0.0, min(1.0, 1.0 - Double(box.origin.y + box.size.height)))
+        let pitchDeg = (face.pitch?.doubleValue ?? 0.0) * 180.0 / Double.pi
+        let yawDeg = (face.yaw?.doubleValue ?? 0.0) * 180.0 / Double.pi
+        let rollDeg = (face.roll?.doubleValue ?? 0.0) * 180.0 / Double.pi
+        return LiveStyleFaceObservation(
+            bboxXywh: [Double(box.origin.x), yTop, Double(box.size.width), Double(box.size.height)],
+            confidence: Double(face.confidence),
+            pitchDeg: pitchDeg,
+            yawDeg: yawDeg,
+            rollDeg: rollDeg
+        )
+    }
+    return LiveFrameVisionObservation(person: personData, skin: skinData, sky: skyData, faces: faces)
 }

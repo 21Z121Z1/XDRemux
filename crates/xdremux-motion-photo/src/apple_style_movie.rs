@@ -6,6 +6,10 @@ type Result<T> = std::result::Result<T, FormatError>;
 const CONTEXT: &str = "Live Photo Styles MOV";
 pub const SMART_STYLE_LINEAR_THUMBNAIL_TAG: &str =
     "com.apple.quicktime.video-map.smart-style-linear-thumbnail";
+pub const SMART_STYLE_DELTA_MAP_TAG: &str = "com.apple.quicktime.video-map.smart-style-delta-map";
+pub const PERSON_MATTE_VIDEO_TAG: &str = "com.apple.quicktime.video-map.person";
+pub const SKIN_MATTE_VIDEO_TAG: &str = "com.apple.quicktime.video-map.skin";
+pub const SKY_MATTE_VIDEO_TAG: &str = "com.apple.quicktime.video-map.sky";
 pub const SMART_STYLE_INFO_KEY: &str = "com.apple.quicktime.smartstyle-info";
 pub const TEXTURE_STYLE_INFO_KEY: &str = "com.apple.quicktime.texturestyle-info";
 
@@ -77,6 +81,7 @@ pub struct AppleLiveStyleMovieOptions<'a> {
     pub controls: AppleLiveStyleControls,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppleLiveStyleAac {
     pub track_id: u32,
     pub frames_per_packet: u32,
