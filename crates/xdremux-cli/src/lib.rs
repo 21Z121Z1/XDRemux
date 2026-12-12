@@ -80,15 +80,8 @@ enum RootCommand {
     HdrLook(hdr_look::HdrLookArgs),
     /// Reconstruct relative scene HDR using a photo's embedded Photographic Styles resources (macOS).
     ReconstructStyles(reconstruct_styles::ReconstructStylesArgs),
-    /// Infer B-conservative Photographic Styles from a DNG and its HDR preview (macOS).
-    DngStyles {
-        /// OPPO Find X9 Ultra DNG with a full-size Display P3 JPEG and ISO gain map.
-        #[arg(long)]
-        input: PathBuf,
-        /// New HEIC file. Existing files are never replaced.
-        #[arg(long)]
-        output: PathBuf,
-    },
+    /// Infer B-conservative Photographic Styles and Texture Styles from a DNG and its HDR preview (macOS).
+    DngStyles(DngStylesArgs),
     /// Inspect one input without converting it.
     Inspect(InspectArgs),
     /// Convert one supported source with the unified Rust engine/runtime.
@@ -101,6 +94,42 @@ enum RootCommand {
     Validate(validate::ValidateArgs),
     /// List or verify local portable ONNX models for cross-platform Portrait and Styles inference.
     Models(models::ModelsArgs),
+}
+
+#[derive(Debug, Args)]
+struct DngStylesArgs {
+    /// OPPO Find X9 Ultra DNG with a full-size Display P3 JPEG and ISO gain map.
+    #[arg(long)]
+    input: PathBuf,
+    /// New HEIC file. Existing files are never replaced.
+    #[arg(long)]
+    output: PathBuf,
+    /// Texture Styles backend: auto (default), portable (ONNX + clean-room CPU), or apple (macOS).
+    #[arg(long, default_value = "auto", value_name = "auto|portable|apple", value_parser = parse_inference_backend)]
+    inference_backend: InferenceBackendPreference,
+    /// Directory containing models.json and ONNX weights for portable Texture inference.
+    #[arg(long, value_name = "DIR")]
+    models_dir: Option<PathBuf>,
+    /// Portable ONNX model profile: standard (default) or high-quality.
+    #[arg(long, default_value = "standard", value_name = "standard|high-quality", value_parser = models::parse_profile)]
+    model_profile: PortableModelProfile,
+    /// Explicitly allow user-supplied research-only model weights during portable inference.
+    #[arg(long)]
+    allow_research_models: bool,
+}
+
+impl DngStylesArgs {
+    fn uses_portable_texture(&self) -> bool {
+        match self.inference_backend {
+            InferenceBackendPreference::Portable => true,
+            InferenceBackendPreference::Apple => false,
+            InferenceBackendPreference::Auto => {
+                self.models_dir.is_some()
+                    || self.allow_research_models
+                    || self.model_profile != PortableModelProfile::Standard
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -2627,21 +2656,56 @@ where
     };
     let language = cli.lang.unwrap_or(language);
     let outcome = match cli.command {
-        RootCommand::DngStyles { input, output } => {
+        RootCommand::DngStyles(arguments) => {
             #[cfg(target_os = "macos")]
-            let result = resolve_apple_adapter_executable().and_then(|executable| {
-                xdremux_runtime::generate_dng_styles(&executable, &input, &output)
+            let result = {
+                let options = if arguments.uses_portable_texture() {
+                    if arguments.allow_research_models {
+                        let _ = writeln!(
+                            stderr,
+                            "{}",
+                            message!(
+                                language,
+                                "warning: --allow-research-models enabled; user-supplied research-only weights are for non-commercial research use only",
+                                "警告：已启用 --allow-research-models；用户自备的研究用途模型权重仅供非商业研究使用"
+                            )
+                        );
+                    }
+                    PortableInferConfig::discover(
+                        arguments.models_dir.as_deref(),
+                        arguments.model_profile,
+                        arguments.allow_research_models,
+                    )
+                    .map(|infer| xdremux_runtime::DngStylesOptions {
+                        texture_backend: xdremux_runtime::DngTextureBackend::Portable(infer),
+                    })
                     .map_err(|error| error.to_string())
-            });
+                } else {
+                    Ok(xdremux_runtime::DngStylesOptions {
+                        texture_backend: xdremux_runtime::DngTextureBackend::Apple,
+                    })
+                };
+                options.and_then(|options| {
+                    resolve_apple_adapter_executable().and_then(|executable| {
+                        xdremux_runtime::generate_dng_styles_with_options(
+                            &executable,
+                            &arguments.input,
+                            &arguments.output,
+                            &options,
+                        )
+                        .map_err(|error| error.to_string())
+                    })
+                })
+            };
             #[cfg(not(target_os = "macos"))]
             let result: Result<(), String> = {
-                let _ = input;
+                let _ = (&arguments.input, arguments.uses_portable_texture());
                 Err("DNG Styles requires the macOS Apple adapter".into())
             };
             match result {
-                Ok(()) => {
-                    CliOutcome::from_success(writeln!(stdout, "{}", output.display()).is_ok())
-                }
+                Ok(()) => CliOutcome::from_success(
+                    writeln!(stdout, "{}", arguments.output.display()).is_ok(),
+                ),
                 Err(error) => {
                     let _ = writeln!(stderr, "{error}");
                     CliOutcome::Failure
@@ -3555,5 +3619,78 @@ mod tests {
         assert_eq!(doc["models"][0]["research_only"], true);
         assert_eq!(doc["models"][0]["allowed"], false);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dng_styles_texture_backend_flags_parse_and_route_cleanly() {
+        let default_cli = parse(&["dng-styles", "--input", "photo.dng", "--output", "out.heic"]);
+        let RootCommand::DngStyles(default_args) = default_cli.command else {
+            panic!("expected dng-styles");
+        };
+        assert_eq!(
+            default_args.inference_backend,
+            InferenceBackendPreference::Auto
+        );
+        assert_eq!(default_args.model_profile, PortableModelProfile::Standard);
+        assert!(!default_args.allow_research_models);
+        assert!(!default_args.uses_portable_texture());
+
+        let portable_cli = parse(&[
+            "dng-styles",
+            "--input",
+            "photo.dng",
+            "--output",
+            "out.heic",
+            "--inference-backend",
+            "portable",
+            "--models-dir",
+            "models-dir",
+            "--model-profile",
+            "high-quality",
+            "--allow-research-models",
+        ]);
+        let RootCommand::DngStyles(portable_args) = portable_cli.command else {
+            panic!("expected dng-styles");
+        };
+        assert_eq!(
+            portable_args.inference_backend,
+            InferenceBackendPreference::Portable
+        );
+        assert_eq!(
+            portable_args.model_profile,
+            PortableModelProfile::HighQuality
+        );
+        assert!(portable_args.allow_research_models);
+        assert!(portable_args.uses_portable_texture());
+
+        let auto_override_cli = parse(&[
+            "dng-styles",
+            "--input",
+            "photo.dng",
+            "--output",
+            "out.heic",
+            "--models-dir",
+            "models-dir",
+        ]);
+        let RootCommand::DngStyles(auto_override) = auto_override_cli.command else {
+            panic!("expected dng-styles");
+        };
+        assert!(auto_override.uses_portable_texture());
+
+        let apple_cli = parse(&[
+            "dng-styles",
+            "--input",
+            "photo.dng",
+            "--output",
+            "out.heic",
+            "--inference-backend",
+            "apple",
+            "--models-dir",
+            "models-dir",
+        ]);
+        let RootCommand::DngStyles(apple_args) = apple_cli.command else {
+            panic!("expected dng-styles");
+        };
+        assert!(!apple_args.uses_portable_texture());
     }
 }

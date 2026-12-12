@@ -9,7 +9,9 @@ mod apple_live_styles;
 mod apple_profile;
 mod apple_styles;
 #[cfg(target_os = "macos")]
-pub use apple_styles::dng::generate_dng_styles;
+pub use apple_styles::dng::{
+    generate_dng_styles, generate_dng_styles_with_options, DngStylesOptions, DngTextureBackend,
+};
 #[cfg(target_os = "macos")]
 mod apple_texture;
 mod batch;

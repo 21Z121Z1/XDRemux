@@ -4,6 +4,9 @@ use super::{
     encode_linear_thumbnail, guide_statistics, luminance, mask_mean, resize_semantic_matte,
     scene_rgb_from_native, srgb_decode, validate_maker_apple_properties, LinearThumbnailCodes,
 };
+use crate::apple_adapter::texture::{TextureExistingReadbackRequest, TexturePerson};
+use crate::infer_client::PortableInferConfig;
+use crate::portable_texture::{generate_and_assemble_for_dng_preview, DngPreviewTextureInput};
 use crate::{apple_adapter::AppleAdapterClient, publication_parent, Result, RuntimeError};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -20,7 +23,7 @@ use xdremux_engine::dng_styles::{
     self, DngPlan, GuideFit, LearnedPair, Rgb, HEIGHT, LEARN_HEIGHT, LEARN_WIDTH, WIDTH,
 };
 use xdremux_engine::{
-    apple_style_light_map, apple_style_maker_apple_dictionary,
+    apple_style_light_map, apple_style_maker_apple_dictionary, apple_texture_property_list,
     build_apple_portrait_effects_matte_payload, build_apple_semantic_matte_payload,
     pack_linear_rgba_f16, AppleL8Mask, AppleSemanticRole, AppleStyleLightMapRequest,
     AppleStylePropertyListRequest, RasterDecoder, APPLE_PHOTOGRAPHIC_STYLES_SEMANTIC_ROLES,
@@ -30,7 +33,7 @@ use xdremux_hdr::{apply_iso_gain_sample, IsoGainChannel};
 use xdremux_heif::{
     assemble_photographic_styles_heif, derived_tmap_payload, extract_gain_map_hevc_resources,
     extract_style_reconstruction_resources, primary_coded_geometry, primary_image_signature,
-    PhotographicStylesAssembly,
+    validate_portable_styles_and_texture_heif, PhotographicStylesAssembly,
 };
 
 type Mattes = BTreeMap<AppleSemanticRole, AppleL8Mask>;
@@ -43,7 +46,42 @@ fn io(error: std::io::Error) -> RuntimeError {
     RuntimeError::external("DNG Styles filesystem", error)
 }
 
+/// Texture Styles backend selected for `dng-styles`.
+#[derive(Debug, Clone, Default)]
+pub enum DngTextureBackend {
+    /// Use the macOS Apple adapter (`XDTextureNative` Vision + CMImaging SPI).
+    #[default]
+    Apple,
+    /// Use the cross-platform `xdremux-infer` ONNX helper plus clean-room CPU
+    /// Texture statistics and `libheif` lossless mask assembly.
+    Portable(PortableInferConfig),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DngStylesOptions {
+    pub texture_backend: DngTextureBackend,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum TextureValidationMode {
+    /// `apple_texture::generate` already verified exact native `XDTextureNative`
+    /// readback on the final assembled bytes.
+    AlreadyVerifiedByAppleGenerate,
+    /// Verify native `XDTextureNative` readback of the clean-room portable
+    /// Texture output and confirm the exact person count before publication.
+    VerifyNativeReadback { expected_people: usize },
+}
+
 pub fn generate_dng_styles(executable: &Path, input: &Path, output: &Path) -> Result<()> {
+    generate_dng_styles_with_options(executable, input, output, &DngStylesOptions::default())
+}
+
+pub fn generate_dng_styles_with_options(
+    executable: &Path,
+    input: &Path,
+    output: &Path,
+    options: &DngStylesOptions,
+) -> Result<()> {
     crate::validate_still_output_path(output)?;
     if !output
         .extension()
@@ -109,8 +147,41 @@ pub fn generate_dng_styles(executable: &Path, input: &Path, output: &Path) -> Re
         masks: &masks,
     };
     let encoded = resources.assemble_readback(&adapter, &work)?;
-    publish(&encoded, output, &work, |staged| {
-        validate_file(&adapter, staged, &plan, &work)
+    let (textured, texture_validation) = match &options.texture_backend {
+        DngTextureBackend::Apple => {
+            let styles_path = work.join("styles-for-texture.heic");
+            fs::write(&styles_path, &encoded).map_err(io)?;
+            let textured = crate::apple_texture::generate(&adapter, &styles_path, &encoded, &work)?;
+            (
+                textured,
+                TextureValidationMode::AlreadyVerifiedByAppleGenerate,
+            )
+        }
+        DngTextureBackend::Portable(infer_config) => {
+            let preview_input = DngPreviewTextureInput {
+                primary_jpeg: plan.primary,
+                expected_width: plan.width,
+                expected_height: plan.height,
+                orientation: plan.orientation,
+                coded_linear_p3_base: &guides.base,
+                base_width: WIDTH as u32,
+                base_height: HEIGHT as u32,
+            };
+            let (textured, expected_people) = generate_and_assemble_for_dng_preview(
+                &LibHeifProvider::new(),
+                &encoded,
+                &preview_input,
+                infer_config,
+                &work,
+            )?;
+            (
+                textured,
+                TextureValidationMode::VerifyNativeReadback { expected_people },
+            )
+        }
+    };
+    publish(&textured, output, &work, |staged| {
+        validate_file(&adapter, staged, &plan, &work, texture_validation)
     })
 }
 
@@ -579,6 +650,7 @@ fn validate_file(
     path: &Path,
     plan: &DngPlan<'_>,
     work: &Path,
+    texture_validation: TextureValidationMode,
 ) -> Result<()> {
     let file = fs::read(path).map_err(io)?;
     let geometry = primary_coded_geometry(&file).map_err(invalid)?;
@@ -597,13 +669,46 @@ fn validate_file(
             "published image geometry, Display P3 profile or ISO Gain Map mismatch",
         ));
     }
+    let expected_maker_apple = apple_style_maker_apple_dictionary();
     validate_maker_apple_properties(
-        &apple_style_maker_apple_dictionary(),
+        &expected_maker_apple,
         &properties.maker_apple_integer_dictionaries,
     )?;
+    let expected_tag84 = expected_maker_apple
+        .get("84")
+        .ok_or_else(|| invalid("canonical MakerApple tag 84 dictionary is missing"))?;
+    let portable_facts =
+        validate_portable_styles_and_texture_heif(&file, expected_tag84).map_err(invalid)?;
+    if portable_facts.texture_aux_count < 12 {
+        return Err(invalid(
+            "missing generated Texture semantic auxiliary masks",
+        ));
+    }
     let (skin, person) = xdremux_heif::extract_style_display_mattes(&file).map_err(invalid)?;
     if skin.is_none() || person.is_none() {
         return Err(invalid("missing primary-linked skin or person matte"));
+    }
+    if let TextureValidationMode::VerifyNativeReadback { expected_people } = texture_validation {
+        let readback_dir = work.join("texture-portable-readback");
+        fs::create_dir(&readback_dir).map_err(io)?;
+        let readback = adapter.texture_readback_existing(TextureExistingReadbackRequest {
+            input: path,
+            contents: &file,
+            directory: &readback_dir,
+        })?;
+        if readback.people().len() != expected_people {
+            return Err(invalid(format!(
+                "native Texture readback person count {} disagrees with generated {}",
+                readback.people().len(),
+                expected_people,
+            )));
+        }
+        let plist_people = readback
+            .people()
+            .iter()
+            .map(TexturePerson::property_list_value)
+            .collect::<Result<Vec<_>>>()?;
+        apple_texture_property_list(&plist_people).map_err(invalid)?;
     }
     let native = adapter.styles_primitive(&json!({
         "schema_version":2,"operation":"styles-decode-reverse","input_path":path,
