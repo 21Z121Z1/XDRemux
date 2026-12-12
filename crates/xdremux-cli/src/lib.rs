@@ -2524,8 +2524,8 @@ fn run_cinematic_envelope(
             Some(&arguments.output),
             message!(
                 language,
-                "--apple cinematic requires macOS and Apple's Cinematic frameworks",
-                "--apple cinematic 需要 macOS 和 Apple Cinematic 框架"
+                "native --apple cinematic requires macOS and Apple's Cinematic frameworks. For center focus use --inference-backend portable --focal-length-35mm MM",
+                "原生 --apple cinematic 需要 macOS 和 Apple Cinematic 框架。中心对焦可用 --inference-backend portable --focal-length-35mm MM"
             ),
             stdout,
             stderr,
@@ -3180,6 +3180,25 @@ fn run_convert(
             )
         );
         return CliOutcome::Usage;
+    }
+
+    // Native Cinematic is unavailable on this host even if the path is
+    // missing. Report that capability before discovery can misclassify a
+    // single input as a batch and reject its file destination.
+    #[cfg(not(target_os = "macos"))]
+    if apple.cinematic
+        && arguments.inference_backend != InferenceBackendPreference::Portable
+        && arguments.inputs.len() == 1
+    {
+        return run_single_convert(
+            language,
+            arguments.inputs[0].clone(),
+            arguments.output.clone(),
+            &arguments,
+            apple,
+            stdout,
+            stderr,
+        );
     }
 
     let single_file_root = arguments.inputs.len() == 1

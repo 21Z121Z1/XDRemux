@@ -1,7 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use xdremux_format::ChromaSampling;
 use xdremux_heif::validate_gain_map_structure;
@@ -11,27 +10,15 @@ fn public_proxdr_fixture() -> PathBuf {
         .join("../../fixtures/proxdr/oppo/find-x6-pro/lhdr-v1-01.heic")
 }
 
-fn unique_dir() -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time must be after epoch")
-        .as_nanos();
-    std::env::temp_dir().join(format!(
-        "xdremux-cli-convert-{}-{stamp}",
-        std::process::id()
-    ))
-}
-
 fn path_arg(path: &Path) -> OsString {
     path.as_os_str().to_owned()
 }
 
 #[test]
 fn convert_command_executes_full_rust_proxdr_pipeline() {
-    let work = unique_dir();
-    fs::create_dir_all(&work).expect("temporary test directory must be created");
+    let work = tempfile::tempdir().unwrap();
     let input = public_proxdr_fixture();
-    let output = work.join("output.heic");
+    let output = work.path().join("output.heic");
 
     let args = vec![
         OsString::from("convert"),
@@ -70,14 +57,13 @@ fn convert_command_executes_full_rust_proxdr_pipeline() {
         .windows(b"local.lhdr.gainmap".len())
         .any(|window| window == b"local.lhdr.gainmap"));
 
-    fs::remove_dir_all(work).expect("temporary test directory must be removed");
+    work.close().unwrap();
 }
 
 #[test]
 fn convert_defaults_to_safe_sibling_and_requires_explicit_in_place_to_overwrite() {
-    let work = unique_dir();
-    fs::create_dir_all(&work).unwrap();
-    let input = work.join("photo.heic");
+    let work = tempfile::tempdir().unwrap();
+    let input = work.path().join("photo.heic");
     let original = fs::read(public_proxdr_fixture()).unwrap();
     fs::write(&input, &original).unwrap();
 
@@ -94,7 +80,7 @@ fn convert_defaults_to_safe_sibling_and_requires_explicit_in_place_to_overwrite(
         original,
         "omitting -o must preserve source"
     );
-    let sibling = work.join("photo.xdremux.heic");
+    let sibling = work.path().join("photo.xdremux.heic");
     assert!(sibling.is_file());
 
     stdout.clear();
@@ -111,5 +97,5 @@ fn convert_defaults_to_safe_sibling_and_requires_explicit_in_place_to_overwrite(
     assert_eq!(code, 0, "{}", String::from_utf8_lossy(&stderr));
     assert!(String::from_utf8(stdout).unwrap().contains("(in place)"));
     validate_gain_map_structure(&fs::read(&input).unwrap()).unwrap();
-    fs::remove_dir_all(work).unwrap();
+    work.close().unwrap();
 }
