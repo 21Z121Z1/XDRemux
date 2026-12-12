@@ -122,3 +122,39 @@ fn real_jpeg_motion_photo_vendor_matrix() {
         exercise(relative, expect_gain_map);
     }
 }
+
+#[test]
+fn live_guides_require_one_rgb_raster_at_each_source_pts() {
+    use xdremux_motion_photo::{
+        live_hlg_timeline, normalize_embedded_video, parse_oppo_motion_photo,
+        resolve_video_stream_layout,
+    };
+    use xdremux_runtime::prepare_portable_live_styles;
+    let bytes = fs::read(fixture("oppo/coloros16-dualstream-ultrahdr-01.jpg")).unwrap();
+    let asset = parse_oppo_motion_photo(&bytes).unwrap().unwrap();
+    let layout = resolve_video_stream_layout(
+        &bytes,
+        asset.video_resource_range,
+        true,
+        asset.vendor_metadata.unwrap().stream_count,
+    )
+    .unwrap();
+    let range = layout.primary.range;
+    let movie =
+        normalize_embedded_video(&bytes[range.lower_bound as usize..range.upper_bound as usize])
+            .unwrap()
+            .data;
+    let mut pts = live_hlg_timeline(movie).unwrap().boundaries;
+    assert_eq!(pts.pop(), Some(272990));
+    let rgb = vec![128; 89 * 2 * 2 * 6];
+    let guides = prepare_portable_live_styles(movie, &pts, 2, 2, &rgb).unwrap();
+    assert_eq!(guides.frames.len(), 89);
+    assert!(guides.neutral_texture.starts_with(b"bplist00"));
+    assert!(guides
+        .frames
+        .iter()
+        .all(|frame| frame.apple_log_codes.len() == 12 && frame.metadata.starts_with(b"bplist00")));
+    assert!(prepare_portable_live_styles(movie, &pts, 2, 2, &rgb[1..]).is_err());
+    pts[45] += 1;
+    assert!(prepare_portable_live_styles(movie, &pts, 2, 2, &rgb).is_err());
+}

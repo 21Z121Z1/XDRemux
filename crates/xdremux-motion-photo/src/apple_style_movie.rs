@@ -69,7 +69,7 @@ fn track_id(data: &[u8]) -> Result<u32> {
     }
 }
 
-fn handler(component: &[u8; 4], subtype: &[u8; 4], label: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn handler(component: &[u8; 4], subtype: &[u8; 4], label: &[u8]) -> Result<Vec<u8>> {
     let mut data = vec![0; 4];
     data.extend_from_slice(component);
     data.extend_from_slice(subtype);
@@ -133,29 +133,35 @@ fn log_sample_entry(frames: &AppleLiveStyleFrames<'_>) -> Result<Vec<u8>> {
     wrap(b"hvc1", &entry)
 }
 
-fn metadata_sample_entry(name: &str) -> Result<Vec<u8>> {
-    let mut key_value = b"mdta".to_vec();
-    key_value.extend_from_slice(name.as_bytes());
-    let mut format = wrap(b"keyd", &key_value)?;
-    format.extend_from_slice(&wrap(b"dtyp", &[0; 8])?);
-    format.extend_from_slice(&wrap(b"sdpd", &wrap(b"sdpi", &[0; 4])?)?);
-    let local_key = make_box(FourCC::new(1_u32.to_be_bytes()), &format)?;
+pub(super) fn metadata_sample_entry(keys: &[(&str, u64)]) -> Result<Vec<u8>> {
+    let mut local_keys = Vec::new();
+    for (index, &(name, ty)) in keys.iter().enumerate() {
+        let mut key_value = b"mdta".to_vec();
+        key_value.extend_from_slice(name.as_bytes());
+        let mut format = wrap(b"keyd", &key_value)?;
+        format.extend_from_slice(&wrap(b"dtyp", &ty.to_be_bytes())?);
+        format.extend_from_slice(&wrap(b"sdpd", &wrap(b"sdpi", &[0; 4])?)?);
+        local_keys.extend(wrap(&count_usize(index + 1)?.to_be_bytes(), &format)?);
+    }
     let mut entry = vec![0; 8];
     entry[7] = 1;
-    entry.extend_from_slice(&wrap(b"keys", &local_key)?);
+    entry.extend_from_slice(&wrap(b"keys", &local_keys)?);
     wrap(b"mebx", &entry)
 }
 
-struct StyleTrack<'a> {
-    header: &'a [u8],
-    id: u32,
-    main_id: u32,
-    timing: &'a AppleLiveStyleFrames<'a>,
-    deltas: &'a [u32],
+/// A display-ordered derived track. Only the thumbnail has a pixel canvas.
+pub(super) struct DerivedTrack<'a> {
+    pub header: &'a [u8],
+    pub id: u32,
+    pub main_id: u32,
+    pub timescale: u32,
+    pub canvas: Option<[u16; 2]>,
+    pub deltas: &'a [u32],
 }
 
-impl StyleTrack<'_> {
-    fn pack(&self, entry: &[u8], sizes: &[u32], offset: u64, auxiliary: bool) -> Result<Vec<u8>> {
+impl DerivedTrack<'_> {
+    pub fn pack(&self, entry: &[u8], sizes: &[u32], offset: u64) -> Result<Vec<u8>> {
+        let auxiliary = self.canvas.is_some();
         let mut tkhd = self.header.to_vec();
         let (id_at, dimensions_at) = match tkhd.first() {
             Some(0) => (12, 76),
@@ -167,11 +173,7 @@ impl StyleTrack<'_> {
         }
         tkhd[1..4].copy_from_slice(&[0, 0, if auxiliary { 14 } else { 15 }]);
         tkhd[id_at..id_at + 4].copy_from_slice(&self.id.to_be_bytes());
-        let dimensions = if auxiliary {
-            [self.timing.width, self.timing.height]
-        } else {
-            [0, 0]
-        };
+        let dimensions = self.canvas.unwrap_or_default();
         let (stored_dimensions, _) = tkhd[dimensions_at..].as_chunks_mut::<4>();
         for (target, dimension) in stored_dimensions.iter_mut().zip(dimensions) {
             *target = (u32::from(dimension) << 16).to_be_bytes();
@@ -190,14 +192,12 @@ impl StyleTrack<'_> {
             references.extend_from_slice(&wrap(b"cdep", &media)?);
             data.extend_from_slice(&wrap(b"tref", &references)?);
         }
-        let duration = *self
-            .timing
-            .boundaries
-            .last()
-            .ok_or_else(|| invalid("missing duration"))?;
-        let duration = u32::try_from(duration)
-            .map_err(|_| invalid("video duration exceeds the media header"))?;
-        let mut mdia = table(b"mdhd", [0, 0, self.timing.timescale, duration, 0x55c40000])?;
+        let duration = self
+            .deltas
+            .iter()
+            .try_fold(0u32, |total, &delta| total.checked_add(delta))
+            .ok_or_else(|| invalid("video duration exceeds the media header"))?;
+        let mut mdia = table(b"mdhd", [0, 0, self.timescale, duration, 0x55c40000])?;
         let mut minf = if auxiliary {
             mdia.extend_from_slice(&handler(b"mhlr", b"auxv", b"Core Media Auxiliary Picture")?);
             wrap(b"vmhd", &[0, 0, 0, 1, 0, 64, 128, 0, 128, 0, 128, 0])?
@@ -473,8 +473,14 @@ pub fn add_apple_live_style_tracks(
     }
     for (kind, entry) in [
         (Resource::Thumbnail, log_sample_entry(frames)?),
-        (Resource::SemanticStyle, metadata_sample_entry(STYLE_NAME)?),
-        (Resource::TextureStyle, metadata_sample_entry(TEXTURE_NAME)?),
+        (
+            Resource::SemanticStyle,
+            metadata_sample_entry(&[(STYLE_NAME, 0)])?,
+        ),
+        (
+            Resource::TextureStyle,
+            metadata_sample_entry(&[(TEXTURE_NAME, 0)])?,
+        ),
     ] {
         let offset = u64::try_from(moov.box_start).map_err(|_| FormatError::overflow(CONTEXT))?
             + 8
@@ -504,14 +510,16 @@ pub fn add_apple_live_style_tracks(
             sizes.push(size);
         }
         added.extend_from_slice(
-            &StyleTrack {
+            &DerivedTrack {
                 header: main,
                 id,
                 main_id: frames.track_id,
-                timing: frames,
+                timescale: frames.timescale,
+                canvas: matches!(kind, Resource::Thumbnail)
+                    .then_some([frames.width, frames.height]),
                 deltas: &deltas,
             }
-            .pack(&entry, &sizes, offset, matches!(kind, Resource::Thumbnail))?,
+            .pack(&entry, &sizes, offset)?,
         );
         id = id
             .checked_add(1)

@@ -57,8 +57,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  real-proxdr:
+  fixture-hosts:
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: crates/xdremux-cli/src
+          persist-credentials: false
+      - id: select
+        shell: bash
+        env:
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          matrix='{"include":[{"os":"ubuntu-latest","compare":true}]}'
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            test "$(git rev-parse HEAD)" = "$EXPECTED_BASE"
+            digest=$(sha256sum crates/xdremux-cli/src/lib.rs | cut -d' ' -f1)
+            # The CLI shipped in #124 moves stdout twice on non-macOS hosts
+            # (E0382). Compare both untouched revisions on macOS and still
+            # build and exercise the candidate against real fixtures on Linux.
+            if [[ "$digest" == a62b144de1c0f9efcbcc0f5dda58f62c3766ae6f933d29ced84db62b5487a518 ]]; then
+              echo "Unmodified #124 CLI requires macOS for the differential test"
+              matrix='{"include":[{"os":"ubuntu-latest","compare":false},{"os":"macos-latest","compare":true}]}'
+            fi
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  real-proxdr:
+    needs: fixture-hosts
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.fixture-hosts.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -70,32 +105,43 @@ jobs:
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-      - name: Install portable HEVC provider
+      - name: Install portable HEVC provider on Linux
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libheif-dev libheif-plugin-x265 libheif-plugin-libde265
+      - name: Install portable HEVC provider on macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install libheif
+          echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-rust-ci
         with:
           cache-group: system-hevc-debug
           save-cache: false
       - name: Verify canonical fixture identities
         working-directory: fixtures
-        run: sha256sum -c SHA256SUMS
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            shasum -a 256 -c SHA256SUMS
+          else
+            sha256sum -c SHA256SUMS
+          fi
       - name: Build canonical Rust CLI
         run: cargo build --locked -p xdremux-cli --bin xdremux-dev --bin xdremux --example revision_equivalence
       - name: Validate canonical real fixtures
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' || !matrix.compare
         run: target/debug/examples/revision_equivalence --check-only target/debug/xdremux
 
       - name: Check out the exact comparison baseline
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.compare
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: archive/differential-base
           persist-credentials: false
       - name: Restore the baseline Rust build cache
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.compare
         uses: Swatinem/rust-cache@v2
         with:
           key: real-media-baseline
@@ -108,7 +154,7 @@ jobs:
           env-vars: ImageOS ImageVersion PKG_CONFIG_
 
       - name: Build the baseline Rust CLI in an independent target directory
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.compare
         working-directory: archive/differential-base
         env:
           EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
@@ -120,5 +166,5 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_BASE"
           cargo build --locked -p xdremux-cli
       - name: Compare baseline and candidate on identical real media
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.compare
         run: target/debug/examples/revision_equivalence archive/differential-base/target/debug/xdremux target/debug/xdremux

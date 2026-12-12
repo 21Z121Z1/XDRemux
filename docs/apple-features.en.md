@@ -235,7 +235,9 @@ A failed request stops the operation. The adapter does not retry that request or
 
 ### Source-native profile and reduced effects
 
-`--apple portrait-oppo` uses OPPO source data without Vision or its private segmentation SPI. It still requires macOS because it uses public ImageIO and Core Image operations.
+`--apple portrait-oppo` uses OPPO source data without Vision. The default path uses ImageIO and Core Image on macOS. For a single file, `--inference-backend portable` uses Rust and libheif with no Apple adapter or inference model. Supply a new `.heic` destination. Batch and in-place operations are unavailable on this path.
+
+The portable writer resizes each available mask in the unblurred JPEG's coded coordinates and applies the display transform through the carrier. Its structural check requires the source matte set, the primary Focus relationship, disparity and ISO gain. Bilinear interpolation can change edges relative to the native guided filter. A generic five-matte validation still requires all five roles.
 
 | Resource | Source-native profile |
 | --- | --- |

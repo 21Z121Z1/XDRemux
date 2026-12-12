@@ -139,7 +139,7 @@ Google Motion Photo outputs retain the original video container bytes (`preserve
 | `--target TARGET` | Destination preset (default `apple`): `apple`, `android-standard` (`standard`, `google`), `samsung`, `oppo`, `vivo`, `xiaomi`, `huawei`, `honor`. |
 | `--motion-format FORMAT` | Explicit Motion Photo format: `pair`, `pvt`, `jpeg`, or `heic`. |
 | `--apple FEATURES` | Comma-separated Apple features: `portrait`, `portrait-oppo`, `styles`, `cinematic`. Currently one feature per run; combining multiple features (e.g. `portrait,styles`) exits with status `2`. Requires `--target apple` if `--target` is set. |
-| `--inference-backend auto\|portable\|apple` | Default `auto`. Selects the Apple framework adapter on macOS or the cross-platform Apple-SPI-free `xdremux-infer` backend on Linux, Windows, and macOS. |
+| `--inference-backend auto\|portable\|apple` | Default `auto`. The explicit `portable` backend uses no models for single-file `portrait-oppo` and center-focus `cinematic`. Other features have separate model and platform requirements. |
 | `--models-dir DIR` | Directory containing local `models.json` and ONNX weights for `--inference-backend portable` (overrides `XDREMUX_MODELS_DIR`). |
 | `--model-profile standard\|high-quality` | Default `standard`. Selects the commercially safe portable ONNX model profile from `models.json`. |
 | `--allow-research-models` | Explicitly admits user-supplied research-only weights (such as Depth Pro 2) marked `research_only: true` for non-commercial research use. |
@@ -180,11 +180,12 @@ Packaging preserves the generated pair's bytes, identifier, and cover time. Exis
 ```bash
 xdremux convert portrait.heic -o portrait_apple.heic --apple portrait
 xdremux convert portrait.heic -o portrait_oppo.heic --apple portrait-oppo
+xdremux convert portrait.heic -o source_masks.heic --apple portrait-oppo --inference-backend portable
 xdremux convert portraits/ -r -o converted/ --apple portrait-oppo -j 2
 xdremux convert motion.jpg --apple styles --motion-format pvt -o motion.pvt
 ```
 
-`--apple portrait` requests the complete 5-matte Apple Portrait resource set (macOS Apple adapter or cross-platform `--inference-backend portable`). `--apple portrait-oppo` uses OPPO depth and available masks without Vision (macOS only; reduced effects). `--apple styles` supports HDR stills (macOS or portable), supported DNG previews (macOS), and Apple Live Photos (macOS).
+`--apple portrait` requests the complete 5-matte Apple Portrait resource set (macOS Apple adapter or cross-platform `--inference-backend portable`). `--apple portrait-oppo` uses OPPO depth and available masks without Vision (reduced effects). For a single input, select `--inference-backend portable` to write a new HEIC without an adapter or models. This path requires the original OPPO resources. It rejects in-place and batch requests. `--apple styles` supports HDR stills (macOS or portable), supported DNG previews (macOS), and Apple Live Photos (macOS).
 
 ### Batch and recovery options
 
@@ -236,6 +237,14 @@ xdremux models verify --models-dir /path/to/models --allow-research-models
 ```
 
 Inspects or verifies a local `models.json` manifest and `xdremux-infer` ONNX Runtime availability without downloading files. `verify` checks SHA-256 checksums for every profile model and rejects entries marked `research_only: true` (including `kind: "depth_pro_2"`) unless `--allow-research-models` is explicitly passed.
+
+## Portable Cinematic center focus
+
+```bash
+xdremux convert ordinary.mov --apple cinematic --inference-backend portable --focal-length-35mm 35 -o pending.mov
+```
+
+The portable path writes one new MOV with a virtual center focus region. Supply a fixed 35 mm equivalent. The structural check covers a restricted set of unrotated AVC inputs. See [input limits and independent validation](cinematic.en.md). An Apple consumer still needs to preprocess this file.
 
 ## Cinematic video on macOS
 

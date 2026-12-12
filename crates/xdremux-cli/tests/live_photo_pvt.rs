@@ -22,6 +22,7 @@ fn run(arguments: &[&std::ffi::OsStr]) -> (u8, String, String) {
     )
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_dev(arguments: &[&std::ffi::OsStr]) -> (u8, String, String) {
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();

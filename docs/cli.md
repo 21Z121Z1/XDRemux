@@ -139,7 +139,7 @@ Google Motion Photo 输出逐字节保留源视频容器（`preserve`）和精�
 | `--target TARGET` | 目标预设（默认 `apple`）：`apple`、`android-standard`（`standard`、`google`）、`samsung`、`oppo`、`vivo`、`xiaomi`、`huawei`、`honor`。 |
 | `--motion-format FORMAT` | 显式实况格式：`pair`、`pvt`、`jpeg` 或 `heic`。 |
 | `--apple FEATURES` | 逗号分隔的 Apple 编辑功能：`portrait`、`portrait-oppo`、`styles`、`cinematic`。当前每次转换支持单个特性；传入多特性组合（如 `portrait,styles`）返回退出码 `2`。指定 `--target` 时需为 `apple`。 |
-| `--inference-backend auto\|portable\|apple` | 默认 `auto`。在 macOS 选择 Apple 框架适配器，或在 Linux、Windows 与 macOS 上选择无 Apple SPI 的跨平台 `xdremux-infer` 后端。 |
+| `--inference-backend auto\|portable\|apple` | 默认 `auto`。显式选择 `portable` 时，单文件 `portrait-oppo` 和中心对焦 `cinematic` 无须模型。其他功能的平台和模型要求见各节。 |
 | `--models-dir DIR` | 包含本地 `models.json` 与 ONNX 权重的目录（覆盖 `XDREMUX_MODELS_DIR`）。 |
 | `--model-profile standard\|high-quality` | 默认 `standard`。从 `models.json` 选择可商用便携式 ONNX 模型档位。 |
 | `--allow-research-models` | 显式准入标记 `research_only: true` 的用户自备研究权重（如 Depth Pro 2），仅供非商业研究使用。 |
@@ -180,11 +180,12 @@ xdremux-dev validate capture.pvt --json
 ```bash
 xdremux convert portrait.heic -o portrait_apple.heic --apple portrait
 xdremux convert portrait.heic -o portrait_oppo.heic --apple portrait-oppo
+xdremux convert portrait.heic -o source_masks.heic --apple portrait-oppo --inference-backend portable
 xdremux convert portraits/ -r -o converted/ --apple portrait-oppo -j 2
 xdremux convert motion.jpg --apple styles --motion-format pvt -o motion.pvt
 ```
 
-`--apple portrait` 生成完整 5 路语义蒙版（macOS Apple 适配器或跨平台 `--inference-backend portable`）；`--apple portrait-oppo` 使用 OPPO 深度与已有蒙版而不调用 Vision（仅 macOS，效果受限）；`--apple styles` 支持 HDR 静态图（macOS 或 portable）、受支持的 DNG 预览图（macOS）与 Apple 实况照片（macOS）。
+`--apple portrait` 生成完整 5 路语义蒙版（macOS Apple 适配器或跨平台 `--inference-backend portable`）；`--apple portrait-oppo` 使用 OPPO 深度与已有蒙版而不调用 Vision（效果受限）。单文件可指定 `--inference-backend portable`，无须适配器或模型即可写出新 HEIC。此路径要求原始 OPPO 资源，拒绝原地替换和批处理。`--apple styles` 支持 HDR 静态图（macOS 或 portable）、受支持的 DNG 预览图（macOS）与 Apple 实况照片（macOS）。
 
 ### 批量与恢复选项
 
@@ -236,6 +237,14 @@ xdremux models verify --models-dir /path/to/models --allow-research-models
 ```
 
 离线查看或校验本地 `models.json` 清单及 `xdremux-infer` ONNX Runtime 可用性，不联网下载任何文件。`verify` 核对所选档位所有模型的 SHA-256，并在未显式传入 `--allow-research-models` 时拒绝标记 `research_only: true` 的模型（包括 `kind: "depth_pro_2"`）。
+
+## 跨平台电影效果中心对焦
+
+```bash
+xdremux convert ordinary.mov --apple cinematic --inference-backend portable --focal-length-35mm 35 -o pending.mov
+```
+
+便携路径写入含虚拟中心对焦区域的新 MOV。需要显式指定固定的 35 mm 等效焦距。结构验证只覆盖部分未旋转的 AVC 输入，详见[输入限制与独立验证](cinematic.md)。Apple 消费端仍需预处理该文件。
 
 ## macOS 电影效果视频
 

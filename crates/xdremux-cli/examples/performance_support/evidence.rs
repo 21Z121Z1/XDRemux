@@ -191,7 +191,10 @@ fn batch(
     expected: u64,
 ) -> Result<()> {
     let receipt = &validation["batch_receipt"];
-    require(receipt["command"] == "batch", "batch receipt is missing")?;
+    require(
+        matches!(receipt["command"].as_str(), Some("convert" | "batch")),
+        "batch receipt is missing",
+    )?;
     counts(
         receipt,
         &[

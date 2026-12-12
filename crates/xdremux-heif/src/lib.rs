@@ -37,8 +37,9 @@ pub use native::{
 };
 pub use orientation::{primary_coded_geometry, PrimaryCodedGeometry};
 pub use portable_validate::{
-    validate_portable_portrait_heif, validate_portable_styles_and_texture_heif,
-    PortablePortraitValidationFacts, PortableStylesValidationFacts,
+    validate_portable_oppo_portrait_heif, validate_portable_portrait_heif,
+    validate_portable_styles_and_texture_heif, PortablePortraitValidationFacts,
+    PortableStylesValidationFacts,
 };
 pub use semantic::{
     attach_portable_focus_xmp, attach_portable_portrait_disparity, attach_portable_semantic_mattes,

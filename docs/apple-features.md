@@ -235,7 +235,9 @@ Rust 负责源数据预检、OPPO 数据块解析、焦点与方向策略、容�
 
 ### 源数据模式与效果限制
 
-`--apple portrait-oppo` 使用 OPPO 源数据，不调用 Vision 或其私有分割 SPI。由于仍使用公开 ImageIO 和 Core Image 操作，该模式依然需要 macOS。
+`--apple portrait-oppo` 使用 OPPO 源数据，不调用 Vision。默认路径使用 macOS 的 ImageIO 和 Core Image。单文件指定 `--inference-backend portable` 时使用 Rust 与 libheif，无须 Apple 适配器或推理模型。请指定新的 `.heic` 目标。该路径不支持批处理或原地替换。
+
+便携写入器在未虚化 JPEG 的编码坐标下缩放有效蒙版，由主图承载显示变换。结构检查要求蒙版集合与来源一致，焦点关联主图，同时包含视差和 ISO 增益。双线性插值与原生引导滤波可能产生不同的边缘。通用五蒙版校验仍要求全部五个角色。
 
 | 资源 | 源数据模式 |
 | --- | --- |

@@ -195,11 +195,11 @@ impl MotionFormat {
 pub(crate) enum AppleFeature {
     /// Generate or preserve the complete Apple Portrait editing resource set (cross-platform).
     Portrait,
-    /// Use OPPO depth and available masks without Vision; reduced portrait effects (macOS).
+    /// Use captured OPPO depth and masks without Vision (single files with portable).
     PortraitOppo,
     /// Generate Photographic Styles and Texture Styles for HDR stills (cross-platform), DNGs, and Live Photos (macOS 27).
     Styles,
-    /// Infer pending Cinematic editing metadata for ordinary video (macOS 27).
+    /// Create a pending Cinematic MOV (portable center AF or macOS 27).
     Cinematic,
 }
 
@@ -1362,6 +1362,43 @@ fn run_dng_styles_convert(
     }
 }
 
+fn report_model_free_conversion(
+    language: Language,
+    json: bool,
+    paths: (&Path, &Path),
+    kind: &str,
+    result: Result<PathBuf, xdremux_runtime::RuntimeError>,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> CliOutcome {
+    let (input, output) = paths;
+    match result {
+        Ok(path) if json => write_single_json_success(input, kind, &[path], None, stdout),
+        Ok(path) => CliOutcome::from_success(
+            writeln!(
+                stdout,
+                "{}",
+                message!(
+                    language,
+                    "created: {} (backend=portable evidence=portable-structural)",
+                    "已创建：{}（后端=portable 证据=portable-structural）",
+                    path.display()
+                )
+            )
+            .is_ok(),
+        ),
+        Err(e) => report_single_failure(
+            language,
+            json,
+            input,
+            Some(output),
+            e.to_string(),
+            stdout,
+            stderr,
+        ),
+    }
+}
+
 fn run_portable_portrait_convert(
     language: Language,
     runtime: &PortableRuntime,
@@ -1581,6 +1618,19 @@ fn run_single_convert(
             name.push(".xdremux.mov");
             input.with_file_name(name)
         });
+        if arguments.inference_backend == InferenceBackendPreference::Portable {
+            let result =
+                PortableRuntime::new().generate_portable_cinematic_file(&input, &output, &options);
+            return report_model_free_conversion(
+                language,
+                arguments.json,
+                (&input, &output),
+                "cinematic",
+                result,
+                stdout,
+                stderr,
+            );
+        }
         return run_cinematic_envelope(
             language,
             CinematicEnvelopeArgs {
@@ -2095,6 +2145,19 @@ fn run_single_convert(
                 container: container_for_output(&output),
                 ..request
             };
+            if apple.portrait_oppo
+                && arguments.inference_backend == InferenceBackendPreference::Portable
+            {
+                return report_model_free_conversion(
+                    language,
+                    arguments.json,
+                    (&input, &output),
+                    "pro-xdr",
+                    runtime.convert_portable_oppo_portrait_file(&source, &output),
+                    stdout,
+                    stderr,
+                );
+            }
             if apple.portrait_any() {
                 let use_portable = match arguments.should_use_portable_for_proxdr(apple) {
                     Ok(value) => value,
@@ -2453,7 +2516,7 @@ fn run_cinematic_envelope(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (&arguments.options, stdout);
+        let _ = &arguments.options;
         report_single_failure(
             language,
             json_output,
@@ -2461,8 +2524,8 @@ fn run_cinematic_envelope(
             Some(&arguments.output),
             message!(
                 language,
-                "--apple cinematic requires macOS and Apple's Cinematic frameworks",
-                "--apple cinematic 需要 macOS 和 Apple Cinematic 框架"
+                "native --apple cinematic requires macOS and Apple's Cinematic frameworks. For center focus use --inference-backend portable --focal-length-35mm MM",
+                "原生 --apple cinematic 需要 macOS 和 Apple Cinematic 框架。中心对焦可用 --inference-backend portable --focal-length-35mm MM"
             ),
             stdout,
             stderr,
@@ -3119,11 +3182,52 @@ fn run_convert(
         return CliOutcome::Usage;
     }
 
+    // Native Cinematic is unavailable on this host even if the path is
+    // missing. Report that capability before discovery can misclassify a
+    // single input as a batch and reject its file destination.
+    #[cfg(not(target_os = "macos"))]
+    if apple.cinematic
+        && arguments.inference_backend != InferenceBackendPreference::Portable
+        && arguments.inputs.len() == 1
+    {
+        return run_single_convert(
+            language,
+            arguments.inputs[0].clone(),
+            arguments.output.clone(),
+            &arguments,
+            apple,
+            stdout,
+            stderr,
+        );
+    }
+
     let single_file_root = arguments.inputs.len() == 1
         && fs::symlink_metadata(&arguments.inputs[0])
             .map(|meta| meta.is_file())
             .unwrap_or(false);
 
+    if (apple.cinematic || apple.portrait_oppo)
+        && arguments.inference_backend == InferenceBackendPreference::Portable
+        && (!single_file_root
+            || arguments.in_place
+            || arguments.categorize
+            || arguments.resume
+            || arguments
+                .output
+                .as_deref()
+                .is_some_and(is_output_directory_hint))
+    {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(
+                language,
+                "error: portable cinematic and portrait-oppo require one file and a new output",
+                "错误：便携式 cinematic 和 portrait-oppo 需要单个输入文件和新的输出文件"
+            )
+        );
+        return CliOutcome::Usage;
+    }
     if arguments.in_place {
         if single_file_root {
             let input = arguments.inputs[0].clone();

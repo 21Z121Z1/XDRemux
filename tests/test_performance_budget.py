@@ -452,6 +452,14 @@ class PerformanceBudgetTests(unittest.TestCase):
         reference["cases"]["batch-3"] = reference["cases"].pop("hdr-lhdr-mono400")
         result = self.run_checker(current, launches(), reference)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        unified = copy.deepcopy(current)
+        for sample in unified["cases"][0]["samples"]:
+            sample["validation"]["batch_receipt"]["command"] = "convert"
+        result = self.run_checker(unified, launches(), reference)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        unrelated = copy.deepcopy(unified)
+        unrelated["cases"][0]["samples"][0]["validation"]["batch_receipt"]["command"] = "inspect"
+        self.assertEqual(self.run_checker(unrelated, launches(), reference).returncode, 2)
         aliased = copy.deepcopy(current)
         for sample in aliased["cases"][0]["samples"]:
             validation = sample["validation"]
