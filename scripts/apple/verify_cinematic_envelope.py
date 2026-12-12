@@ -105,7 +105,7 @@ def main() -> None:
         ordinary_hash = digest(ordinary)
         pending = case / "pending.mov"
         environment = os.environ | {"XDREMUX_APPLE_ADAPTER": str(adapter)}
-        run([str(cli), "convert", "--apple-cinematic", "--input", str(ordinary), "--output", str(pending),
+        run([str(cli), "convert", str(ordinary), "-o", str(pending), "--apple", "cinematic",
              "--focal-length-35mm", str(args.focal_length_35mm), "--aperture", str(args.aperture)], case / "generate.log", environment)
         run([str(probe), "verify", str(ordinary), str(pending), str(case / "consumer.json"), str(args.aperture)], case / "consumer.log")
         consumer = json.loads((case / "consumer.json").read_text())
@@ -151,8 +151,8 @@ def main() -> None:
             os.link(row["ordinary"], batch_dir / f"input-{index + 1}.mov")
         destination = out / "batch-outputs"
         environment = os.environ | {"XDREMUX_APPLE_ADAPTER": str(adapter)}
-        run([str(cli), "batch", "--input-dir", str(batch_dir), "--output-dir", str(destination),
-             "--apple-cinematic", "--jobs", "2", "--json", "--focal-length-35mm", str(args.focal_length_35mm),
+        run([str(cli), "convert", str(batch_dir), "-o", str(destination),
+             "--apple", "cinematic", "-j", "2", "--json", "--focal-length-35mm", str(args.focal_length_35mm),
              "--aperture", str(args.aperture)], out / "batch.json", environment)
         receipt = json.loads((out / "batch.json").read_text())
         if receipt["failures"] or len(receipt["successes"]) != len(selected):

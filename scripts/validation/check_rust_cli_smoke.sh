@@ -44,7 +44,7 @@ app1 = b"\xff\xe1" + struct.pack(">H", len(packet) + 2) + packet
 out.write_bytes(b"\xff\xd8" + app1 + b"\xff\xd9" + video)
 PY
 
-cargo run --locked --quiet -p xdremux-cli -- inspect "$FIXTURE" --json > "$REPORT"
+cargo run --locked --quiet -p xdremux-cli --bin xdremux-dev -- inspect "$FIXTURE" --json > "$REPORT"
 
 python3 - "$REPORT" <<'PY'
 import json
@@ -61,9 +61,9 @@ assert report["stream_count"] == 1, report
 PY
 
 printf 'synthetic metadata Oplus_16 payload' > "$CATEGORIZE_INPUT"
-cargo run --locked --quiet -p xdremux-cli -- categorize \
-  --input "$CATEGORIZE_INPUT" \
-  --output-dir "$CATEGORIZE_OUTPUT" \
+cargo run --locked --quiet -p xdremux-cli --bin xdremux -- categorize \
+  "$CATEGORIZE_INPUT" \
+  -o "$CATEGORIZE_OUTPUT" \
   --dry-run \
   --json > "$CATEGORIZE_REPORT"
 
@@ -83,45 +83,56 @@ assert report["items"][0]["classification"]["primary_capture_mode"] == "portrait
 assert not output.exists(), output
 PY
 
-cargo run --locked --quiet -p xdremux-cli -- --help | grep -F "canonical Rust runtime" >/dev/null
-cargo run --locked --quiet -p xdremux-cli -- inspect --help | grep -F "Inspect one input" >/dev/null
-cargo run --locked --quiet -p xdremux-cli -- convert --help | grep -F -- "--input <INPUT>" >/dev/null
-cargo run --locked --quiet -p xdremux-cli -- convert --help | grep -F "Convert one supported source" >/dev/null
-cargo run --locked --quiet -p xdremux-cli -- batch --help | grep -F "Convert a deterministic batch" >/dev/null
-cargo run --locked --quiet -p xdremux-cli -- batch --help | grep -F -- "--input-dir <DIR>" >/dev/null
-cargo run --locked --quiet -p xdremux-cli -- batch --help | grep -F -- "--recursive" >/dev/null
-cargo run --locked --quiet -p xdremux-cli -- batch --help | grep -F -- "--skip-existing" >/dev/null
-cargo run --locked --quiet -p xdremux-cli -- batch --help | grep -F -- "--resume" >/dev/null
-cargo run --locked --quiet -p xdremux-cli -- batch --help | grep -F -- "--checkpoint <FILE>" >/dev/null
-cargo run --locked --quiet -p xdremux-cli -- categorize --help | grep -F "Classify photo assets" >/dev/null
-cargo run --locked --quiet -p xdremux-cli -- categorize --help | grep -F -- "--output-dir <DIR>" >/dev/null
-cargo run --locked --quiet -p xdremux-cli -- categorize --help | grep -F -- "--dry-run" >/dev/null
-cargo run --locked --quiet -p xdremux-cli -- validate --help | grep -F "Validate one canonical output" >/dev/null
-cargo run --locked --quiet -p xdremux-cli -- validate --help | grep -F -- "--json" >/dev/null
-
-for command in convert batch; do
-    help="$(cargo run --locked --quiet -p xdremux-cli -- "$command" --help)"
-    grep -F -- "--oppo-compatible" <<<"$help" >/dev/null
-    for forbidden in --family --oppo-camera-tail --input-processing --tmap-format; do
-        if grep -F -- "$forbidden" <<<"$help" >/dev/null; then
-            echo "internal policy option $forbidden leaked into $command help" >&2
-            exit 1
-        fi
-    done
-    if grep -E -- '(^|[[:space:]])--oppo-compat([=[:space:]]|$)' <<<"$help" >/dev/null; then
-        echo "internal policy option --oppo-compat leaked into $command help" >&2
+root_help="$(cargo run --locked --quiet -p xdremux-cli --bin xdremux -- --help)"
+grep -F "convert" <<<"$root_help" >/dev/null
+grep -F "hdr-look" <<<"$root_help" >/dev/null
+grep -F "categorize" <<<"$root_help" >/dev/null
+grep -F "models" <<<"$root_help" >/dev/null
+for removed in batch inspect validate reconstruct-styles dng-styles; do
+    if grep -F -- "$removed" <<<"$root_help" >/dev/null; then
+        echo "removed subcommand $removed leaked into public xdremux help" >&2
         exit 1
     fi
 done
 
-# Exercise the public OPPO Gallery intent through the actual CLI, not only the
-# runtime API. This fixture also proves source generation is inferred rather
-# than supplied by a family override.
+cargo run --locked --quiet -p xdremux-cli --bin xdremux-dev -- inspect --help | grep -F "Inspect one input" >/dev/null
+cargo run --locked --quiet -p xdremux-cli --bin xdremux-dev -- validate --help | grep -F "Validate one canonical output" >/dev/null
+cargo run --locked --quiet -p xdremux-cli --bin xdremux-dev -- validate --help | grep -F -- "--json" >/dev/null
+cargo run --locked --quiet -p xdremux-cli --bin xdremux-dev -- reconstruct-styles --help | grep -F -- "--display-headroom" >/dev/null
+
+convert_help="$(cargo run --locked --quiet -p xdremux-cli --bin xdremux -- convert --help)"
+for required in "<INPUT>..." "--output <PATH>" "--in-place" "--recursive" "--target <TARGET>" "--motion-format <FORMAT>" "--apple <FEATURES>" "--jobs <N>" "--resume" "--categorize" "--yes" "--json"; do
+    grep -F -- "$required" <<<"$convert_help" >/dev/null
+done
+for forbidden in --family --oppo-camera-tail --input-processing --tmap-format --oppo-compatible --live-photo-output --motion-target --skip-existing --checkpoint --hdr-profile --jpeg-registered-metadata; do
+    if grep -F -- "$forbidden" <<<"$convert_help" >/dev/null; then
+        echo "internal or removed option $forbidden leaked into convert help" >&2
+        exit 1
+    fi
+done
+
+cargo run --locked --quiet -p xdremux-cli --bin xdremux -- categorize --help | grep -F "Classify photo assets" >/dev/null
+cargo run --locked --quiet -p xdremux-cli --bin xdremux -- categorize --help | grep -F -- "--output <DIR>" >/dev/null
+cargo run --locked --quiet -p xdremux-cli --bin xdremux -- categorize --help | grep -F -- "--recursive" >/dev/null
+cargo run --locked --quiet -p xdremux-cli --bin xdremux -- categorize --help | grep -F -- "--dry-run" >/dev/null
+
+hdr_look_help="$(cargo run --locked --quiet -p xdremux-cli --bin xdremux -- hdr-look --help)"
+for required in "--de-ltm" "--no-de-ltm" "--hdr-upconvert" "--no-hdr-upconvert" "--output <DIR>" "--recursive" "--motion-format <pair|pvt>" "--dry-run" "--json"; do
+    grep -F -- "$required" <<<"$hdr_look_help" >/dev/null
+done
+for forbidden in --max-edge --headroom --output-dir --live-photo-output; do
+    if grep -F -- "$forbidden" <<<"$hdr_look_help" >/dev/null; then
+        echo "removed $forbidden leaked into hdr-look help" >&2
+        exit 1
+    fi
+done
+
+# Exercise the public OPPO Gallery intent through --target oppo.
 test -s "$OPPO_SOURCE"
-cargo run --locked --quiet -p xdremux-cli -- convert \
-    --input "$OPPO_SOURCE" \
-    --output "$OPPO_OUTPUT" \
-    --oppo-compatible
+cargo run --locked --quiet -p xdremux-cli --bin xdremux -- convert \
+    "$OPPO_SOURCE" \
+    -o "$OPPO_OUTPUT" \
+    --target oppo
 
 test -s "$OPPO_OUTPUT"
-cargo run --locked --quiet -p xdremux-cli -- validate "$OPPO_OUTPUT" >/dev/null
+cargo run --locked --quiet -p xdremux-cli --bin xdremux-dev -- validate "$OPPO_OUTPUT" >/dev/null

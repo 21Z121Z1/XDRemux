@@ -10,15 +10,16 @@ The Rust `xdremux` CLI detects source type, HDR structure, and conversion routin
 
 | Task | Result or command |
 | --- | --- |
-| Convert a ProXDR or dual-layer HDR still | ISO/TS 21496-1 HDR HEIC (lossless HEVC remux) or two-image HDR JPEG (`.jpg`/`.jpeg`), with optional `--hdr-profile bt2020-pq\|bt2020-hlg`. |
-| Convert a supported Motion Photo | A matched Apple Live Photo pair, or a target Android/Google Motion Photo via `--target` / `--motion-target`. |
-| Package a Live Photo | `--live-photo-output pvt` creates a directory with the validated pair and metadata. |
-| Request OPPO Gallery compatibility | `--oppo-compatible` applies to ProXDR stills. |
-| Add Apple editing resources | Portrait, Photographic Styles, and Texture Styles require the documented source and macOS capabilities. |
-| Add pending Cinematic metadata | Experimental `--apple-cinematic` prepares ordinary video for a separate native processing step. |
-| Convert a collection | `batch` plans outputs and reports each result. |
-| Sort assets | `categorize` or `batch --categorize` uses asset type and capture mode. |
-| Examine files | `inspect` reports source facts. `validate` checks supported outputs. |
+| Convert a ProXDR or dual-layer HDR still | `xdremux convert <INPUT>...` writes ISO/TS 21496-1 HDR HEIC (lossless HEVC remux) or two-image HDR JPEG (`.jpg`/`.jpeg`). |
+| Convert a supported Motion Photo | A matched Apple Live Photo pair by default, or a target Android/Google Motion Photo via `--target` / `--motion-format`. |
+| Package a Live Photo | `--motion-format pvt` creates a `.pvt` directory with the validated pair and metadata. |
+| Request OPPO Gallery compatibility | `--target oppo` applies to ProXDR stills and OPPO Motion Photo targets. |
+| Add Apple editing resources | `--apple portrait\|portrait-oppo\|styles\|cinematic` selects Apple Portrait, Photographic & Texture Styles (including DNG preview Styles), or experimental pending Cinematic video metadata. |
+| Render HDR look | `xdremux hdr-look <INPUT>...` renders HDR stills and Live Photos with De-LTM or the original look. |
+| Convert a collection | Pass multiple files or directories (with optional `-r`, `-o <DIR>`, `-j <N>`, `--resume`, `--categorize`, `--json`) directly to `xdremux convert`. |
+| Sort assets | `xdremux categorize <INPUT>... -o <DIR>` or `xdremux convert --categorize` organizes assets by type and capture mode. |
+| Inspect local portable ONNX models | `xdremux models list` and `xdremux models verify` inspect local `models.json` manifests for `--inference-backend portable`. |
+| Internal diagnostics and validation | Unpackaged `xdremux-dev` (`inspect`, `validate`, `reconstruct-styles`) supports contributor checks. |
 
 The complete Mac product targets Apple silicon (`arm64`) and macOS 27. Prebuilt CLI archives are also produced for Linux (`x86_64`) and Windows (`x86_64`) with pinned native HEVC libraries, alongside portable source builds and tests. A portable build does not establish Apple framework support or Photos editing behavior.
 
@@ -45,69 +46,67 @@ cargo run --locked -p xdremux-cli -- --help
 
 For the Apple adapter and relocatable packages on macOS, Linux, and Windows, use the [development guide](docs/development.en.md).
 
-## Convert one photo
+## Convert one photo or a collection
 
-> [!CAUTION]
-> For a ProXDR still, omitting `--output` replaces the input after conversion succeeds. Specify a separate output to retain the original file.
+> [!NOTE]
+> Omitting `-o`/`--output` never overwrites originals: XDRemux writes beside the source (for example `IMG_001.xdremux.heic`). Pass `--in-place` to explicitly replace ProXDR or ISO HDR stills in place.
 
 Convert a supported ProXDR still:
 
 ```bash
-xdremux convert --input IMG_001.heic --output IMG_001_hdr.heic
+xdremux convert IMG_001.heic -o IMG_001_hdr.heic
+xdremux convert IMG_001.heic --in-place
 ```
 
 Convert a supported Motion Photo:
 
 ```bash
-xdremux convert --input IMG_001.jpg
-xdremux convert --input IMG_001.jpg --target xiaomi --output IMG_001MP.jpg
+xdremux convert IMG_001.jpg
+xdremux convert IMG_001.jpg --target xiaomi -o IMG_001MP.jpg
 ```
 
-Without `--target`, Motion Photo conversion still creates a matched HEIC and MOV pair and keeps the source unchanged. `--target` accepts `apple`, `android-standard` (aliases `standard` and `google`; one plan and the same output bytes), `samsung`, `oppo`, `vivo`, `xiaomi`, or `huawei`. It prints the evidence for this input before writing. A non-interactive run needs `--accept-unverified-target`, which does not enable a missing encoder. OnePlus and realme use `oppo`. `xiaomi` and `android-standard` write a public Motion Photo. `oppo` carries existing OpCamera fields on JPEG. 17.10.62 and 25.17.35 both require `image/jpeg`, so this is not a HEIF playback claim. `vivo` keeps repository samples that already have both UUID boxes, and writes other JPEG Motion Photos as one JPEG plus the preserved MP4 with ExtInfo before the video. A HEIC still stops before re-encoding. 10.0.10.42 is the Y04s/W20 package, not a device-recognition result. `huawei` keeps a file only when it is already an OpenHarmony HEIC still plus an appended MP4. It does not invent `videoId`, and it does not publish the Android gallery 11.0.19.478 40-byte tail. Harmony gallery import is not verified. A HEIC source with `--target oppo` is planned as a JPEG Motion Photo and stops before the still is re-encoded. Preserved video bytes stay unchanged. A structural check is not a gallery result. See the [CLI reference](docs/cli.en.md).
+Without `--target`, Motion Photo conversion creates a matched HEIC and MOV pair and keeps the source unchanged. `--target` accepts `apple`, `android-standard` (aliases `standard` and `google`; one plan and the same output bytes), `samsung`, `oppo`, `vivo`, `xiaomi`, `huawei`, or `honor`. It prints the evidence for this input before writing. A non-interactive run needs `-y`/`--yes`, which does not enable a missing encoder. OnePlus and realme use `oppo`. `xiaomi` and `android-standard` write a public Motion Photo. `oppo` carries existing OpCamera fields on JPEG. 17.10.62 and 25.17.35 both require `image/jpeg`, so this is not a HEIF playback claim. `vivo` keeps repository samples that already have both UUID boxes, and writes other JPEG Motion Photos as one JPEG plus the preserved MP4 with ExtInfo before the video. A HEIC still stops before re-encoding. 10.0.10.42 is the Y04s/W20 package, not a device-recognition result. `huawei` keeps a file only when it is already an OpenHarmony HEIC still plus an appended MP4. It does not invent `videoId`, and it does not publish the Android gallery 11.0.19.478 40-byte tail. Harmony gallery import is not verified. A HEIC source with `--target oppo` is planned as a JPEG Motion Photo and stops before the still is re-encoded. Preserved video bytes stay unchanged. A structural check is not a gallery result. See the [CLI reference](docs/cli.en.md).
 
-For a ProXDR still intended for OPPO Gallery, add the compatibility option:
+For a ProXDR still intended for OPPO Gallery, use `--target oppo`:
 
 ```bash
-xdremux convert --input IMG_001.heic --output IMG_001_oppo.heic --oppo-compatible
+xdremux convert IMG_001.heic -o IMG_001_oppo.heic --target oppo
 ```
 
-Motion Photo conversion rejects `--oppo-compatible`. PVT output and Apple editing options have separate requirements in the [CLI reference](docs/cli.en.md).
-
-## Convert a batch
+Convert a directory or multiple files with the same `convert` command:
 
 ```bash
-xdremux batch --input-dir photo_dump/ --recursive --output-dir converted/
+xdremux convert photo_dump/ -r -o converted/
+xdremux convert photo_dump/ -r -o converted/ --resume --json
 ```
 
-Batch plans output paths before it writes files. It limits concurrency with `--jobs` and reports failures per item. Use `--json` for a structured receipt.
+Multi-file and directory conversions plan output paths before writing files, limit concurrency with `-j`/`--jobs`, and report failures per item. Live Photo `--resume` reuses completed outputs inside `-o <DIR>` only when durable source and output provenance match. See [batch and recovery options](docs/cli.en.md#batch-and-recovery-options).
 
-Live Photo checkpoint reuse requires matching source and output identity. It does not mean that every existing output can be skipped. See [batch options and recovery](docs/cli.en.md#batch).
+## Render HDR look
+
+```bash
+xdremux hdr-look photo_dump/ -r -o hdr-look-out/
+xdremux hdr-look capture.HEIC capture.MOV --motion-format pvt -o hdr-look-out/
+```
+
+`hdr-look` renders HDR stills and Live Photos using De-LTM (default) or the original look (`--no-de-ltm --hdr-upconvert`).
 
 ## Categorize assets
 
 ```bash
-xdremux categorize --input photo_dump/ --output-dir categorized/ --dry-run
-xdremux categorize --input photo_dump/ --output-dir categorized/
+xdremux categorize photo_dump/ -r -o categorized/ --dry-run
+xdremux categorize photo_dump/ -r -o categorized/
 ```
 
-The first command reports the plan without publishing files. The second copies assets into classification folders. A validated Live Photo still and MOV remain one asset. Use `batch --categorize` to place converted results in those folders.
-
-## Inspect and validate
-
-```bash
-xdremux inspect IMG_001.heic --json
-xdremux validate IMG_001_hdr.heic --json
-```
-
-`inspect` reports parsed source facts. Plain `validate` checks supported HDR HEIF, a Live Photo pair, or a PVT package. Structural validation does not establish gallery display or interactive editing.
+The first command reports the plan without publishing files. The second copies assets into classification folders. Directory recursion is opt-in via `-r`/`--recursive`. A validated Live Photo still and MOV remain one asset. Use `xdremux convert --categorize` to place converted results directly in those folders.
 
 ## Apple editing features
 
-Rust selects the feature, prepares resources, validates results, and publishes output. The Swift adapter performs operations that require Apple frameworks.
+Rust selects the feature, prepares resources, validates results, and publishes output. The Swift adapter performs operations that require Apple frameworks; `--inference-backend portable` runs cross-platform still-photo Portrait and Styles via local ONNX models (`xdremux models verify`).
 
-`--apple-portrait` requests the complete portrait resource set. `--apple-portrait-oppo` uses OPPO depth and available masks without Vision segmentation. The latter has reduced effects and still requires public ImageIO and Core Image APIs on macOS.
+`--apple portrait` requests the complete portrait resource set. `--apple portrait-oppo` uses OPPO depth and available masks without Vision segmentation. The latter has reduced effects and still requires public ImageIO and Core Image APIs on macOS.
 
-`--apple-styles` generates Photographic Styles and inferred Texture Styles on the supported macOS host. `--apple-cinematic` generates pending metadata for ordinary video. A pending Cinematic state does not guarantee that Photos can process every input.
+`--apple styles` generates Photographic Styles and inferred Texture Styles for HDR stills, supported OPPO DNG previews, and macOS Live Photos. `--apple cinematic` generates pending metadata for ordinary video. A pending Cinematic state does not guarantee that Photos can process every input.
 
 Use the [Apple feature guide](docs/apple-features.en.md) and [Cinematic contract](docs/cinematic.en.md) for source requirements and validation limits.
 

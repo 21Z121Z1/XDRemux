@@ -1,9 +1,12 @@
 //! The convert entry point must accept a standalone ISO dual-layer HEIF and
-//! publish the requested profile without relabeling the source encoding.
+//! publish valid HEIF or two-image JPEG outputs without relabeling non-PQ encodings.
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use xdremux_engine::{ConversionRequest, HdrExportProfile};
+use xdremux_runtime::PortableRuntime;
 
 fn fixture(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -30,7 +33,13 @@ fn path_arg(path: &Path) -> OsString {
     path.as_os_str().to_owned()
 }
 
-fn run(args: Vec<OsString>) -> (u8, String, String) {
+fn convert(input: &Path, output: &Path) -> (u8, String, String) {
+    let args = vec![
+        OsString::from("convert"),
+        path_arg(input),
+        OsString::from("-o"),
+        path_arg(output),
+    ];
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let code = xdremux_cli::run_from(args, &mut stdout, &mut stderr);
@@ -41,69 +50,69 @@ fn run(args: Vec<OsString>) -> (u8, String, String) {
     )
 }
 
-fn convert(input: &Path, output: &Path, extra: &[&str]) -> (u8, String, String) {
-    let mut args = vec![
-        OsString::from("convert"),
-        OsString::from("--input"),
-        path_arg(input),
-        OsString::from("--output"),
-        path_arg(output),
-    ];
-    args.extend(extra.iter().map(OsString::from));
-    run(args)
-}
-
 #[test]
-fn a_published_iso_heif_reconverts_to_another_profile() {
+fn a_published_iso_heif_remuxes_and_validates_through_dev_cli() {
     let work = unique_dir();
     let input = fixture("proxdr/oppo/find-x7-ultra/lhdr-v2-05.heic");
-    let pq = work.join("pq.heic");
-    let hlg = work.join("hlg.heic");
+    let first = work.join("first.heic");
+    let second = work.join("second.heic");
 
-    let (code, stdout, stderr) = convert(&input, &pq, &["--hdr-profile", "bt2020-pq"]);
-    assert_eq!(code, 0, "PQ conversion failed: {stderr}");
+    let (code, stdout, stderr) = convert(&input, &first);
+    assert_eq!(code, 0, "first conversion failed: {stderr}");
     assert!(stdout.contains("converted:"), "{stdout}");
 
-    let (code, stdout, stderr) = convert(&pq, &hlg, &["--hdr-profile", "bt2020-hlg"]);
+    let (code, stdout, stderr) = convert(&first, &second);
     assert_eq!(
         code, 0,
         "the published file must convert through the ISO graph path: {stderr}"
     );
     assert!(stdout.contains("converted:"), "{stdout}");
 
-    let (code, stdout, stderr) = run(vec![
-        OsString::from("validate"),
-        path_arg(&hlg),
-        OsString::from("--hdr-profile"),
-        OsString::from("bt2020-hlg"),
-        OsString::from("--semantic"),
-        OsString::from("--decode-hdr"),
-        OsString::from("--json"),
-    ]);
-    assert_eq!(code, 0, "validation failed: {stderr}");
-    let document: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let mut val_out = Vec::new();
+    let mut val_err = Vec::new();
+    let code = xdremux_cli::run_dev_from(
+        vec![
+            OsString::from("validate"),
+            path_arg(&second),
+            OsString::from("--semantic"),
+            OsString::from("--json"),
+        ],
+        &mut val_out,
+        &mut val_err,
+    );
+    assert_eq!(
+        code,
+        0,
+        "validation failed: {}",
+        String::from_utf8_lossy(&val_err)
+    );
+    let document: serde_json::Value = serde_json::from_slice(&val_out).expect("valid JSON");
     assert_eq!(document["valid"], true);
     assert_eq!(document["kind"], "iso-hdr-heif");
-    assert_eq!(
-        document["details"]["value"]["semantics"]["hdr_profile"],
-        "bt2020-hlg"
-    );
-    assert!(document["details"]["value"]["semantics"]["decoded_hdr"].is_object());
 
     fs::remove_dir_all(work).ok();
 }
 
 #[test]
-fn a_non_pq_iso_source_needs_a_matching_profile() {
+fn a_non_pq_iso_source_is_not_relabeled_by_default_compatible_layout() {
     let work = unique_dir();
-    let input = fixture("proxdr/oppo/find-x7-ultra/lhdr-v2-05.heic");
+    let source = fs::read(fixture("proxdr/oppo/find-x7-ultra/lhdr-v2-05.heic")).unwrap();
     let hlg = work.join("hlg.heic");
     let plain = work.join("plain.heic");
 
-    let (code, _, stderr) = convert(&input, &hlg, &["--hdr-profile", "bt2020-hlg"]);
-    assert_eq!(code, 0, "HLG conversion failed: {stderr}");
+    PortableRuntime::new()
+        .convert_proxdr_file(
+            &source,
+            &hlg,
+            ConversionRequest {
+                hdr_profile: HdrExportProfile::Bt2020Hlg,
+                ..ConversionRequest::default()
+            },
+            |_| {},
+        )
+        .unwrap();
 
-    let (code, _, stderr) = convert(&hlg, &plain, &[]);
+    let (code, _, stderr) = convert(&hlg, &plain);
     assert_eq!(code, 1, "the compatible layout must not relabel HLG");
     assert!(
         stderr.contains("compatible layout declares BT.2020 PQ"),
@@ -121,10 +130,10 @@ fn a_published_iso_heif_converts_to_a_two_image_jpeg() {
     let pq = work.join("pq.heic");
     let jpeg = work.join("output.jpg");
 
-    let (code, _, stderr) = convert(&input, &pq, &["--hdr-profile", "bt2020-pq"]);
+    let (code, _, stderr) = convert(&input, &pq);
     assert_eq!(code, 0, "PQ conversion failed: {stderr}");
 
-    let (code, stdout, stderr) = convert(&pq, &jpeg, &[]);
+    let (code, stdout, stderr) = convert(&pq, &jpeg);
     assert_eq!(
         code, 0,
         "an ISO source must convert to a two-image JPEG: {stderr}"

@@ -153,12 +153,9 @@ fn convert_reports_preserved_hdr_metadata_and_publishes_it() {
 
     let args = vec![
         OsString::from("convert"),
-        OsString::from("--input"),
         path_arg(&input),
-        OsString::from("--output"),
+        OsString::from("-o"),
         path_arg(&output),
-        OsString::from("--hdr-profile"),
-        OsString::from("bt2020-pq"),
     ];
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
@@ -191,7 +188,7 @@ fn convert_reports_preserved_hdr_metadata_and_publishes_it() {
     );
     assert!(observed.has_dynamic_metadata());
     let mut json = Vec::new();
-    let code = xdremux_cli::run_from(
+    let code = xdremux_cli::run_dev_from(
         [
             OsString::from("validate"),
             output.as_os_str().to_owned(),

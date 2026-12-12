@@ -90,8 +90,8 @@ mod tests {
     use clap::Parser;
     #[test]
     fn public_command_accepts_multiple_sources_and_a_gain_map_resolution_limit() {
-        let parsed = crate::Cli::try_parse_from([
-            "xdremux",
+        let parsed = crate::DevCli::try_parse_from([
+            "xdremux-dev",
             "reconstruct-styles",
             "--input",
             "photo.part1.heic",
@@ -103,8 +103,8 @@ mod tests {
             "1024",
         ])
         .unwrap();
-        let crate::RootCommand::ReconstructStyles(args) = parsed.command else {
-            panic!("wrong public command")
+        let crate::DevCommand::ReconstructStyles(args) = parsed.command else {
+            panic!("wrong dev command")
         };
         assert_eq!(args.inputs.len(), 2);
         assert_eq!(args.max_edge, 1024);
@@ -114,8 +114,8 @@ mod tests {
     #[test]
     fn public_command_selects_a_display_outcome_without_editor_axes() {
         for h in ["2", "4", "8"] {
-            let parsed = crate::Cli::try_parse_from([
-                "xdremux",
+            let parsed = crate::DevCli::try_parse_from([
+                "xdremux-dev",
                 "reconstruct-styles",
                 "--input",
                 "source.heic",
@@ -125,13 +125,13 @@ mod tests {
                 h,
             ])
             .unwrap();
-            let crate::RootCommand::ReconstructStyles(args) = parsed.command else {
+            let crate::DevCommand::ReconstructStyles(args) = parsed.command else {
                 panic!("wrong command")
             };
             assert_eq!(args.display_headroom, Some(h.parse().unwrap()));
         }
-        assert!(crate::Cli::try_parse_from([
-            "xdremux",
+        assert!(crate::DevCli::try_parse_from([
+            "xdremux-dev",
             "reconstruct-styles",
             "--input",
             "source.heic",

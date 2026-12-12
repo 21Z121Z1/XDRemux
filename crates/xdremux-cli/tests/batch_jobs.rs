@@ -20,12 +20,11 @@ fn unique_dir() -> PathBuf {
 
 fn run_batch(input: &Path, output: &Path) -> (u8, Value, Vec<u8>) {
     let args = vec![
-        OsString::from("batch"),
-        OsString::from("--input-dir"),
+        OsString::from("convert"),
         input.as_os_str().to_owned(),
-        OsString::from("--output-dir"),
+        OsString::from("-o"),
         output.as_os_str().to_owned(),
-        OsString::from("--jobs"),
+        OsString::from("-j"),
         OsString::from("2"),
         OsString::from("--resume"),
         OsString::from("--json"),

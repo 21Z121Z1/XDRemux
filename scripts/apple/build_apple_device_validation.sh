@@ -11,6 +11,7 @@ cd "$repo_root"
 
 output_root="${1:-artifacts/apple-device-validation}"
 cli="${XDREMUX_CLI:-$repo_root/target/debug/xdremux}"
+dev_cli="${XDREMUX_DEV_CLI:-$(dirname "$cli")/xdremux-dev}"
 adapter="${XDREMUX_APPLE_ADAPTER:-}"
 
 if [[ -e "$output_root" ]] && [[ -n "$(find "$output_root" -mindepth 1 -print -quit 2>/dev/null)" ]]; then
@@ -19,7 +20,7 @@ if [[ -e "$output_root" ]] && [[ -n "$(find "$output_root" -mindepth 1 -print -q
 fi
 mkdir -p "$output_root"
 
-if [[ ! -x "$cli" ]]; then
+if [[ ! -x "$cli" || ! -x "$dev_cli" ]]; then
   cargo build --locked -q -p xdremux-cli
 fi
 if [[ ! -x "$cli" ]]; then
@@ -47,15 +48,15 @@ portrait="$output_root/portrait.heic"
 styles="$output_root/photographic-styles.heic"
 
 XDREMUX_APPLE_ADAPTER="$adapter" \
-  "$cli" convert --input "$source" --output "$portrait" --apple-portrait \
+  "$cli" convert "$source" -o "$portrait" --apple portrait \
   >"$output_root/portrait-conversion.log" 2>&1
 XDREMUX_APPLE_ADAPTER="$adapter" \
-  "$cli" convert --input "$source" --output "$styles" --apple-styles \
+  "$cli" convert "$source" -o "$styles" --apple styles \
   >"$output_root/styles-conversion.log" 2>&1
 
 for output in "$portrait" "$styles"; do
   test -s "$output"
-  "$cli" validate "$output" >"${output%.heic}-validation.txt"
+  "$dev_cli" validate "$output" >"${output%.heic}-validation.txt"
 done
 
 source_sha_after="$(shasum -a 256 "$source" | awk '{print $1}')"
@@ -193,8 +194,8 @@ manifest = {
 readme = """# Apple Photos device-validation bundle
 
 This directory contains two HEIC files produced from the same checked-in OPPO
-fixture by the canonical Rust `xdremux` CLI: one with `--apple-portrait` and one
-with `--apple-styles`. Swift is used only through `xdremux-apple-adapter` for
+fixture by the canonical Rust `xdremux` CLI: one with `--apple portrait` and one
+with `--apple styles`. Swift is used only through `xdremux-apple-adapter` for
 Apple framework primitives.
 
 The accompanying validation files and `manifest.json` record only offline

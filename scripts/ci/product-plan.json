@@ -63,7 +63,7 @@
       "command": [
         "/bin/zsh",
         "-lc",
-        "set -euo pipefail; ( set -euo pipefail; cargo build --locked -p xdremux-cli; CLI=target/debug/xdremux; $CLI --help >/dev/null; for command in inspect convert batch categorize validate; do $CLI $command --help >/dev/null; done; for command in convert batch; do help=$($CLI $command --help); print -r -- $help | grep -F -- '--oppo-compatible' >/dev/null; if print -r -- $help | grep -E -- '(^|[[:space:]])--family([=[:space:]]|$)|(^|[[:space:]])--oppo-compat([=[:space:]]|$)|--oppo-camera-tail|--input-processing|--tmap-format'; then exit 1; fi; done; bash scripts/validation/check_rust_cli_smoke.sh ) 2>&1 | tee artifacts/product-integration/rust-cli-smoke.log"
+        "set -euo pipefail; ( set -euo pipefail; cargo build --locked -p xdremux-cli; CLI=target/debug/xdremux; DEV_CLI=target/debug/xdremux-dev; $CLI --help >/dev/null; for command in convert hdr-look categorize models; do $CLI $command --help >/dev/null; done; for command in inspect validate reconstruct-styles; do $DEV_CLI $command --help >/dev/null; done; help=$($CLI convert --help); print -r -- $help | grep -F -- '--target' >/dev/null; if print -r -- $help | grep -E -- '(^|[[:space:]])--family([=[:space:]]|$)|(^|[[:space:]])--oppo-compat([=[:space:]]|$)|--oppo-compatible|--oppo-camera-tail|--input-processing|--tmap-format'; then exit 1; fi; bash scripts/validation/check_rust_cli_smoke.sh ) 2>&1 | tee artifacts/product-integration/rust-cli-smoke.log"
       ],
       "timeout_seconds": 1200
     },

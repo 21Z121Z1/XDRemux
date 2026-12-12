@@ -31,8 +31,8 @@ Give each run its own temporary output directory. Never use the input path as th
 
 ## Check the prerequisites
 
-1. Run `"$XDREMUX_VERIFY_CLI" --help`. Require a successful exit and the documented commands.
-2. Run `"$XDREMUX_VERIFY_CLI" inspect fixtures/motion-photo/samsung/heif-ultrahdr-01.heic --json`. Require a successful exit and Motion Photo recognition.
+1. Run `"$XDREMUX_VERIFY_CLI" --help`. Require a successful exit and the documented public commands (`convert`, `hdr-look`, `categorize`).
+2. Run `"$(dirname "$XDREMUX_VERIFY_CLI")/xdremux-dev" inspect fixtures/motion-photo/samsung/heif-ultrahdr-01.heic --json`. Require a successful exit and Motion Photo recognition.
 3. Check the fixture bytes against `fixtures/SHA256SUMS`.
 4. Capture the binary hash, source HEAD, dirty state, actual commands, stdout, stderr, and exit codes.
 5. If a prerequisite fails, repair or report the actual issue before exercising a feature.

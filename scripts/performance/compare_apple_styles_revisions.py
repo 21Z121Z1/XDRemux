@@ -235,11 +235,26 @@ def workload_profile(stderr: str, feature: str, *, require_complete: bool = True
     }
 
 
+def dev_cli_path(arm: dict) -> Path:
+    cli = Path(arm["cli"]["path"])
+    dev = cli.with_name("xdremux-dev")
+    return dev if dev.is_file() else cli
+
+
+def convert_command(arm: dict, fixture: Path, output: Path, feature: str) -> list[str]:
+    cli = Path(arm["cli"]["path"])
+    if cli.with_name("xdremux-dev").is_file():
+        apple_value = feature.removeprefix("apple-")
+        return [str(TIME), "-l", str(cli), "convert", str(fixture),
+                "-o", str(output), "--apple", apple_value]
+    return [str(TIME), "-l", str(cli), "convert", "--input", str(fixture),
+            "--output", str(output), f"--{feature}"]
+
+
 def measure(arm: dict, fixture: Path, output: Path, logs: Path, *,
             profile: bool = False, feature: str = "apple-styles") -> dict:
     env = conversion_environment(arm, profile=profile, feature=feature)
-    command = [str(TIME), "-l", arm["cli"]["path"], "convert", "--input", str(fixture),
-               "--output", str(output), f"--{feature}"]
+    command = convert_command(arm, fixture, output, feature)
     label = "Styles" if feature == "apple-styles" else "Portrait"
     started = time.perf_counter()
     with (logs / "convert.stdout.log").open("w") as stdout, (logs / "convert.stderr.log").open("w") as stderr:
@@ -289,7 +304,7 @@ def collect(arms: dict, fixture: Path, owned: Path, directory: Path, report: dic
     for arm, output, logs, row in outputs:
         env = conversion_environment(arm)
         try:
-            run_logged([arm["cli"]["path"], "validate", str(output), validation],
+            run_logged([str(dev_cli_path(arm)), "validate", str(output), validation],
                        ROOT, env, logs / "validate.log", 300)
             if digest(output) != row["output_sha256"]:
                 raise RuntimeError("validation changed the measured output bytes")
@@ -318,7 +333,7 @@ def profile_revision(arm: dict, fixture: Path, owned: Path, directory: Path, rep
         row.update(measure(arm, fixture, output, logs, profile=True, feature=feature))
         row["status"] = "converted"
         write_report(directory, report)
-        run_logged([arm["cli"]["path"], "validate", str(output), "--apple-styles" if styles else "--semantic"],
+        run_logged([str(dev_cli_path(arm)), "validate", str(output), "--apple-styles" if styles else "--semantic"],
                    ROOT, conversion_environment(arm), logs / "validate.log", 300)
         if digest(output) != row["output_sha256"]:
             raise RuntimeError("profile validation changed the measured output bytes")

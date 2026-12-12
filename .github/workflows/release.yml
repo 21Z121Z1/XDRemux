@@ -139,6 +139,7 @@ jobs:
             --package "$package" --output "$archive" --epoch "$RELEASE_EPOCH"
           python3 scripts/distribution/linux.py smoke \
             --archive "$archive" \
+            --dev-cli target/x86_64-unknown-linux-gnu/release/xdremux-dev \
             --fixtures "$GITHUB_WORKSPACE/fixtures" \
             --arch x86_64 --expected-head "$EXPECTED_HEAD" \
             --output "$RUNNER_TEMP/release-evidence/relocated"
@@ -251,6 +252,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/distribution/windows.py smoke `
             --archive $archive `
+            --dev-cli target/x86_64-pc-windows-msvc/release/xdremux-dev.exe `
             --fixtures "$env:GITHUB_WORKSPACE\fixtures" `
             --arch x86_64 --expected-head "$env:EXPECTED_HEAD" `
             --output "$env:RUNNER_TEMP\release-evidence\relocated"
@@ -351,6 +353,7 @@ jobs:
             --package "$package" --output "$archive" --epoch "$RELEASE_EPOCH"
           python3 scripts/distribution/smoke_macos.py \
             --archive "$archive" \
+            --dev-cli target/aarch64-apple-darwin/release/xdremux-dev \
             --fixtures "$GITHUB_WORKSPACE/fixtures" --arch arm64 \
             --expected-head "$EXPECTED_HEAD" \
             --output "$RUNNER_TEMP/release-evidence/relocated"

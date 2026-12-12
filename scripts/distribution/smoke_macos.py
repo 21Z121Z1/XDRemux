@@ -55,6 +55,7 @@ def loaded_libraries(stderr: str, package: Path, *, require_heif: bool = True) -
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", required=True, type=Path)
+    parser.add_argument("--dev-cli", type=Path)
     parser.add_argument("--fixtures", required=True, type=Path)
     parser.add_argument("--arch", required=True, choices=(PRODUCT_ARCH,))
     parser.add_argument("--expected-head", required=True)
@@ -118,6 +119,23 @@ def main() -> None:
                     result.stderr.decode(errors="replace"), package, require_heif=Path(arguments[0]) == cli)
                 return result.stdout
 
+            def run_dev(name: str, arguments: list, success: bool = True) -> bytes:
+                command = [str(arg) for arg in arguments]
+                env = {
+                    "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                    "HOME": str(home),
+                    "TMPDIR": str(scratch),
+                    "LANG": "C",
+                    "DYLD_LIBRARY_PATH": str(package / "lib"),
+                }
+                result = subprocess.run(command, cwd=work, capture_output=True, timeout=600, env=env)
+                (evidence / f"{name}.stdout").write_bytes(result.stdout)
+                (evidence / f"{name}.stderr").write_bytes(result.stderr)
+                report["commands"].append({"name": name, "command": command, "exit_code": result.returncode})
+                if (result.returncode == 0) != success:
+                    raise RuntimeError(f"{name} exit {result.returncode}; see {evidence}")
+                return result.stdout
+
             run("help-en", [cli, "--lang", "en", "--help"])
             chinese = run("help-zh", [cli, "--lang", "zh-CN", "--help"])
             if "用法：" not in chinese.decode():
@@ -127,7 +145,8 @@ def main() -> None:
             capabilities = json.loads(run("adapter-handshake", [adapter], stdin=b'{"schema_version":2,"operation":"capabilities"}\n'))
             if capabilities.get("schema_version") != 2:
                 raise ValueError("Packaged adapter protocol handshake failed")
-            run_fixture_smoke_checks(cli, args.fixtures, work, run, report)
+            dev_cli = args.dev_cli.resolve() if args.dev_cli else None
+            run_fixture_smoke_checks(cli, args.fixtures, work, run, report, dev_cli=dev_cli, run_dev_fn=run_dev)
             report["passed"] = True
     finally:
         report["scratch_removed"] = work is not None and not work.exists()

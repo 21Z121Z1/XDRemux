@@ -15,7 +15,9 @@ test -x "$adapter"
 
 cargo build --locked -p xdremux-cli
 cli="$repo_root/target/debug/xdremux"
+dev_cli="$repo_root/target/debug/xdremux-dev"
 test -x "$cli"
+test -x "$dev_cli"
 
 fixture="$repo_root/fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic"
 test -f "$fixture"
@@ -25,17 +27,17 @@ trap 'rm -rf "$test_root"' EXIT
 
 convert_output="$test_root/convert.heic"
 XDREMUX_APPLE_ADAPTER="$adapter" \
-  "$cli" convert --input "$fixture" --output "$convert_output" --apple-portrait
-XDREMUX_APPLE_ADAPTER="$adapter" "$cli" validate "$convert_output"
+  "$cli" convert "$fixture" -o "$convert_output" --apple portrait
+XDREMUX_APPLE_ADAPTER="$adapter" "$dev_cli" validate "$convert_output"
 
 batch_output_dir="$test_root/batch"
 mkdir -p "$batch_output_dir"
 XDREMUX_APPLE_ADAPTER="$adapter" \
-  "$cli" batch --input "$fixture" --output-dir "$batch_output_dir" \
-  --apple-portrait --jobs 2 --json
+  "$cli" convert "$fixture" -o "$batch_output_dir" \
+  --apple portrait -j 2 --json
 batch_output="$batch_output_dir/uhdr-portrait-01.xdremux.heic"
 test -f "$batch_output"
-XDREMUX_APPLE_ADAPTER="$adapter" "$cli" validate "$batch_output"
+XDREMUX_APPLE_ADAPTER="$adapter" "$dev_cli" validate "$batch_output"
 
 python3 - "$adapter" "$convert_output" "$batch_output" <<'PY'
 import json

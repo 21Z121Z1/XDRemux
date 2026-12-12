@@ -12,11 +12,11 @@ Convert a versioned Samsung HEIF Motion Photo into a new HEIC/MOV Live Photo pai
 
 ## Use the public entry points
 
-Run `xdremux convert --input <source.heic> --output <new.heic>`.
+Run `xdremux convert <source.heic> -o <new.heic>`.
 
-Then run `xdremux validate <new.heic> --json` and `xdremux validate <new.mov> --json` separately.
+Then run `xdremux-dev validate <new.heic> --json` and `xdremux-dev validate <new.mov> --json` separately.
 
-For a package, select `--live-photo-output pvt --output <new.pvt>` and validate the output directory. Batch is a separate entry point in the feature index.
+For a package, select `--motion-format pvt -o <new.pvt>` and validate the output directory with `xdremux-dev validate`.
 
 ## Run the portable recipe
 
@@ -38,6 +38,7 @@ import tempfile
 
 root = Path.cwd()
 cli = Path(os.environ["XDREMUX_VERIFY_CLI"]).resolve()
+dev_cli = cli.with_name("xdremux-dev")
 relative = "motion-photo/samsung/heif-ultrahdr-01.heic"
 source = root / "fixtures" / relative
 proof = Path(tempfile.mkdtemp(prefix="xdremux-verify-proof-"))
@@ -82,29 +83,29 @@ try:
     report["source_sha256_before"] = digest(source)
     assert report["source_sha256_before"] == expected, "fixture identity mismatch"
     help_text = run("help", [cli, "--help"]).decode()
-    assert all(command in help_text for command in ["inspect", "convert", "validate"])
-    inspection = json.loads(run("inspect", [cli, "inspect", source, "--json"]))
+    assert all(command in help_text for command in ["convert", "hdr-look", "categorize"])
+    inspection = json.loads(run("inspect", [dev_cli, "inspect", source, "--json"]))
     assert inspection["kind"] == "motion-photo"
     still = work / "converted.heic"
     movie = work / "converted.mov"
-    run("convert", [cli, "convert", "--input", source, "--output", still])
+    run("convert", [cli, "convert", source, "-o", still])
     report["outputs"] = []
     for name, output in [("still", still), ("movie", movie)]:
         assert output.is_file() and output.stat().st_size > 0
-        validation = json.loads(run(f"validate-{name}", [cli, "validate", output, "--json"]))
+        validation = json.loads(run(f"validate-{name}", [dev_cli, "validate", output, "--json"]))
         assert validation["valid"] is True and validation["kind"] == "live-photo"
         report["outputs"].append({"name": output.name, "bytes": output.stat().st_size,
                                   "sha256": digest(output)})
     package = work / "converted-pvt.pvt"
-    run("convert-pvt", [cli, "convert", "--input", source, "--output", package,
-                        "--live-photo-output", "pvt"])
+    run("convert-pvt", [cli, "convert", source, "-o", package,
+                        "--motion-format", "pvt"])
     assert package.is_dir()
     assert {path.name for path in package.iterdir()} == {
         "converted-pvt.heic", "converted-pvt.mov", "metadata.plist"}
     metadata = plistlib.loads((package / "metadata.plist").read_bytes())
     version = metadata["PFVideoComplementMetadataVersionKey"]
     assert type(version) is str and version == "1"
-    package_validation = json.loads(run("validate-pvt", [cli, "validate", package, "--json"]))
+    package_validation = json.loads(run("validate-pvt", [dev_cli, "validate", package, "--json"]))
     assert package_validation["valid"] is True and package_validation["kind"] == "live-photo"
     package_details = package_validation["details"]["value"]
     assert package_details["content_identifier"]
@@ -118,7 +119,7 @@ try:
         copy = unwrapped / name
         assert member.read_bytes() == copy.read_bytes(), "PVT round-trip media bytes changed"
         validation = json.loads(run(f"validate-unwrapped-{member.suffix[1:]}",
-                                    [cli, "validate", copy, "--json"]))
+                                    [dev_cli, "validate", copy, "--json"]))
         assert validation["valid"] is True and validation["kind"] == "live-photo"
         details = validation["details"]["value"]
         assert details["content_identifier"] == package_details["content_identifier"]
@@ -126,8 +127,8 @@ try:
         report["pvt_outputs"].append({"name": name, "bytes": member.stat().st_size,
                                       "sha256": digest(member)})
     before_duplicate = {path.name: digest(path) for path in package.iterdir()}
-    run("duplicate-pvt", [cli, "convert", "--input", source, "--output", package,
-                          "--live-photo-output", "pvt"], expected_exit=1)
+    run("duplicate-pvt", [cli, "convert", source, "-o", package,
+                          "--motion-format", "pvt"], expected_exit=1)
     assert {path.name: digest(path) for path in package.iterdir()} == before_duplicate
     report["pvt_no_clobber"] = True
     report["pvt_native_acceptance"] = "not exercised; structure is not Photos import or wallpaper"

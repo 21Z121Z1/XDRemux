@@ -5,10 +5,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 FIXTURE_ROOT="${1:-$ROOT/fixtures}"
 OUTPUT_ROOT="${2:-$(mktemp -d "${TMPDIR:-/tmp}/xdremux-rust-motion-photo-real.XXXXXX")}"
 CLI="${XDREMUX_CLI:-$ROOT/target/debug/xdremux}"
+DEV_CLI="${XDREMUX_DEV_CLI:-$(dirname "$CLI")/xdremux-dev}"
 
 cd "$ROOT"
 
-if [[ ! -x "$CLI" ]]; then
+if [[ ! -x "$CLI" || ! -x "$DEV_CLI" ]]; then
   cargo build --locked -q -p xdremux-cli
 fi
 if [[ ! -x "$CLI" ]]; then
@@ -52,13 +53,13 @@ while read -r expected relative; do
   mkdir -p "$case_root"
   still="$case_root/$stem.heic"
   movie="$case_root/$stem.mov"
-  "$CLI" convert --input "$source" --output "$still" >"$case_root/convert.log" 2>&1
+  "$CLI" convert "$source" -o "$still" >"$case_root/convert.log" 2>&1
   [[ -s "$still" && -s "$movie" ]] || {
     echo "Rust CLI did not publish a complete Live Photo pair: $relative" >&2
     exit 1
   }
-  "$CLI" validate "$still" >"$case_root/still-validation.txt"
-  "$CLI" validate "$movie" >"$case_root/movie-validation.txt"
+  "$DEV_CLI" validate "$still" >"$case_root/still-validation.txt"
+  "$DEV_CLI" validate "$movie" >"$case_root/movie-validation.txt"
   grep -q '^valid: live-photo$' "$case_root/still-validation.txt"
   grep -q '^valid: live-photo$' "$case_root/movie-validation.txt"
   count=$((count + 1))

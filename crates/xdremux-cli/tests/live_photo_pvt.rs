@@ -22,14 +22,28 @@ fn run(arguments: &[&std::ffi::OsStr]) -> (u8, String, String) {
     )
 }
 
+fn run_dev(arguments: &[&std::ffi::OsStr]) -> (u8, String, String) {
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let code = xdremux_cli::run_dev_from(
+        arguments.iter().map(|value| OsString::from(*value)),
+        &mut stdout,
+        &mut stderr,
+    );
+    (
+        code,
+        String::from_utf8(stdout).unwrap(),
+        String::from_utf8(stderr).unwrap(),
+    )
+}
+
 fn convert(source: &Path, output: &Path, format: &str) -> (u8, String, String) {
     run(&[
         "convert".as_ref(),
-        "--input".as_ref(),
         source.as_os_str(),
-        "--output".as_ref(),
+        "-o".as_ref(),
         output.as_os_str(),
-        "--live-photo-output".as_ref(),
+        "--motion-format".as_ref(),
         format.as_ref(),
     ])
 }
@@ -53,7 +67,8 @@ fn pvt_conversion_and_validation_publish_a_real_directory_and_preserve_source() 
         .collect::<Vec<_>>();
     members.sort();
     assert_eq!(members, ["capture.heic", "capture.mov", "metadata.plist"]);
-    let (code, stdout, stderr) = run(&["validate".as_ref(), output.as_os_str(), "--json".as_ref()]);
+    let (code, stdout, stderr) =
+        run_dev(&["validate".as_ref(), output.as_os_str(), "--json".as_ref()]);
     assert_eq!(code, 0, "{stderr}");
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(report["kind"], "live-photo");
@@ -78,12 +93,11 @@ fn pvt_batch_resumes_only_its_recorded_container_and_keeps_pair_outputs() {
     let output = alias.join("out");
     let batch = |format: &str, resume: bool| {
         let mut args = vec![
-            "batch".as_ref(),
-            "--input".as_ref(),
+            "convert".as_ref(),
             source.as_os_str(),
-            "--output-dir".as_ref(),
+            "-o".as_ref(),
             output.as_os_str(),
-            "--live-photo-output".as_ref(),
+            "--motion-format".as_ref(),
             format.as_ref(),
             "--json".as_ref(),
         ];
@@ -139,12 +153,11 @@ fn pvt_batch_resumes_only_its_recorded_container_and_keeps_pair_outputs() {
     )))
     .unwrap();
     let (code, stdout, stderr) = run(&[
-        "batch".as_ref(),
-        "--input".as_ref(),
+        "convert".as_ref(),
         source.as_os_str(),
-        "--output-dir".as_ref(),
+        "-o".as_ref(),
         output.as_os_str(),
-        "--live-photo-output".as_ref(),
+        "--motion-format".as_ref(),
         "pvt".as_ref(),
         "--resume".as_ref(),
         "--json".as_ref(),
@@ -204,10 +217,10 @@ fn categorization_keeps_packages_opaque_and_cannot_publish_inside_one() {
     let output = root.path().join("categories");
     let (code, stdout, stderr) = run(&[
         "categorize".as_ref(),
-        "--input".as_ref(),
         root.path().as_os_str(),
-        "--output-dir".as_ref(),
+        "-o".as_ref(),
         output.as_os_str(),
+        "-r".as_ref(),
         "--json".as_ref(),
     ]);
     assert_eq!(code, 0, "{stderr}: {stdout}");
@@ -216,18 +229,16 @@ fn categorization_keeps_packages_opaque_and_cannot_publish_inside_one() {
     for input in [&package, &member] {
         let (code, _, _) = run(&[
             "categorize".as_ref(),
-            "--input".as_ref(),
             input.as_os_str(),
-            "--output-dir".as_ref(),
+            "-o".as_ref(),
             output.as_os_str(),
         ]);
         assert_ne!(code, 0);
     }
     let (code, _, stderr) = run(&[
         "categorize".as_ref(),
-        "--input".as_ref(),
         source.as_os_str(),
-        "--output-dir".as_ref(),
+        "-o".as_ref(),
         package.as_os_str(),
     ]);
     assert_ne!(code, 0, "{stderr}");
@@ -246,9 +257,9 @@ fn relative_output_from_a_package_working_directory_cannot_mutate_it() {
     fs::write(package.join("keep"), b"original").unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_xdremux"))
         .current_dir(&package)
-        .args(["convert", "--input"])
+        .arg("convert")
         .arg(fixture())
-        .args(["--output", "capture.heic"])
+        .args(["-o", "capture.heic"])
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -275,14 +286,12 @@ fn mixed_batch_pvt_keeps_ordinary_hdr_semantics_and_publishes_motion_as_a_packag
     fs::write(&motion, &motion_source).unwrap();
     let output = root.path().join("out");
     let (code, stdout, stderr) = run(&[
-        "batch".as_ref(),
-        "--input".as_ref(),
+        "convert".as_ref(),
         ordinary.as_os_str(),
-        "--input".as_ref(),
         motion.as_os_str(),
-        "--output-dir".as_ref(),
+        "-o".as_ref(),
         output.as_os_str(),
-        "--live-photo-output".as_ref(),
+        "--motion-format".as_ref(),
         "pvt".as_ref(),
         "--json".as_ref(),
     ]);
@@ -305,8 +314,8 @@ fn mixed_batch_pvt_keeps_ordinary_hdr_semantics_and_publishes_motion_as_a_packag
     fs::create_dir(&unknown).unwrap();
     fs::write(unknown.join("keep"), b"unknown bytes").unwrap();
     let (code, _, error) = convert(&ordinary, &unknown, "pvt");
-    assert_eq!(code, 1, "{error}");
-    assert!(error.contains("requires Motion Photo input"), "{error}");
+    assert_ne!(code, 0, "{error}");
+    assert!(error.contains("Motion Photo"), "{error}");
     assert_eq!(fs::read(unknown.join("keep")).unwrap(), b"unknown bytes");
     assert!(
         fs::read(&ordinary).unwrap() == ordinary_source,
@@ -326,11 +335,10 @@ fn input_scanning_prunes_packages_and_output_planning_preserves_unknown_package_
     fs::write(&member, &original).unwrap();
     let output = root.path().join("out");
     let (code, stdout, stderr) = run(&[
-        "batch".as_ref(),
-        "--input-dir".as_ref(),
+        "convert".as_ref(),
         root.path().as_os_str(),
-        "--recursive".as_ref(),
-        "--output-dir".as_ref(),
+        "-r".as_ref(),
+        "-o".as_ref(),
         output.as_os_str(),
         "--json".as_ref(),
     ]);
@@ -338,20 +346,15 @@ fn input_scanning_prunes_packages_and_output_planning_preserves_unknown_package_
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(report["processed"], 1);
     for input in [&package, &member] {
-        let (code, _, stderr) = run(&["batch".as_ref(), "--input".as_ref(), input.as_os_str()]);
+        let (code, _, stderr) = run(&["convert".as_ref(), input.as_os_str()]);
         assert_ne!(code, 0);
         assert!(stderr.contains("PVT"), "{stderr}");
         let (code, _, stderr) = convert(input, &root.path().join("must-not-extract.heic"), "pair");
-        assert_eq!(code, 1);
+        assert_ne!(code, 0);
         assert!(stderr.contains("PVT"), "{stderr}");
         assert!(!root.path().join("must-not-extract.heic").exists());
     }
-    let (code, _, stderr) = run(&[
-        "batch".as_ref(),
-        "--input-dir".as_ref(),
-        package.as_os_str(),
-        "--recursive".as_ref(),
-    ]);
+    let (code, _, stderr) = run(&["convert".as_ref(), package.as_os_str(), "-r".as_ref()]);
     assert_ne!(code, 0);
     assert!(stderr.contains("PVT"), "{stderr}");
     for (format, destination) in [
@@ -363,11 +366,18 @@ fn input_scanning_prunes_packages_and_output_planning_preserves_unknown_package_
         assert!(stderr.contains("inside an existing PVT"), "{stderr}");
     }
     let (code, _, stderr) = run(&[
-        "batch".as_ref(),
-        "--input".as_ref(),
+        "convert".as_ref(),
         source.as_os_str(),
-        "--output-dir".as_ref(),
+        "-o".as_ref(),
         package.as_os_str(),
+    ]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("PVT"), "{stderr}");
+    let (code, _, stderr) = run(&[
+        "convert".as_ref(),
+        source.as_os_str(),
+        "-o".as_ref(),
+        package.join("nested").as_os_str(),
     ]);
     assert_ne!(code, 0);
     assert!(stderr.contains("inside an existing PVT"), "{stderr}");
@@ -403,17 +413,15 @@ fn unknown_valid_packages_are_never_adopted_and_same_stems_get_distinct_outputs(
         })
         .collect::<Vec<_>>();
     let (code, stdout, stderr) = run(&[
-        "batch".as_ref(),
-        "--input".as_ref(),
+        "convert".as_ref(),
         left.as_os_str(),
-        "--input".as_ref(),
         right.as_os_str(),
-        "--output-dir".as_ref(),
+        "-o".as_ref(),
         output.as_os_str(),
-        "--live-photo-output".as_ref(),
+        "--motion-format".as_ref(),
         "pvt".as_ref(),
         "--resume".as_ref(),
-        "--jobs".as_ref(),
+        "-j".as_ref(),
         "2".as_ref(),
         "--json".as_ref(),
     ]);

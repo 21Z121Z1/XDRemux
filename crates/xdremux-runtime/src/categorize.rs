@@ -512,9 +512,9 @@ fn completed_item(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CategorizeMode<'a> {
+pub enum CategorizeMode {
     Preview,
-    Apply { expected_plan: Option<&'a str> },
+    Apply,
 }
 
 fn preview_asset(
@@ -672,30 +672,7 @@ impl PortableRuntime {
         let mode = if dry_run {
             CategorizeMode::Preview
         } else {
-            CategorizeMode::Apply {
-                expected_plan: None,
-            }
-        };
-        self.categorize_files_with_mode(inputs, output_root, mode)
-    }
-
-    pub fn categorize_files_with_plan(
-        &self,
-        inputs: &[PathBuf],
-        output_root: impl AsRef<Path>,
-        dry_run: bool,
-        expected_plan: Option<&str>,
-    ) -> Result<CategorizeReceipt> {
-        if dry_run && expected_plan.is_some() {
-            return Err(RuntimeError::new(
-                "categorization preview",
-                "dry-run preview cannot require a previous plan",
-            ));
-        }
-        let mode = if dry_run {
-            CategorizeMode::Preview
-        } else {
-            CategorizeMode::Apply { expected_plan }
+            CategorizeMode::Apply
         };
         self.categorize_files_with_mode(inputs, output_root, mode)
     }
@@ -704,7 +681,7 @@ impl PortableRuntime {
         &self,
         inputs: &[PathBuf],
         output_root: impl AsRef<Path>,
-        mode: CategorizeMode<'_>,
+        mode: CategorizeMode,
     ) -> Result<CategorizeReceipt> {
         let output_root = output_root.as_ref();
         crate::live_photo_package::validate_output_parent(&output_root.join("planned-output"))?;
@@ -718,17 +695,6 @@ impl PortableRuntime {
         .map_err(|error| RuntimeError::external("categorization planning", error))?;
 
         let plan_id = fingerprint_plan(&plan.items, &prepared.source_fingerprints);
-        if let CategorizeMode::Apply {
-            expected_plan: Some(expected),
-        } = mode
-        {
-            if expected != plan_id {
-                return Err(RuntimeError::new(
-                    "categorization preview",
-                    "plan changed; run a new preview before copying",
-                ));
-            }
-        }
 
         let mut grouped = BTreeMap::<String, Vec<&PhotoAssetCategorizationItem>>::new();
         for item in &plan.items {
@@ -748,7 +714,7 @@ impl PortableRuntime {
             })?;
             let item_receipts = match mode {
                 CategorizeMode::Preview => preview_asset(&items, contract),
-                CategorizeMode::Apply { .. } => {
+                CategorizeMode::Apply => {
                     apply_asset(&items, contract, &prepared.source_fingerprints)
                 }
             };
@@ -826,7 +792,7 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_with_expected_plan_is_rejected_and_mode_preview_apply_roundtrips() {
+    fn mode_preview_apply_roundtrips() {
         let root = unique_dir("mode-plan");
         fs::create_dir_all(&root).unwrap();
         let input = root.join("master.heic");
@@ -844,22 +810,8 @@ mod tests {
         assert_eq!(preview.dry_run(), 1);
         assert!(!output.exists());
 
-        let rejected = runtime.categorize_files_with_plan(
-            std::slice::from_ref(&input),
-            &output,
-            true,
-            Some(&preview.plan_id),
-        );
-        assert!(rejected.is_err());
-
         let applied = runtime
-            .categorize_files_with_mode(
-                &[input],
-                &output,
-                CategorizeMode::Apply {
-                    expected_plan: Some(&preview.plan_id),
-                },
-            )
+            .categorize_files_with_mode(&[input], &output, CategorizeMode::Apply)
             .unwrap();
         assert_eq!(applied.copied(), 1);
         assert_eq!(applied.failed(), 0);

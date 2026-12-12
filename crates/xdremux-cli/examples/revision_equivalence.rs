@@ -91,18 +91,38 @@ fn validate_inspections(records: &[Value]) -> Result<(), String> {
     Ok(())
 }
 
+fn sibling_dev_cli(cli: &Path) -> Option<PathBuf> {
+    let suffix = cli.extension().and_then(|ext| ext.to_str());
+    let name = match suffix {
+        Some(ext) if !ext.is_empty() => format!("xdremux-dev.{ext}"),
+        _ => "xdremux-dev".to_owned(),
+    };
+    let dev = cli.with_file_name(name);
+    dev.is_file().then_some(dev)
+}
+
+fn dev_cli_or_self(cli: &Path) -> PathBuf {
+    sibling_dev_cli(cli).unwrap_or_else(|| cli.to_path_buf())
+}
+
+fn uses_unified_cli(cli: &Path) -> bool {
+    sibling_dev_cli(cli).is_some()
+}
+
 fn inspect_fixtures(base: Option<&Path>, head: &Path, root: &Path) {
     let mut fixtures = Vec::new();
     collect_heic(&root.join("fixtures/proxdr"), &mut fixtures);
     fixtures.sort();
     assert_eq!(fixtures.len(), 14, "expected 14 ProXDR fixtures");
+    let head_dev = dev_cli_or_self(head);
+    let base_dev = base.map(dev_cli_or_self);
     let mut records = Vec::with_capacity(fixtures.len());
     for path in fixtures {
         let relative = path.strip_prefix(root).unwrap().to_str().unwrap();
         let args = ["inspect", relative, "--json"];
-        let candidate = success(head, root, &args);
-        if let Some(base) = base {
-            let reference = success(base, root, &args);
+        let candidate = success(&head_dev, root, &args);
+        if let Some(base_dev) = base_dev.as_deref() {
+            let reference = success(base_dev, root, &args);
             same_bytes(
                 &format!("{relative} inspection stdout"),
                 &reference.stdout,
@@ -122,40 +142,72 @@ fn inspect_fixtures(base: Option<&Path>, head: &Path, root: &Path) {
     println!("{}", serde_json::to_string_pretty(&records).unwrap());
 }
 
+fn convert_args(cli: &Path, input: &str, destination: &str, oppo: bool) -> Vec<String> {
+    if uses_unified_cli(cli) {
+        let mut args = vec![
+            "convert".to_owned(),
+            input.to_owned(),
+            "-o".to_owned(),
+            destination.to_owned(),
+        ];
+        if oppo {
+            args.extend(["--target".to_owned(), "oppo".to_owned()]);
+        }
+        args
+    } else {
+        let mut args = vec![
+            "convert".to_owned(),
+            "--input".to_owned(),
+            input.to_owned(),
+            "--output".to_owned(),
+            destination.to_owned(),
+        ];
+        if oppo {
+            args.push("--oppo-compatible".to_owned());
+        }
+        args
+    }
+}
+
 fn compare_conversion(
     base: &Path,
     head: &Path,
     root: &Path,
     input: &str,
     output: &Path,
-    options: &[&str],
+    oppo: bool,
     validation: &[&str],
 ) {
     let source = fs::read(root.join(input)).unwrap();
     let destination = output.to_str().expect("UTF-8 runner output path");
-    let mut args = vec!["convert", "--input", input, "--output", destination];
-    args.extend_from_slice(options);
+    let base_args_owned = convert_args(base, input, destination, oppo);
+    let base_args: Vec<&str> = base_args_owned.iter().map(String::as_str).collect();
+    let head_args_owned = convert_args(head, input, destination, oppo);
+    let head_args: Vec<&str> = head_args_owned.iter().map(String::as_str).collect();
     let mut validate = vec!["validate", destination, "--json"];
     validate.extend_from_slice(validation);
-    success(base, root, &args);
+    let base_dev = dev_cli_or_self(base);
+    let head_dev = dev_cli_or_self(head);
+
+    success(base, root, &base_args);
     let expected = fs::read(output).unwrap();
     assert!(!expected.is_empty());
-    let reference = success(base, root, &validate);
+    let reference = success(&base_dev, root, &validate);
     fs::remove_file(output).unwrap();
 
-    success(head, root, &args);
+    success(head, root, &head_args);
     let actual = fs::read(output).unwrap();
-    let candidate = success(head, root, &validate);
+    let candidate = success(&head_dev, root, &validate);
     same_bytes("validation stdout", &reference.stdout, &candidate.stdout);
     same_bytes("validation stderr", &reference.stderr, &candidate.stderr);
-    same_bytes(&format!("{input} {options:?}"), &expected, &actual);
+    same_bytes(&format!("{input} oppo={oppo}"), &expected, &actual);
     same_bytes(
         "source media",
         &source,
         &fs::read(root.join(input)).unwrap(),
     );
     fs::remove_file(output).unwrap();
-    println!("Equivalent: {input} {options:?}");
+    println!("Equivalent: {input} oppo={oppo}");
 }
 
 fn unique_bytes(haystack: &[u8], needle: &[u8]) -> usize {
@@ -365,8 +417,9 @@ impl LivePhotoPackage {
 }
 
 fn validate_pair(cli: &Path, root: &Path, package: &Path) -> LivePhotoPackage {
+    let dev = dev_cli_or_self(cli);
     let output = success(
-        cli,
+        &dev,
         root,
         &["validate", package.to_str().unwrap(), "--json"],
     );
@@ -394,16 +447,21 @@ fn validate_pair(cli: &Path, root: &Path, package: &Path) -> LivePhotoPackage {
 fn compare_live_photo(base: &Path, head: &Path, root: &Path, directory: &Path, input: &str) {
     let source = fs::read(root.join(input)).unwrap();
     let package = directory.join("pair.pvt");
-    let args = [
-        "convert",
-        "--input",
-        input,
-        "--output",
-        package.to_str().unwrap(),
-        "--live-photo-output",
-        "pvt",
-    ];
     let exercise = |cli: &Path| {
+        let pkg = package.to_str().unwrap();
+        let args: Vec<&str> = if uses_unified_cli(cli) {
+            vec!["convert", input, "-o", pkg, "--motion-format", "pvt"]
+        } else {
+            vec![
+                "convert",
+                "--input",
+                input,
+                "--output",
+                pkg,
+                "--live-photo-output",
+                "pvt",
+            ]
+        };
         success(cli, root, &args);
         let before = validate_pair(cli, root, &package);
         let failure = run(cli, root, &args);
@@ -450,19 +508,26 @@ fn compare_failure(base: &Path, head: &Path, root: &Path, directory: &Path) {
     let sentinel = b"previously published output";
     fs::write(&input, malformed).unwrap();
     fs::write(&output, sentinel).unwrap();
-    let arguments = [
-        "convert",
-        "--input",
+    let base_args_owned = convert_args(
+        base,
         input.to_str().unwrap(),
-        "--output",
         output.to_str().unwrap(),
-    ];
-    let a = run(base, root, &arguments);
+        false,
+    );
+    let base_args: Vec<&str> = base_args_owned.iter().map(String::as_str).collect();
+    let a = run(base, root, &base_args);
     assert!(!a.status.success());
     same_bytes("base failed input", malformed, &fs::read(&input).unwrap());
     same_bytes("base failed output", sentinel, &fs::read(&output).unwrap());
 
-    let b = run(head, root, &arguments);
+    let head_args_owned = convert_args(
+        head,
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        false,
+    );
+    let head_args: Vec<&str> = head_args_owned.iter().map(String::as_str).collect();
+    let b = run(head, root, &head_args);
     assert_eq!(a.status.code(), b.status.code());
     same_bytes("failure stdout", &a.stdout, &b.stdout);
     same_bytes("failure stderr", &a.stderr, &b.stderr);
@@ -501,20 +566,12 @@ fn main() {
     for input in REPRESENTATIVE {
         let output = temporary.path().join(Path::new(input).file_name().unwrap());
         if let Some(base) = base.as_deref() {
-            compare_conversion(base, &head, &root, input, &output, &[], &["--semantic"]);
+            compare_conversion(base, &head, &root, input, &output, false, &["--semantic"]);
         } else {
             println!("Convert: {input}");
-            let result = success(
-                &head,
-                &root,
-                &[
-                    "convert",
-                    "--input",
-                    input,
-                    "--output",
-                    output.to_str().unwrap(),
-                ],
-            );
+            let args_owned = convert_args(&head, input, output.to_str().unwrap(), false);
+            let args: Vec<&str> = args_owned.iter().map(String::as_str).collect();
+            let result = success(&head, &root, &args);
             print!("{}", String::from_utf8_lossy(&result.stdout));
             eprint!("{}", String::from_utf8_lossy(&result.stderr));
             let metadata = fs::metadata(output).unwrap();
@@ -544,29 +601,10 @@ fn main() {
 
     let output = temporary.path().join("output.heic");
     for input in [REPRESENTATIVE[0], REPRESENTATIVE[3]] {
-        for profile in ["bt2020-pq", "bt2020-hlg"] {
-            compare_conversion(
-                &base,
-                &head,
-                &root,
-                input,
-                &output,
-                &["--hdr-profile", profile],
-                &["--hdr-profile", profile, "--decode-hdr"],
-            );
-        }
-        compare_conversion(
-            &base,
-            &head,
-            &root,
-            input,
-            &output,
-            &["--oppo-compatible"],
-            &[],
-        );
+        compare_conversion(&base, &head, &root, input, &output, true, &[]);
     }
     compare_failure(&base, &head, &root, temporary.path());
-    println!("PASS: 14 inspections, 12 still conversions, six Live Photo cases, and failed-publication equivalence");
+    println!("PASS: 14 inspections, 8 still conversions, six Live Photo cases, and failed-publication equivalence");
 }
 
 #[cfg(test)]

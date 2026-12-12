@@ -15,12 +15,13 @@ fi
 SAMPLE="$1"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CLI="${XDREMUX_CLI:-$ROOT_DIR/target/debug/xdremux}"
+DEV_CLI="${XDREMUX_DEV_CLI:-$(dirname "$CLI")/xdremux-dev}"
 
 if [[ ! -f "$SAMPLE" ]]; then
   echo "sample not found: $SAMPLE" >&2
   exit 2
 fi
-if [[ ! -x "$CLI" ]]; then
+if [[ ! -x "$CLI" || ! -x "$DEV_CLI" ]]; then
   cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --locked -q -p xdremux-cli
 fi
 if [[ ! -x "$CLI" ]]; then
@@ -61,33 +62,30 @@ expect_option_absent() {
 echo "== generated help owns the command tree and public options =="
 ROOT_HELP="$("$CLI" --help 2>&1)"
 expect_absent "$ROOT_HELP" "Swift" "root help"
-for command in inspect convert batch categorize validate; do
+for command in convert hdr-look categorize; do
   expect_contains "$ROOT_HELP" "$command" "root help"
+done
+for removed in batch inspect validate reconstruct-styles; do
+  expect_absent "$ROOT_HELP" "$removed" "root help"
 done
 
 CONVERT_HELP="$("$CLI" convert --help 2>&1)"
-for option in --input --output --oppo-compatible --apple-styles --apple-portrait; do
+for option in --output --in-place --recursive --target --motion-format --apple --jobs --resume --categorize --yes --json; do
   expect_contains "$CONVERT_HELP" "$option" "convert help"
 done
-for option in --family --input-processing --tmap-format --oppo-camera-tail --oppo-compat --debug-dir; do
+for option in --family --input-processing --tmap-format --oppo-camera-tail --oppo-compat --oppo-compatible --debug-dir --skip-existing --checkpoint --motion-target --live-photo-output; do
   expect_option_absent "$CONVERT_HELP" "$option" "convert help"
-done
-
-BATCH_HELP="$("$CLI" batch --help 2>&1)"
-for option in --input-dir --output-dir --jobs --checkpoint --categorize \
-              --resume --skip-existing --oppo-compatible --apple-styles --apple-portrait; do
-  expect_contains "$BATCH_HELP" "$option" "batch help"
 done
 
 echo "== validating a produced output is a separate read-only operation =="
 CONVERTED="$WORK/converted.heic"
-"$CLI" convert --input "$SAMPLE" --output "$CONVERTED" >/dev/null
-"$CLI" validate "$CONVERTED" >/dev/null
+"$CLI" convert "$SAMPLE" -o "$CONVERTED" >/dev/null
+"$DEV_CLI" validate "$CONVERTED" >/dev/null
 
 echo "== converting an unrelated file reports a direct input error =="
 printf 'not an image at all' >"$WORK/bogus.heic"
 set +e
-BOGUS="$("$CLI" convert --input "$WORK/bogus.heic" --output "$WORK/bogus-out.heic" 2>&1)"
+BOGUS="$("$CLI" convert "$WORK/bogus.heic" -o "$WORK/bogus-out.heic" 2>&1)"
 BOGUS_STATUS=$?
 set -e
 if ((BOGUS_STATUS == 0)); then
@@ -102,10 +100,10 @@ mkdir -p "$WORK/batch"
 cp "$SAMPLE" "$WORK/batch/good.heic"
 printf 'not an image at all' >"$WORK/batch/bad.heic"
 set +e
-BATCH="$("$CLI" batch --input-dir "$WORK/batch" --output-dir "$WORK/batch-out" 2>&1)"
+BATCH="$("$CLI" convert "$WORK/batch" -o "$WORK/batch-out" 2>&1)"
 set -e
 expect_contains "$BATCH" "failed: bad.heic" "batch"
-expect_contains "$BATCH" "batch: 2 processed, 1 succeeded, 1 failed" "batch"
+expect_contains "$BATCH" "convert: 2 processed, 1 succeeded, 1 failed" "batch"
 FAILURE_LINE="$(grep "failed: bad.heic" <<<"$BATCH" | head -1)"
 if ((${#FAILURE_LINE} > 160)); then
   echo "batch failure line is ${#FAILURE_LINE} chars; list output must stay terse:" >&2

@@ -34,9 +34,8 @@ fn path_arg(path: &Path) -> OsString {
 fn convert(input: &Path, output: &Path, extra: &[&str]) -> (u8, String, String) {
     let mut args = vec![
         OsString::from("convert"),
-        OsString::from("--input"),
         path_arg(input),
-        OsString::from("--output"),
+        OsString::from("-o"),
         path_arg(output),
     ];
     args.extend(extra.iter().map(OsString::from));
@@ -92,19 +91,23 @@ fn a_jpeg_destination_publishes_a_two_image_jpeg() {
 }
 
 #[test]
-fn a_jpeg_destination_refuses_an_explicit_bt2020_profile() {
+fn a_jpeg_destination_rejects_removed_hdr_and_registered_flags() {
     let work = unique_dir();
     fs::create_dir_all(&work).expect("temporary directory");
     let input = fixture("proxdr/oppo/find-x7-ultra/lhdr-v2-05.heic");
     let output = work.join("converted.jpg");
 
-    let (code, _, stderr) = convert(&input, &output, &["--hdr-profile", "bt2020-pq"]);
-    assert_eq!(code, 1, "the conversion must fail: {stderr}");
-    assert!(stderr.contains("JPEG output"), "{stderr}");
-    assert!(
-        !output.exists(),
-        "a failed conversion must not publish an output"
-    );
+    for extra in [
+        vec!["--hdr-profile", "bt2020-pq"],
+        vec!["--jpeg-registered-metadata"],
+    ] {
+        let (code, _, _) = convert(&input, &output, &extra);
+        assert_eq!(code, 2, "removed CLI flag must be a usage error: {extra:?}");
+        assert!(
+            !output.exists(),
+            "a failed conversion must not publish an output"
+        );
+    }
     fs::remove_dir_all(work).ok();
 }
 
@@ -126,7 +129,7 @@ fn validate_reports_a_published_two_image_jpeg() {
         args.extend(extra.iter().map(OsString::from));
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        let code = xdremux_cli::run_from(args, &mut stdout, &mut stderr);
+        let code = xdremux_cli::run_dev_from(args, &mut stdout, &mut stderr);
         (
             code,
             String::from_utf8(stdout).expect("validation JSON must be UTF-8"),
@@ -158,45 +161,5 @@ fn validate_reports_a_published_two_image_jpeg() {
     );
     assert_eq!(decoded["color_space"], "linear-bt2020");
 
-    fs::remove_dir_all(work).ok();
-}
-
-#[test]
-fn the_registered_flag_refuses_a_source_without_registered_metadata() {
-    let work = unique_dir();
-    fs::create_dir_all(&work).expect("temporary directory");
-    let input = fixture("proxdr/oppo/find-x7-ultra/lhdr-v2-05.heic");
-    let output = work.join("registered.jpg");
-
-    let (code, _, stderr) = convert(&input, &output, &["--jpeg-registered-metadata"]);
-    assert_eq!(
-        code, 1,
-        "registered conversion must refuse missing metadata"
-    );
-    assert!(
-        !output.exists(),
-        "an incomplete registered pair must not be published"
-    );
-    assert!(
-        stderr.contains("the source has no registered enhanced metadata"),
-        "{stderr}"
-    );
-    fs::remove_dir_all(work).ok();
-}
-
-#[test]
-fn the_registered_flag_requires_the_jpeg_container() {
-    let work = unique_dir();
-    fs::create_dir_all(&work).expect("temporary directory");
-    let input = fixture("proxdr/oppo/find-x7-ultra/lhdr-v2-05.heic");
-    let output = work.join("registered.heic");
-
-    let (code, _, stderr) = convert(&input, &output, &["--jpeg-registered-metadata"]);
-    assert_eq!(code, 1, "the HEIF container must refuse the flag");
-    assert!(
-        stderr.contains("registered APP8 metadata applies to the two-image JPEG container"),
-        "{stderr}"
-    );
-    assert!(!output.exists());
     fs::remove_dir_all(work).ok();
 }
