@@ -103,12 +103,7 @@ impl CameraProfile {
         })
     }
 
-    // Core Image reports the as-shot correlated color temperature. Interpolate
-    // both matrix and profile in reciprocal Kelvin, using the same white point.
-    pub fn render(&self, camera: &[Rgb], kelvin: f64) -> Result<(Vec<Rgb>, Vec<Rgb>)> {
-        if !finite(camera, PIXELS) || !(1000.0..=50000.0).contains(&kelvin) {
-            return Err("invalid camera raster or illuminant".into());
-        }
+    fn camera_to_xyz(&self, kelvin: f64) -> Result<(Matrix, f64)> {
         let w = ((1. / kelvin - 1. / 2850.) / (1. / 6500. - 1. / 2850.)).clamp(0., 1.);
         let matrix = std::array::from_fn(|i| {
             std::array::from_fn(|j| {
@@ -116,7 +111,52 @@ impl CameraProfile {
                 (w * self.d65[k] + (1. - w) * self.tungsten[k]) as f32
             })
         });
-        let xyz = inverse(matrix)?;
+        Ok((inverse(matrix)?, w))
+    }
+
+    // Solve the white point in the interpolated camera space. The measured
+    // profile only supports D65 and illuminant A, with unit analog balance.
+    // McCamy (1992), DOI 10.1002/col.5080170211, estimates CCT near the locus.
+    fn as_shot_temperature(&self) -> Result<f64> {
+        let mut k = 5000.0;
+        for _ in 0..24 {
+            let [x, y, z] = apply(self.camera_to_xyz(k)?.0, self.neutral).map(f64::from);
+            if ![x, y, z].iter().all(|c| c.is_finite() && *c > 0.0) {
+                return Err("invalid as-shot camera white".into());
+            }
+            let sum = x + y + z;
+            let n = (x / sum - 0.3320) / (y / sum - 0.1858);
+            let next = ((-449.0 * n + 3525.0) * n - 6823.3) * n + 5520.33;
+            if !(2850.0..=6600.0).contains(&next) {
+                return Err("unsupported as-shot color temperature".into());
+            }
+            if (next - k).abs() < 0.1 {
+                return Ok(next);
+            }
+            k = (k + next) * 0.5;
+        }
+        Err("as-shot color temperature did not converge".into())
+    }
+
+    /// Experimental profile-only guides for a linear unrotated camera raster.
+    /// There is no second RAW decoder on this path. Check alignment against
+    /// the embedded JPEG and keep this observation separate from RAW 9 replay.
+    pub fn fit_camera_guides(
+        &self,
+        camera: &[Rgb],
+        base: &[Rgb],
+        hdr: &[Rgb],
+    ) -> Result<super::GuideFit> {
+        let kelvin = self.as_shot_temperature()?;
+        let (reference, target) = self.render(camera, kelvin)?;
+        super::fit::fit_profile(&reference, &target, base, hdr)
+    }
+
+    pub fn render(&self, camera: &[Rgb], kelvin: f64) -> Result<(Vec<Rgb>, Vec<Rgb>)> {
+        if !finite(camera, PIXELS) || !(1000.0..=50000.0).contains(&kelvin) {
+            return Err("invalid camera raster or illuminant".into());
+        }
+        let (xyz, w) = self.camera_to_xyz(kelvin)?;
         let wb = apply(xyz, self.neutral);
         if wb.iter().any(|v| !v.is_finite() || *v <= 0.) {
             return Err("invalid camera white".into());
@@ -253,6 +293,27 @@ impl ToneCurve {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn as_shot_neutral_recovers_daylight_and_rejects_invalid_whites() {
+        let identity = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
+        let mut profile = CameraProfile {
+            d65: identity,
+            tungsten: identity,
+            neutral: [0.95047, 1., 1.08883],
+            exposure: 1.,
+            hue: None,
+            curve: ToneCurve::new(&[0., 0., 0.5, 0.5, 1., 1.]).unwrap(),
+        };
+        assert!((profile.as_shot_temperature().unwrap() - 6504.).abs() < 5.);
+        assert!(profile.fit_camera_guides(&[[0.; 3]], &[], &[]).is_err());
+        profile.neutral = [1., 0., 0.];
+        assert!(profile.as_shot_temperature().is_err());
+        profile.neutral = [1., 1., 1.];
+        profile.d65 = [0.; 9];
+        profile.tungsten = [0.; 9];
+        assert!(profile.as_shot_temperature().is_err());
+    }
+
     #[test]
     fn neutral_lut_and_natural_spline() {
         let lut = [0., 1., 1.].repeat(36 * 20 * 20);

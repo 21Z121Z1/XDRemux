@@ -2,9 +2,21 @@
 
 English | [简体中文](cinematic.md)
 
-`xdremux convert --apple cinematic` creates a new pending Cinematic MOV from ordinary video. The output must reach Apple's public `needsPreprocessing` state before publication. Inferred effects do not have a proven equivalence to the original camera effects.
+`xdremux convert --apple cinematic` creates a new pending Cinematic MOV from ordinary video. The default macOS path requires Apple's public `needsPreprocessing` state before publication. Inferred effects do not have a proven equivalence to the original camera effects.
 
-## Command and requirements
+## Portable center focus
+
+```bash
+xdremux convert ordinary.mov --apple cinematic --inference-backend portable --focal-length-35mm 35 -o pending.mov
+```
+
+This experimental writer accepts one new MOV destination, one unrotated square-pixel 8-bit AVC track (`avc1`) and at most one AAC track. The source must be self-contained with one media data box, no movie-level `meta`, no fragments, no clean aperture transform, and no trimmed or multi-segment edit. The full presentation must start at zero and end at an exact movie tick. The implementation bounds the input at 512 MiB and 216,000 video samples.
+
+Provide a 35 mm equivalent between 1 and 300. The virtual aperture defaults to f/2.8. A fixed center region covers the central 20% of each dimension. Focus distance stays unknown. The writer omits hardware and sensor IDs and measured illumination. Its neutral rendering gains and low-light blend are virtual controls. It performs no subject detection, depth estimation or model download.
+
+The writer checks track relationships, sample extents and presentation times and preserves compressed video and audio. It does not decode or certify the input bitstream. A successful portable conversion provides structural evidence only. Independently check public preprocessing, finite renders at two apertures, focus edit reload and Photos on a target device. Automatic lens selection and the native checks below apply to the default path.
+
+## Native command and requirements
 
 ```bash
 xdremux convert ordinary.mp4 -o pending.mov --apple cinematic
@@ -14,7 +26,7 @@ Use `--apple cinematic` with `convert` on single files or directories. It cannot
 
 The [Rust runtime](../crates/xdremux-runtime/src/lib.rs) hashes the source before and after generation. It rejects a changed source. It publishes the candidate with a hard link that cannot replace an existing output.
 
-The current implementation requires macOS 27 or later, a macOS 27 SDK build, and available Apple inference resources. It also requires the private Portrait/Cinematic methods used by the [native adapter](../Sources/XDCinematicNative/cinematic_envelope.m). Before each required private Objective-C call, the adapter checks the method's type encoding. An unsupported method, SDK, system, or resource causes failure. Older SDK builds retain other adapter operations but reject Cinematic generation before inference.
+The default implementation requires macOS 27 or later, a macOS 27 SDK build, and available Apple inference resources. It also requires the private Portrait/Cinematic methods used by the [native adapter](../Sources/XDCinematicNative/cinematic_envelope.m). Before each required private Objective-C call, the adapter checks the method's type encoding. An unsupported method, SDK, system, or resource causes failure. Older SDK builds retain other adapter operations but reject Cinematic generation before inference.
 
 Focal input is automatic on both `convert` and `batch`. An explicit `--focal-length-35mm MM` takes priority. Otherwise Rust reads a fixed recorded 35mm-equivalent value through ExifTool; if no known value is present, it runs the installed GeoCalib model helper. It does not default to 24 mm. Only explicit equivalent-focal tags on the main asset qualify: EXIF/XMP `FocalLengthIn35mmFormat` and QuickTime `camera.focal_length.35mm_equivalent`. Physical `FocalLength`, lens names, composites and embedded thumbnail metadata do not qualify. EXIF zero means unknown. Multiple known values must agree within 0.001 mm; malformed or conflicting values fail and require explicit input.
 

@@ -2,9 +2,21 @@
 
 [English](cinematic.en.md) | 简体中文
 
-`xdremux convert --apple cinematic` 从普通视频生成新的待预处理 Cinematic MOV。发布前，输出必须达到 Apple 公共 API 的 `needsPreprocessing` 状态。现有证据不能证明推理效果与原始相机效果相同。
+`xdremux convert --apple cinematic` 从普通视频生成新的待预处理 Cinematic MOV。默认 macOS 路径在发布前必须达到 Apple 公共 API 的 `needsPreprocessing` 状态。现有证据不能证明推理效果与原始相机效果相同。
 
-## 命令与运行条件
+## 便携式中心对焦
+
+```bash
+xdremux convert ordinary.mov --apple cinematic --inference-backend portable --focal-length-35mm 35 -o pending.mov
+```
+
+实验写入器只接受单个新 MOV 目标、一条未旋转的方形像素 8 位 AVC 轨道（`avc1`）和最多一条 AAC 轨。源文件须自包含，只有一个媒体数据盒，不含电影级 `meta`、分片、可见区域变换、裁切或多段剪辑。完整展示从零开始，末端须精确落在电影时基的整数刻度上。输入上限为 512 MiB 和 216,000 个视频样本。
+
+请提供 1 到 300 之间的 35 mm 等效焦距。虚拟光圈默认为 f/2.8。对焦区域位于中心，宽和高各占 20%。对焦距离保持未知。写入器省略硬件型号、传感器编号和实拍照度。中性渲染增益与低光混合权重是虚拟控制量。此路径不检测主体、不估算深度、不下载模型。
+
+写入器检查轨道关系、样本范围和展示时间，保留压缩音视频。未解码或认证输入码流。便携转换成功只提供结构证据。仍需独立验收公开预处理、两档光圈渲染的有限性、改焦重载以及目标设备上的“照片”。以下自动焦距选择与原生校验适用于默认路径。
+
+## 原生命令与运行条件
 
 ```bash
 xdremux convert ordinary.mp4 -o pending.mov --apple cinematic
@@ -14,7 +26,7 @@ xdremux convert ordinary.mp4 -o pending.mov --apple cinematic
 
 [Rust 运行时](../crates/xdremux-runtime/src/lib.rs)在生成前后计算源文件哈希。源文件发生变化时，运行时会拒绝输出。候选文件通过硬链接发布，不能替换已有输出。
 
-当前实现需要 macOS 27 或更新版本、macOS 27 SDK 构建及可用的 Apple 推理资源。它还需要[原生适配器](../Sources/XDCinematicNative/cinematic_envelope.m)使用的 Portrait/Cinematic 私有方法。适配器在调用每个必要的私有 Objective-C 方法前检查其类型编码。方法、SDK、系统或资源不受支持时，命令会失败。旧 SDK 构建保留其他适配器操作，但会在推理前拒绝 Cinematic 生成。
+默认实现需要 macOS 27 或更新版本、macOS 27 SDK 构建及可用的 Apple 推理资源。它还需要[原生适配器](../Sources/XDCinematicNative/cinematic_envelope.m)使用的 Portrait/Cinematic 私有方法。适配器在调用每个必要的私有 Objective-C 方法前检查其类型编码。方法、SDK、系统或资源不受支持时，命令会失败。旧 SDK 构建保留其他适配器操作，但会在推理前拒绝 Cinematic 生成。
 
 `convert` 和 `batch` 都会自动选择焦距输入。显式 `--focal-length-35mm MM` 优先；否则 Rust 通过 ExifTool 读取固定的已记录 35mm 等效焦距，没有已知值时运行已安装的 GeoCalib helper。不再默认填入 24 mm。只有主资源上明确的等效焦距标签合格：EXIF/XMP `FocalLengthIn35mmFormat` 和 QuickTime `camera.focal_length.35mm_equivalent`。物理 `FocalLength`、镜头名称、合成字段和嵌入缩略图信息不合格。EXIF 零值表示未知。多个已知值须在 0.001 mm 内一致；格式错误或冲突会失败，需显式指定焦距。
 

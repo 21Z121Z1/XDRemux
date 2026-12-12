@@ -30,6 +30,8 @@ mod live_photo;
 mod live_photo_package;
 mod oppo_portrait;
 mod oppo_tail;
+mod portable_live;
+pub use portable_live::{prepare_portable_live_styles, PortableLiveStyleGuides};
 mod portable_portrait;
 mod portable_styles;
 mod portable_texture;
@@ -106,11 +108,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-#[cfg(target_os = "macos")]
 use std::fs;
 
 use atomic_write_file::AtomicWriteFile;
-#[cfg(target_os = "macos")]
 use sha2::{Digest, Sha256};
 use xdremux_codec::{
     GainMapTileEncodeRequest, JpegRasterDecodeRequest, LibHeifProvider, Raster8, RasterPixelFormat,
@@ -274,6 +274,64 @@ impl PortableRuntime {
             jpeg: ZuneJpegProvider::new(),
             heif: LibHeifProvider::new(),
         }
+    }
+
+    /// Write a pending, center-focused MOV with a user-selected virtual lens.
+    /// Only a structural receipt is possible without a separate consumer.
+    pub fn generate_portable_cinematic_file(
+        &self,
+        input: &Path,
+        output: &Path,
+        options: &CinematicEnvelopeOptions,
+    ) -> Result<PathBuf> {
+        use std::io::Read;
+        const CONTEXT: &str = "portable Cinematic";
+        const MAX_BYTES: u64 = 512 * 1024 * 1024;
+        check_new_output(output, "mov")?;
+        let CinematicFocalLength::Assumed(focal) = options.focal_length else {
+            return Err(RuntimeError::new(
+                CONTEXT,
+                "specify --focal-length-35mm for the virtual lens",
+            ));
+        };
+        let io = |e| RuntimeError::external(CONTEXT, e);
+        let file = fs::File::open(input).map_err(io)?;
+        let metadata = file.metadata().map_err(io)?;
+        if !metadata.is_file() || metadata.len() > MAX_BYTES {
+            return Err(RuntimeError::new(
+                CONTEXT,
+                "expected a regular file up to 512 MiB",
+            ));
+        }
+        let mut source = Vec::new();
+        file.take(MAX_BYTES + 1)
+            .read_to_end(&mut source)
+            .map_err(io)?;
+        if source.len() as u64 != metadata.len() {
+            return Err(RuntimeError::new(CONTEXT, "source size changed"));
+        }
+        let digest = Sha256::digest(&source);
+        let bytes =
+            xdremux_motion_photo::add_cinematic_center_focus(&source, focal, options.aperture)
+                .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+        drop(source);
+        let mut recheck = Sha256::new();
+        let mut input = fs::File::open(input).map_err(io)?.take(MAX_BYTES + 1);
+        let mut buffer = [0; 65536];
+        loop {
+            let n = input.read(&mut buffer).map_err(io)?;
+            if n == 0 {
+                break;
+            }
+            recheck.update(&buffer[..n]);
+        }
+        if recheck.finalize() != digest {
+            return Err(RuntimeError::new(
+                CONTEXT,
+                "source changed during conversion",
+            ));
+        }
+        publish_new_bytes(output, &bytes)
     }
 
     /// Create a lightweight pending Cinematic MOV for ordinary video.
@@ -1955,6 +2013,38 @@ impl AtomicFilePublisher {
             .map_err(|error| RuntimeError::external("atomic publication commit", error))?;
         Ok(self.output.clone())
     }
+}
+
+fn check_new_output(output: &Path, extension: &str) -> Result<()> {
+    live_photo_package::validate_output_parent(output)?;
+    if !output
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+    {
+        return Err(RuntimeError::new(
+            "portable output",
+            format!("expected a .{extension} destination"),
+        ));
+    }
+    if output
+        .try_exists()
+        .map_err(|e| RuntimeError::external("portable destination", e))?
+    {
+        return Err(RuntimeError::new(
+            "portable output",
+            "destination already exists",
+        ));
+    }
+    Ok(())
+}
+
+fn publish_new_bytes(output: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let io = |e| RuntimeError::external("portable publication", e);
+    let mut file = tempfile::NamedTempFile::new_in(publication_parent(output)).map_err(io)?;
+    file.write_all(bytes).map_err(io)?;
+    file.as_file().sync_all().map_err(io)?;
+    file.persist_noclobber(output).map_err(|e| io(e.error))?;
+    Ok(output.to_owned())
 }
 
 fn publication_parent(output: &Path) -> &Path {

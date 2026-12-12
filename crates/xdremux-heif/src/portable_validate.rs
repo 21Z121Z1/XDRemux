@@ -105,6 +105,30 @@ fn read_payload_by_id(data: &[u8], meta: &ParsedMeta, item_id: u32) -> Result<Ve
 
 /// Structurally validate a Portrait HEIC (HDR or pure SDR) purely in Rust.
 pub fn validate_portable_portrait_heif(data: &[u8]) -> Result<PortablePortraitValidationFacts> {
+    validate_portrait(data, None)
+}
+
+/// Require precisely the credible subject and hair planes from a captured
+/// OPPO depth resource. An empty set is legal only for this profile.
+pub fn validate_portable_oppo_portrait_heif(
+    data: &[u8],
+    subject: bool,
+    hair: bool,
+) -> Result<PortablePortraitValidationFacts> {
+    let roles = [
+        subject.then_some(AppleSemanticMatteRole::PortraitEffects),
+        hair.then_some(AppleSemanticMatteRole::Hair),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    validate_portrait(data, Some(roles))
+}
+
+fn validate_portrait(
+    data: &[u8],
+    captured: Option<BTreeSet<AppleSemanticMatteRole>>,
+) -> Result<PortablePortraitValidationFacts> {
     let meta = parse_heif_meta(data)?;
     let has_hdr_gain_map = meta.iinf.entries.iter().any(|e| e.item_type == Some(TMAP));
     if has_hdr_gain_map {
@@ -121,6 +145,20 @@ pub fn validate_portable_portrait_heif(data: &[u8]) -> Result<PortablePortraitVa
     let mut semantic_roles = BTreeSet::new();
 
     for edge in iref.entries.iter().filter(|e| e.kind == AUXL) {
+        // A single captured plane can also describe the ISO tone-mapped image.
+        if captured.is_some()
+            && (!edge.to_item_ids.contains(&meta.primary_item_id)
+                || edge.to_item_ids.iter().any(|id| {
+                    *id != meta.primary_item_id
+                        && !meta
+                            .iinf
+                            .entries
+                            .iter()
+                            .any(|e| e.item_id == *id && e.item_type == Some(TMAP))
+                }))
+        {
+            return Err(invalid("OPPO portrait auxiliary has an invalid master"));
+        }
         let Some((uri, subtype)) = item_auxc(data, &meta, edge.from_item_id)? else {
             continue;
         };
@@ -162,28 +200,37 @@ pub fn validate_portable_portrait_heif(data: &[u8]) -> Result<PortablePortraitVa
             if payload.is_empty() {
                 return Err(invalid("Portrait semantic matte payload is empty"));
             }
-            semantic_roles.insert(role);
+            if !semantic_roles.insert(role) {
+                return Err(invalid("duplicate Portrait semantic matte"));
+            }
         }
     }
 
     let disparity_item_id =
         disparity_item.ok_or_else(|| invalid("Portrait HEIF is missing disparity auxiliary"))?;
 
-    let required_portrait_roles = [
-        AppleSemanticMatteRole::PortraitEffects,
-        AppleSemanticMatteRole::Skin,
-        AppleSemanticMatteRole::Hair,
-        AppleSemanticMatteRole::Teeth,
-        AppleSemanticMatteRole::Glasses,
-    ];
-    for role in required_portrait_roles {
-        if !semantic_roles.contains(&role) {
-            return Err(invalid(format!(
-                "Portrait HEIF is missing required semantic matte {role:?}"
-            )));
+    if let Some(expected) = &captured {
+        if !has_hdr_gain_map || *expected != semantic_roles {
+            return Err(invalid(
+                "OPPO Portrait lost HDR or changed the source matte set",
+            ));
+        }
+    } else {
+        let required_portrait_roles = [
+            AppleSemanticMatteRole::PortraitEffects,
+            AppleSemanticMatteRole::Skin,
+            AppleSemanticMatteRole::Hair,
+            AppleSemanticMatteRole::Teeth,
+            AppleSemanticMatteRole::Glasses,
+        ];
+        for role in required_portrait_roles {
+            if !semantic_roles.contains(&role) {
+                return Err(invalid(format!(
+                    "Portrait HEIF is missing required semantic matte {role:?}"
+                )));
+            }
         }
     }
-
     // Check MWG-RS Focus region XMP anywhere in MIME cdsc items describing primary (or tmap).
     let mut has_focus_xmp = false;
     for item in meta
@@ -192,6 +239,15 @@ pub fn validate_portable_portrait_heif(data: &[u8]) -> Result<PortablePortraitVa
         .iter()
         .filter(|e| e.item_type == Some(MIME))
     {
+        if captured.is_some()
+            && !iref.entries.iter().any(|edge| {
+                edge.kind == CDSC
+                    && edge.from_item_id == item.item_id
+                    && edge.to_item_ids.contains(&meta.primary_item_id)
+            })
+        {
+            continue;
+        }
         if let Ok(payload) = read_payload_by_id(data, &meta, item.item_id) {
             if let Ok(text) = std::str::from_utf8(&payload) {
                 if text.contains("mwg-rs:Regions")

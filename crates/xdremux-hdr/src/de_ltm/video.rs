@@ -342,6 +342,7 @@ const GAIN_DEADZONE_EV: f64 = 0.03;
 /// video carries: `G_scene(log2 Y_scene)`, in EV, monotone non-decreasing.
 #[derive(Clone, Debug)]
 pub struct NativeLookAnchor {
+    supported: bool,
     scene_knots_ev: Vec<f64>,
     gain_values_ev: Vec<f64>,
     headroom: f32,
@@ -428,6 +429,7 @@ impl NativeLookAnchor {
             return Ok(Self::neutral(headroom));
         }
         Ok(Self {
+            supported: true,
             scene_knots_ev: knots,
             gain_values_ev: gains,
             headroom,
@@ -436,10 +438,32 @@ impl NativeLookAnchor {
 
     fn neutral(headroom: f32) -> Self {
         Self {
+            supported: false,
             scene_knots_ev: vec![0., 1.],
             gain_values_ev: vec![0., 0.],
             headroom,
         }
+    }
+
+    /// Evaluate a disjoint set of co-located (scene Y, still HDR/SDR)
+    /// observations. A sparse fit's neutral fallback is not an observed anchor.
+    /// The caller owns the spatial split, registration and acceptance threshold.
+    pub fn held_out_p95_ev(&self, observations: impl Iterator<Item = (f32, f32)>) -> Result<f64> {
+        if !self.supported {
+            return Err(invalid("insufficient gain anchor support"));
+        }
+        let mut errors = Vec::new();
+        for (scene, gain) in observations {
+            if !scene.is_finite() || scene <= 0. || !gain.is_finite() || gain <= 0. {
+                return Err(invalid("invalid held-out gain observation"));
+            }
+            errors.push((self.gain_ev(scene) - f64::from(gain.max(1.)).log2()).abs());
+        }
+        if errors.len() < NATIVE_GAIN_MIN_OBSERVATIONS {
+            return Err(invalid("insufficient held-out gain observations"));
+        }
+        let at = errors.len() * 95 / 100;
+        Ok(*errors.select_nth_unstable_by(at, f64::total_cmp).1)
     }
 
     /// Gain in EV for a physical scene luminance. The dead zone is enforced
@@ -608,6 +632,26 @@ mod tests {
     /// The paired still leaves every surface below 2.0 scene luminance at unit
     /// gain and lifts the speculars above it. That is the whole input: the
     /// video pixel's own SDR code value plays no part in choosing a gain.
+    #[test]
+    fn sparse_or_misregistered_gain_anchors_cannot_pass_a_holdout() {
+        let pairs = |offset: f32| {
+            (0..2048).map(move |i| {
+                let y = 2f32.powf((i as f32 + offset) / 512. - 1.);
+                (y, y.clamp(1., 4.))
+            })
+        };
+        let sparse = NativeLookAnchor::fit(pairs(0.).take(1), 4.).unwrap();
+        assert!(sparse.held_out_p95_ev(pairs(0.5)).is_err());
+        let model = NativeLookAnchor::fit(pairs(0.), 4.).unwrap();
+        assert!(model.held_out_p95_ev(pairs(0.5).take(3)).is_err());
+        assert!(model.held_out_p95_ev(pairs(0.5)).unwrap() < 0.15);
+        let wrong = pairs(0.5)
+            .rev()
+            .zip(pairs(0.5))
+            .map(|((x, _), (_, g))| (x, g));
+        assert!(model.held_out_p95_ev(wrong).unwrap() > 1.);
+    }
+
     fn still_gain_anchor() -> NativeLookAnchor {
         NativeLookAnchor::fit(
             (0..512).map(|index| {

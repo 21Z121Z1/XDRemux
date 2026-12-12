@@ -2,6 +2,10 @@
 use xdremux_format::isobmff::{make_box, parse_boxes, BoxHeader};
 use xdremux_format::{parse_hvcc_profile, FormatError, FourCC, Result};
 
+#[path = "cinematic.rs"]
+mod cinematic;
+pub use cinematic::add_cinematic_center_focus;
+
 fn invalid(message: impl Into<String>) -> FormatError {
     FormatError::invalid("Live Photo HDR MOV", message)
 }
@@ -69,6 +73,10 @@ struct Movie<'a> {
 
 impl<'a> Movie<'a> {
     fn read(data: &'a [u8], track_id: Option<u32>) -> Result<Self> {
+        Self::read_video(data, track_id, b"hvc1")
+    }
+
+    fn read_video(data: &'a [u8], track_id: Option<u32>, codec: &[u8; 4]) -> Result<Self> {
         let top = parse_boxes(data, 0..data.len())?;
         if top.iter().any(|b| {
             !matches!(
@@ -118,9 +126,9 @@ impl<'a> Movie<'a> {
             return Err(invalid("expected one primary sample description"));
         }
         let entries = parse_boxes(data, entry_start..stsd.data_end)?;
-        let entry = required(&entries, b"hvc1")?.clone();
+        let entry = required(&entries, codec)?.clone();
         if entries.len() != 1 || entry.payload_range().len() < 78 {
-            return Err(invalid("unsupported primary HEVC sample entry"));
+            return Err(invalid("unsupported primary video sample entry"));
         }
         Ok(Self {
             data,
@@ -229,8 +237,12 @@ impl<'a> Movie<'a> {
     }
 
     fn presentation(&self) -> Result<Vec<i64>> {
-        let (count, _) = self.sizes()?;
         let (edit_start, _) = self.edit()?;
+        self.presentation_from(edit_start)
+    }
+
+    fn presentation_from(&self, edit_start: i64) -> Result<Vec<i64>> {
+        let (count, _) = self.sizes()?;
         let steps = &self.data[required(&self.tables, b"stts")?.payload_range()];
         let mut elapsed = 0i64;
         let mut times = Vec::with_capacity(count);
@@ -292,6 +304,73 @@ impl<'a> Movie<'a> {
         }
         Ok(times)
     }
+}
+
+/// Coded HLG frame boundaries in the media clock, with one exclusive endpoint.
+/// A derived track need not round this endpoint through the movie timescale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveHlgTimeline {
+    pub track_id: u32,
+    pub timescale: u32,
+    pub boundaries: Vec<u64>,
+}
+
+pub fn live_hlg_timeline(data: &[u8]) -> Result<LiveHlgTimeline> {
+    use xdremux_format::{hvcc_vui_color, ChromaSampling, HevcVuiColor};
+    let movie = Movie::read(data, None)?;
+    let ext = movie.sample_entry_children()?;
+    let hvcc = &data[required(&ext, b"hvcC")?.payload_range()];
+    let config = parse_hvcc_profile(hvcc)?;
+    let expected = HevcVuiColor {
+        full_range: false,
+        primaries: 9,
+        transfer: 18,
+        matrix: 9,
+    };
+    let color = &data[required(&ext, b"colr")?.payload_range()];
+    if config.general_profile_idc != 2
+        || config.chroma_sampling != ChromaSampling::Yuv420
+        || config.luma_bit_depth != 10
+        || config.chroma_bit_depth != 10
+        || hvcc_vui_color(hvcc)? != Some(expected)
+        || !(color == b"nclx\x00\x09\x00\x12\x00\x09\x00"
+            || color == b"nclc\x00\x09\x00\x12\x00\x09")
+    {
+        return Err(invalid(
+            "expected matching Main10 limited-range BT.2020 HLG descriptions",
+        ));
+    }
+    let start = if optional(&movie.track_children, b"edts")?.is_some() {
+        let (start, duration) = movie.edit()?;
+        if u128::from(duration) * u128::from(movie.media_scale)
+            != u128::from(movie.media_duration) * u128::from(movie.movie_scale)
+        {
+            return Err(invalid("trimmed HLG primary is unsupported"));
+        }
+        start
+    } else {
+        0
+    };
+    let (count, _) = movie.sizes()?;
+    if count > 4096 {
+        return Err(invalid("too many HLG companion frames"));
+    }
+    let mut boundaries: Vec<u64> = movie
+        .presentation_from(start)?
+        .into_iter()
+        .map(|p| p as u64)
+        .collect();
+    if boundaries.first() != Some(&0)
+        || boundaries.last().is_none_or(|t| *t >= movie.media_duration)
+    {
+        return Err(invalid("HLG primary does not span its media timeline"));
+    }
+    boundaries.push(movie.media_duration);
+    Ok(LiveHlgTimeline {
+        track_id: movie.track_id,
+        timescale: movie.media_scale,
+        boundaries,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

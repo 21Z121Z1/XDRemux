@@ -172,13 +172,22 @@ struct AssembledPortrait {
     execution_provider: String,
 }
 
-fn convert_oppo_portrait(
+struct PreparedOppo {
+    carrier: Vec<u8>,
+    raster: Raster8,
+    base_orientation: u8,
+    depth: xdremux_container::OppoPortraitDepth,
+    disparity_payload: xdremux_engine::AppleAuxiliaryPayload,
+    focus_source: PortraitFocusSource,
+}
+
+// Keep geometry, the focus rectangle, calibrated disparity and gain map
+// identical between the captured-only and five-matte paths.
+fn prepare_oppo(
     runtime: &PortableRuntime,
-    client: &PortableInferClient,
     source_bytes: &[u8],
-    options: &PortablePortraitOptions,
-    staging: &Path,
-) -> Result<AssembledPortrait> {
+    options: Option<&PortablePortraitOptions>,
+) -> Result<PreparedOppo> {
     const CONTEXT: &str = "portable OPPO Portrait";
     let source = extract_oppo_portrait_source(source_bytes)
         .map_err(|error| RuntimeError::external(CONTEXT, error))?;
@@ -211,7 +220,7 @@ fn convert_oppo_portrait(
 
     let (mut region, mut focus, disparity) =
         producer_focus_and_disparity(&source.config, &depth, split.base_width, split.base_height)?;
-    let focus_source = if let Some((fx, fy)) = options.focus_point {
+    let focus_source = if let Some((fx, fy)) = options.and_then(|o| o.focus_point) {
         let storage_region = transform_apple_portrait_focus_region(
             ApplePortraitNormalizedFocusRegion {
                 x: fx,
@@ -273,14 +282,16 @@ fn convert_oppo_portrait(
         depth.header.near_object_detected,
     )
     .map_err(|error| RuntimeError::external(CONTEXT, error))?;
-    let aperture = options.simulated_aperture.unwrap_or_else(|| {
-        resolve_simulated_aperture(
-            source.config.version,
-            source.config.current_f_number,
-            input_exif.f_number,
-            base_exif.f_number,
-        )
-    });
+    let aperture = options
+        .and_then(|o| o.simulated_aperture)
+        .unwrap_or_else(|| {
+            resolve_simulated_aperture(
+                source.config.version,
+                source.config.current_f_number,
+                input_exif.f_number,
+                base_exif.f_number,
+            )
+        });
 
     let disparity_payload = build_apple_portrait_disparity_payload(
         disparity,
@@ -317,6 +328,101 @@ fn convert_oppo_portrait(
         return Err(RuntimeError::new(CONTEXT, "decoded base geometry changed"));
     }
 
+    // Encode unblurred base HEIC + ISO Gain Map + Focus XMP.
+    let icc = primary_jpeg_icc(&split.base_jpeg, gain.metadata.uses_iso_colorimetry)?;
+    let mut request = PrimaryHeifEncodeRequest::live_photo(raster, icc);
+    if let Some(tiff) = input_tiff.or(base_tiff) {
+        request = request.with_exif_tiff(tiff);
+    }
+    let orientation = Orientation::from_exif(u16::from(base_orientation))
+        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    let base_heif = runtime
+        .heif
+        .encode_oriented_primary_heif(&request, orientation)
+        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    let carrier = assemble_jpeg_gain_map(&runtime.jpeg, &runtime.heif, &base_heif, &gain, |hdr| {
+        add_focus_to_generated_hdr_xmp(hdr, &focus_xmp)
+    })?;
+
+    Ok(PreparedOppo {
+        carrier,
+        raster: request.raster,
+        base_orientation,
+        depth,
+        disparity_payload,
+        focus_source,
+    })
+}
+
+impl PortableRuntime {
+    /// Preserve producer focus, disparity, and only the captured semantic planes.
+    /// No inference client or Apple helper is constructed.
+    pub fn convert_portable_oppo_portrait_file(
+        &self,
+        source: &[u8],
+        output: &Path,
+    ) -> Result<PathBuf> {
+        const CONTEXT: &str = "portable OPPO Portrait";
+        crate::check_new_output(output, "heic")?;
+        let PreparedOppo {
+            carrier,
+            raster,
+            depth,
+            disparity_payload,
+            ..
+        } = prepare_oppo(self, source, None)?;
+        let (w, h) = (raster.width / 2, raster.height / 2);
+        drop(raster);
+        let mut masks = Vec::new();
+        for (role, plane) in [
+            (AppleSemanticMatteRole::PortraitEffects, depth.portrait),
+            (AppleSemanticMatteRole::Hair, depth.hair),
+        ] {
+            let Some(pixels) = plane else { continue };
+            let mask = AppleL8Mask::new(depth.header.width, depth.header.height, pixels)
+                .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+            // All planes are coded in the unblurred JPEG's coordinates. The
+            // carrier applies its display transform once to the whole image.
+            if mask.pixels.iter().any(|&v| v != 0) {
+                let mask = resize_l8_bilinear(&mask, w, h)?;
+                if mask.has_credible_foreground() {
+                    masks.push((role, mask));
+                }
+            }
+        }
+        let has = |role| masks.iter().any(|(actual, _)| *actual == role);
+        let refs = masks
+            .iter()
+            .map(|(role, mask)| (*role, mask))
+            .collect::<Vec<_>>();
+        let bytes =
+            attach_portrait_auxiliaries(&self.heif, &carrier, &disparity_payload, None, &refs)?;
+        xdremux_heif::validate_portable_oppo_portrait_heif(
+            &bytes,
+            has(AppleSemanticMatteRole::PortraitEffects),
+            has(AppleSemanticMatteRole::Hair),
+        )
+        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+        crate::publish_new_bytes(output, &bytes)
+    }
+}
+
+fn convert_oppo_portrait(
+    runtime: &PortableRuntime,
+    client: &PortableInferClient,
+    source_bytes: &[u8],
+    options: &PortablePortraitOptions,
+    staging: &Path,
+) -> Result<AssembledPortrait> {
+    const CONTEXT: &str = "portable OPPO Portrait";
+    let PreparedOppo {
+        carrier,
+        raster,
+        base_orientation,
+        depth,
+        disparity_payload,
+        focus_source,
+    } = prepare_oppo(runtime, source_bytes, Some(options))?;
     // Orient base RGB into upright display coordinates for portable model inference.
     let (turns, mirror_axis, mirror_first) = exif_orientation_to_heif(base_orientation)?;
     let (display_w, display_h, display_rgb) = orient_heif_rgb8(
@@ -382,22 +488,6 @@ fn convert_oppo_portrait(
         fuse_apple_portrait_hair_mask(&hair_inferred, hair_prior.as_ref(), &person_fused)
             .map_err(|error| RuntimeError::external("portable Portrait hair fusion", error))?
             .mask;
-
-    // Encode unblurred base HEIC + ISO Gain Map + Focus XMP.
-    let icc = primary_jpeg_icc(&split.base_jpeg, gain.metadata.uses_iso_colorimetry)?;
-    let mut request = PrimaryHeifEncodeRequest::live_photo(raster, icc);
-    if let Some(tiff) = input_tiff.or(base_tiff) {
-        request = request.with_exif_tiff(tiff);
-    }
-    let orientation = Orientation::from_exif(u16::from(base_orientation))
-        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
-    let base_heif = runtime
-        .heif
-        .encode_oriented_primary_heif(&request, orientation)
-        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
-    let carrier = assemble_jpeg_gain_map(&runtime.jpeg, &runtime.heif, &base_heif, &gain, |hdr| {
-        add_focus_to_generated_hdr_xmp(hdr, &focus_xmp)
-    })?;
 
     let final_bytes = attach_portrait_auxiliaries(
         &runtime.heif,
@@ -747,7 +837,7 @@ fn attach_portrait_auxiliaries(
     mattes: &[(AppleSemanticMatteRole, &AppleL8Mask)],
 ) -> Result<Vec<u8>> {
     const CONTEXT: &str = "portable Portrait HEIF assembly";
-    // Encode the 5 L8 semantic mattes losslessly and attach them BEFORE
+    // Encode the available L8 semantic mattes losslessly and attach them BEFORE
     // disparity so HDR semantic graph validation sees only gain + semantic items.
     let mut encoded_mattes = Vec::with_capacity(mattes.len());
     for &(role, mask) in mattes {
@@ -768,16 +858,21 @@ fn attach_portrait_auxiliaries(
         .iter()
         .map(|(role, bytes)| (*role, bytes.as_slice()))
         .collect();
-    let with_mattes = attach_portable_semantic_mattes(carrier, &matte_refs)
-        .map_err(|error| RuntimeError::external(CONTEXT, error))?
-        .bytes;
+    let assembled;
+    let with_mattes = if matte_refs.is_empty() {
+        carrier
+    } else {
+        assembled = attach_portable_semantic_mattes(carrier, &matte_refs)
+            .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+        &assembled.bytes
+    };
 
     let disparity_storage = prepare_disparity_storage(disparity_payload)?;
     let disparity_heif = heif
         .encode_lossless_matte_heif(&disparity_storage.samples)
         .map_err(|error| RuntimeError::external(CONTEXT, error))?;
     let (with_disparity, _) = attach_portable_portrait_disparity(
-        &with_mattes,
+        with_mattes,
         &disparity_heif,
         &disparity_storage.xmp,
         disparity_storage.bounds,

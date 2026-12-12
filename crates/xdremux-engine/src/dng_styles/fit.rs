@@ -175,8 +175,34 @@ pub fn fit_guides(
         return Err("invalid DNG guide geometry or samples".into());
     }
     let calibration = registration::calibrate(raw9, reference)?;
+    fit_scene(raw9, calibration, reference, target, base, hdr)
+}
+
+pub(super) fn fit_profile(
+    reference: &[Rgb],
+    target: &[Rgb],
+    base: &[Rgb],
+    hdr: &[Rgb],
+) -> Result<GuideFit> {
+    if [reference, target, base, hdr]
+        .iter()
+        .any(|v| !finite(v, PIXELS))
+    {
+        return Err("invalid DNG profile guide geometry or samples".into());
+    }
+    fit_scene(reference, 1., reference, target, base, hdr)
+}
+
+fn fit_scene(
+    scene_guide: &[Rgb],
+    calibration: f32,
+    reference: &[Rgb],
+    target: &[Rgb],
+    base: &[Rgb],
+    hdr: &[Rgb],
+) -> Result<GuideFit> {
     let transform = Alignment::measure(reference, base)?;
-    let raw = transform.warp(raw9);
+    let raw = transform.warp(scene_guide);
     let mut matched = transform.warp(target);
     for sample in matched.as_flattened_mut() {
         *sample = sample.clamp(0., 1.);
