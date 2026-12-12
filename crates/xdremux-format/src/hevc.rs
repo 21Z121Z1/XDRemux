@@ -165,8 +165,8 @@ fn vui_color_from_sps_nal(nal: &[u8]) -> Result<Option<HevcVuiColor>> {
     for _ in 0..6 {
         let _coding = bits.ue()?;
     }
-    if bits.bit()? == 1 {
-        return Err(invalid("SPS scaling list is not read for the VUI"));
+    if bits.bit()? == 1 && bits.bit()? == 1 {
+        skip_scaling_list_data(&mut bits)?;
     }
     let _amp = bits.bit()?;
     let _sao = bits.bit()?;
@@ -224,6 +224,31 @@ fn vui_color_from_sps_nal(nal: &[u8]) -> Result<Option<HevcVuiColor>> {
         transfer: bits.bits(8)? as u8,
         matrix: bits.bits(8)? as u8,
     }))
+}
+
+fn skip_scaling_list_data(bits: &mut BitReader<'_>) -> Result<()> {
+    // ITU-T H.265 7.3.4: scaling_list_data().
+    // Signed Exp-Golomb se(v) consumes the same bitstream codewords as ue(v).
+    for size_id in 0..4u32 {
+        let step = if size_id == 3 { 3 } else { 1 };
+        let mut matrix_id = 0u32;
+        while matrix_id < 6 {
+            let pred_mode_flag = bits.bit()?;
+            if pred_mode_flag == 0 {
+                let _pred_matrix_id_delta = bits.ue()?;
+            } else {
+                let coef_num = 64usize.min(1usize << (4 + (size_id << 1)));
+                if size_id > 1 {
+                    let _dc_coef_minus8 = bits.ue()?;
+                }
+                for _ in 0..coef_num {
+                    let _delta_coef = bits.ue()?;
+                }
+            }
+            matrix_id += step;
+        }
+    }
+    Ok(())
 }
 
 fn nal_rbsp(payload: &[u8]) -> Vec<u8> {
@@ -341,6 +366,130 @@ mod tests {
         assert_eq!(color.primaries, 9);
         assert_eq!(color.transfer, 16);
         assert_eq!(color.matrix, 9);
+    }
+
+    #[test]
+    fn reads_vui_past_sps_scaling_list_default_and_explicit() {
+        struct BitWriter {
+            bytes: Vec<u8>,
+            used_bits: usize,
+        }
+        impl BitWriter {
+            fn new() -> Self {
+                Self {
+                    bytes: Vec::new(),
+                    used_bits: 0,
+                }
+            }
+            fn bit(&mut self, value: u32) {
+                if self.used_bits.is_multiple_of(8) {
+                    self.bytes.push(0);
+                }
+                if value & 1 != 0 {
+                    let shift = 7 - (self.used_bits % 8);
+                    *self.bytes.last_mut().unwrap() |= 1 << shift;
+                }
+                self.used_bits += 1;
+            }
+            fn bits(&mut self, value: u32, count: u32) {
+                for shift in (0..count).rev() {
+                    self.bit((value >> shift) & 1);
+                }
+            }
+            fn ue(&mut self, value: u32) {
+                let code = value + 1;
+                let width = 32 - code.leading_zeros();
+                for _ in 0..(width - 1) {
+                    self.bit(0);
+                }
+                self.bits(code, width);
+            }
+        }
+
+        for explicit_data in [false, true] {
+            let mut w = BitWriter::new();
+            w.bits(0, 4); // vps_id
+            w.bits(0, 3); // max_sub_layers_minus1
+            w.bit(1); // temporal_id_nesting
+            w.bits(2, 8); // profile_idc = Main10
+            w.bits(0, 32); // profile_compatibility
+            w.bits(0, 4);
+            w.bits(0, 32);
+            w.bits(0, 12);
+            w.bits(93, 8); // level_idc
+            w.ue(0); // sps_id
+            w.ue(1); // chroma 4:2:0
+            w.ue(720); // width
+            w.ue(540); // height
+            w.bit(0); // conformance_window
+            w.ue(2); // bit_depth_luma_minus8 = 10-bit
+            w.ue(2); // bit_depth_chroma_minus8 = 10-bit
+            w.ue(4); // poc_lsb_minus4
+            w.bit(0); // sub_layer_ordering
+            w.ue(1);
+            w.ue(0);
+            w.ue(0);
+            for _ in 0..6 {
+                w.ue(0);
+            }
+            w.bit(1); // scaling_list_enabled_flag
+            w.bit(u32::from(explicit_data)); // sps_scaling_list_data_present_flag
+            if explicit_data {
+                for size_id in 0..4u32 {
+                    let step = if size_id == 3 { 3 } else { 1 };
+                    let mut matrix_id = 0u32;
+                    while matrix_id < 6 {
+                        if size_id == 2 && matrix_id == 0 {
+                            w.bit(1); // explicit coefficients
+                            w.ue(0); // dc_coef_minus8
+                            for _ in 0..64 {
+                                w.ue(0);
+                            }
+                        } else {
+                            w.bit(0); // predicted
+                            w.ue(0); // pred_matrix_id_delta
+                        }
+                        matrix_id += step;
+                    }
+                }
+            }
+            w.bit(0); // amp
+            w.bit(1); // sao
+            w.bit(0); // pcm
+            w.ue(0); // num_short_term_ref_pic_sets
+            w.bit(0); // long_term
+            w.bit(1); // temporal_mvp
+            w.bit(1); // strong_intra_smoothing
+            w.bit(1); // vui_parameters_present
+            w.bit(0); // aspect_ratio
+            w.bit(0); // overscan
+            w.bit(1); // video_signal_type
+            w.bits(5, 3); // video_format
+            w.bit(0); // limited range
+            w.bit(1); // colour_description_present
+            w.bits(1, 8); // BT.709 primaries
+            w.bits(1, 8); // BT.709 transfer
+            w.bits(6, 8); // SMPTE-170M matrix
+
+            let mut nal = vec![33 << 1, 1];
+            nal.extend_from_slice(&w.bytes);
+            let mut hvcc_box = vec![0u8; 23];
+            hvcc_box[0] = 1;
+            hvcc_box[22] = 1;
+            hvcc_box.push(0x20 | 33);
+            hvcc_box.extend((1u16).to_be_bytes());
+            hvcc_box.extend((nal.len() as u16).to_be_bytes());
+            hvcc_box.extend(nal);
+            assert_eq!(
+                hvcc_vui_color(&hvcc_box).unwrap(),
+                Some(HevcVuiColor {
+                    full_range: false,
+                    primaries: 1,
+                    transfer: 1,
+                    matrix: 6,
+                })
+            );
+        }
     }
 
     #[test]

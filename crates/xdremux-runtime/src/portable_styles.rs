@@ -360,7 +360,7 @@ fn prepare_hdr_styles_base(runtime: &PortableRuntime, source: &[u8]) -> Result<V
     ))
 }
 
-fn tighten_rgb8(raster: &Raster8) -> Result<Vec<u8>> {
+pub(crate) fn tighten_rgb8(raster: &Raster8) -> Result<Vec<u8>> {
     if raster.format != RasterPixelFormat::Rgb8 {
         return Err(RuntimeError::new(
             "portable Styles primary decode",

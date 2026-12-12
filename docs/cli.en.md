@@ -18,7 +18,7 @@ The Swift package provides the Apple adapter. Python tools support research and 
 | `inspect` | Parsed source facts. No conversion. |
 | `validate` | Supported ISO HDR HEIF, Apple Portrait HEIF, Styles/Texture HEIF, a Live Photo member, or a PVT directory. No conversion. |
 | `models` | Inspect (`list`) or verify (`verify`) local portable ONNX model manifests (`models.json`) and `xdremux-infer` readiness. No conversion or downloads. |
-| `dng-styles` | Infer Photographic Styles from a supported OPPO DNG and its embedded HDR JPEG (experimental, macOS). |
+| `dng-styles` | Infer Photographic Styles and Texture Styles from a supported OPPO DNG and its embedded HDR JPEG (experimental, macOS). |
 | `reconstruct-styles` | Reconstruct relative scene HDR from embedded Apple Styles data while preserving SDR (macOS). |
 | `hdr-look` | Render HDR stills and Apple Live Photos with De-LTM or the original look. |
 
@@ -33,11 +33,12 @@ The option definitions are in [the CLI source](../crates/xdremux-cli/src/lib.rs)
 
 ```bash
 xdremux dng-styles --input photo.dng --output photo.heic
+xdremux dng-styles --input photo.dng --output photo.heic --inference-backend portable --models-dir ./models
 ```
 
 This experimental command takes one OPPO Find X9 Ultra DNG with a full-size Display P3 JPEG and a half-size ISO Gain Map. It requires Apple silicon, macOS 27 or newer, the Apple adapter, working Metal and Vision, and LibRaw's `dcraw_emu` on `PATH`.
 
-The embedded JPEG supplies the primary image. The command re-encodes the primary and the Gain Map, so the result is lossy. It writes a new HEIC only after native readback succeeds. An existing destination is never replaced. The [B-conservative recipe](apple-features.en.md#dng-photographic-styles) produces Photographic Styles V1 without Texture Styles.
+The embedded JPEG supplies the primary image. The command re-encodes the primary and the Gain Map, so the result is lossy. The [B-conservative recipe](apple-features.en.md#dng-photographic-styles) produces Photographic Styles V1 together with Texture Styles from the DNG preview. `--inference-backend auto|portable|apple` selects how Texture Styles is generated (`auto` uses the Apple adapter by default on macOS, or `portable` when `--models-dir`, `--model-profile high-quality`, or `--allow-research-models` is given). `portable` runs `xdremux-infer` ONNX models and clean-room CPU Texture statistics with lossless `libheif` masks. It writes a new HEIC only after structural and native readback succeed. An existing destination is never replaced.
 
 ## `hdr-look`
 

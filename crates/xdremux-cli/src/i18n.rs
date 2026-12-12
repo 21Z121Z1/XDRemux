@@ -100,7 +100,7 @@ fn about(name: &str) -> &'static str {
         "verify" => "校验 models.json、SHA-256 哈希、研究用途门禁与 ONNX Runtime 状态。",
         "hdr-look" => "为静态照片和实况照片生成 De-LTM 或保留原观感的 HDR。",
         "reconstruct-styles" => "使用内嵌摄影风格资源重建相对场景 HDR（macOS）。",
-        "dng-styles" => "从 DNG 和内嵌 HDR JPEG 推理 B-conservative 摄影风格（macOS）。",
+        "dng-styles" => "从 DNG 和内嵌 HDR JPEG 推理 B-conservative 摄影风格与纹理风格（macOS）。",
         _ => "",
     }
 }

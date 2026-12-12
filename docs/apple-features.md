@@ -52,7 +52,9 @@ Rust 根据源文件生成风格，负责约束搜索、key 1 与 plist 合成�
 
 B-conservative 将相机渲染结果与内嵌 JPEG 配准，利用 DNG 相机配置文件对 JPEG 做受限校正。风格系数和 Delta 目标都采用学习所得变化的 15%。空间 Delta 编码为单张 Main10 HEVC 图像，色调曲线根据解码后的线性缩略图拟合。
 
-原生能力缺失、配准依据不足或反向渲染失败时，命令不会发布文件。反向检查在预览分辨率下运行，无法证明“照片”能进行全分辨率编辑。独立的 `validate --apple-styles` 检查还要求纹理风格，不能用来验收只含 V1 的输出。
+`dng-styles` 还会在发布前基于 DNG 内嵌 Display P3 预览图生成纹理风格数据。使用 `--inference-backend apple`（或未传入便携式参数时的 `auto`）时，走 macOS Apple 适配器（`XDTextureNative`）；使用 `--inference-backend portable`（或传入 `--models-dir`、`--model-profile high-quality`、`--allow-research-models` 时的 `auto`）时，会将内嵌预览 JPEG 与 Display P3 线性引导图校正为正向显示坐标（支持 Exif 1 或 6），调用 `xdremux-infer` 推理，使用纯 Rust 清洁室 CPU 算法计算 `Mattify`、`UnderEyeBrightening` 与 `SkinSmoothingStandalone` 统计，经 `libheif` 无损编码 13 个语义遮罩与匹配的人物实例遮罩，并写入 MakerApple tag 25（`0x00202000`），同时逐字节保留原有主图、Gain Map 与摄影风格 V1 载荷。
+
+原生能力缺失、配准依据不足、结构或纹理校验失败，或反向渲染失败时，命令不会发布文件。发布前会同时检查纯 Rust 摄影风格+纹理风格结构契约、原生 `XDTextureNative` 回读（便携式路径额外校验人数一致）以及预览分辨率下的 `styles-decode-reverse` 回读。组合后的输出满足 `validate --apple-styles` 校验。这些检查仅建立 `portable-structural` 与 `native-framework` 证据；“照片”中的全分辨率交互编辑、纹理强度响应、保存与重新打开仍需单独的真机验证。
 
 ### 从 Motion Photo 生成实况照片
 
