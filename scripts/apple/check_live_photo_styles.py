@@ -17,7 +17,13 @@ FIXTURE = ROOT / "fixtures/motion-photo/oppo/coloros16-dualstream-ultrahdr-01.jp
 
 
 def run(*args, env=None):
-    process = subprocess.run(args, text=True, capture_output=True, env=env, timeout=180)
+    try:
+        process = subprocess.run(args, text=True, capture_output=True, env=env, timeout=180)
+    except subprocess.TimeoutExpired as error:
+        stderr = error.stderr or ""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(errors="replace")
+        raise RuntimeError(f"{error}\n{stderr[-16000:]}") from None
     if process.returncode:
         raise RuntimeError(f"{Path(args[0]).name} returned {process.returncode}\n{process.stderr}")
     return process.stdout

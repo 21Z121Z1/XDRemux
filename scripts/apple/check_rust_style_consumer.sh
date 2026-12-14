@@ -283,5 +283,5 @@ PY
   fi
 fi
 
-python3 "$repo_root/scripts/apple/check_live_photo_styles.py" \
+XDREMUX_TRACE_LIVE_STYLES=1 python3 "$repo_root/scripts/apple/check_live_photo_styles.py" \
   --cli "$cli" --adapter "$adapter" --probe-runtime-tags --check-mode-b

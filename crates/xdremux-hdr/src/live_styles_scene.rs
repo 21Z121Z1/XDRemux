@@ -612,26 +612,73 @@ pub fn reconstruct_live_scene_sequence(
     still_anchor: Option<&LiveStillSceneAnchor<'_>>,
     semantic_guides: Option<&[LiveFrameSemanticGuides<'_>]>,
 ) -> Result<LiveSceneReconstruction> {
-    let n = video_rgb_frames.len();
-    let (w, h) = size;
-    if n == 0 || w < 4 || h < 4 {
-        return Err(invalid(
-            "scene reconstruction requires non-empty frames >= 4x4",
-        ));
-    }
-    let expected_rgb = w
-        .checked_mul(h)
-        .and_then(|p| p.checked_mul(3))
-        .ok_or_else(|| invalid("scene RGB dimension overflow"))?;
-    let mut video_luma = Vec::with_capacity(n);
-    for frame in video_rgb_frames {
-        if frame.len() != expected_rgb {
-            return Err(invalid("video RGB frame size mismatch"));
+    LiveSceneAnalysis::new(video_rgb_frames, size)?.reconstruct(still_anchor, semantic_guides)
+}
+
+/// Luminance and registration shared by matte stabilization and scene reconstruction.
+pub struct LiveSceneAnalysis<'a> {
+    frames: &'a [Vec<f32>],
+    size: (usize, usize),
+    luma: Vec<Vec<[f32; 1]>>,
+    motion: LiveVideoMotionChain,
+}
+
+impl<'a> LiveSceneAnalysis<'a> {
+    pub fn new(frames: &'a [Vec<f32>], size: (usize, usize)) -> Result<Self> {
+        let (w, h) = size;
+        if frames.is_empty() || w < 4 || h < 4 {
+            return Err(invalid(
+                "scene reconstruction requires non-empty frames >= 4x4",
+            ));
         }
-        video_luma.push(linear_rec2020_luminance(frame)?);
+        let expected_rgb = w
+            .checked_mul(h)
+            .and_then(|p| p.checked_mul(3))
+            .ok_or_else(|| invalid("scene RGB dimension overflow"))?;
+        let mut luma = Vec::with_capacity(frames.len());
+        for frame in frames {
+            if frame.len() != expected_rgb {
+                return Err(invalid("video RGB frame size mismatch"));
+            }
+            luma.push(linear_rec2020_luminance(frame)?);
+        }
+        let motion = LiveVideoMotionChain::estimate(&luma, size)?;
+        Ok(Self {
+            frames,
+            size,
+            luma,
+            motion,
+        })
     }
 
-    let motion = LiveVideoMotionChain::estimate(&video_luma, size)?;
+    pub fn stabilize_matte(
+        &self,
+        raw_mattes: &[Vec<u8>],
+        matte_size: (usize, usize),
+    ) -> Result<Vec<Vec<u8>>> {
+        stabilize_live_matte_sequence(raw_mattes, matte_size, &self.luma, self.size, &self.motion)
+    }
+
+    pub fn reconstruct(
+        &self,
+        still_anchor: Option<&LiveStillSceneAnchor<'_>>,
+        semantic_guides: Option<&[LiveFrameSemanticGuides<'_>]>,
+    ) -> Result<LiveSceneReconstruction> {
+        reconstruct_analyzed_scene(self, still_anchor, semantic_guides)
+    }
+}
+
+fn reconstruct_analyzed_scene(
+    analysis: &LiveSceneAnalysis<'_>,
+    still_anchor: Option<&LiveStillSceneAnchor<'_>>,
+    semantic_guides: Option<&[LiveFrameSemanticGuides<'_>]>,
+) -> Result<LiveSceneReconstruction> {
+    let video_rgb_frames = analysis.frames;
+    let size = analysis.size;
+    let (w, h) = size;
+    let n = video_rgb_frames.len();
+    let video_luma = &analysis.luma;
+    let motion = &analysis.motion;
     let log_luma: Vec<Vec<f32>> = video_luma
         .iter()
         .map(|frame| frame.iter().map(|&[y]| y.max(LUMA_EPS).log2()).collect())

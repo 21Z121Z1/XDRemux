@@ -31,8 +31,8 @@ pub use display_methods::{
 };
 pub use live_styles_scene::{
     display_p3_luma_plane, linear_rec2020_luminance, reconstruct_live_scene_sequence,
-    stabilize_live_matte_sequence, LiveFrameSemanticGuides, LiveSceneReconstruction,
-    LiveStillSceneAnchor, LiveVideoMotionChain,
+    stabilize_live_matte_sequence, LiveFrameSemanticGuides, LiveSceneAnalysis,
+    LiveSceneReconstruction, LiveStillSceneAnchor, LiveVideoMotionChain,
 };
 pub use scene_guidance::{SceneGuidanceMetrics, SceneGuidancePolicy};
 pub use scene_reconstruction::{

@@ -23,6 +23,24 @@ use crate::{PortableRuntime, Result, RuntimeError};
 const STYLES: &str = "Live Photo Styles";
 const STYLE_LUT_DIM: usize = 17;
 
+struct PhaseTrace(Option<std::time::Instant>);
+
+impl PhaseTrace {
+    fn new() -> Self {
+        Self(
+            (std::env::var_os("XDREMUX_TRACE_LIVE_STYLES").as_deref()
+                == Some(std::ffi::OsStr::new("1")))
+            .then(std::time::Instant::now),
+        )
+    }
+
+    fn mark(&self, stage: &str) {
+        if let Some(start) = self.0 {
+            eprintln!("live-styles +{:.3}s {stage}", start.elapsed().as_secs_f64());
+        }
+    }
+}
+
 pub(super) fn build_pair(
     runtime: &PortableRuntime,
     executable: &Path,
@@ -35,8 +53,11 @@ pub(super) fn build_pair(
         .tempdir()
         .map_err(|error| RuntimeError::external(STYLES, error))?;
     let adapter = AppleAdapterClient::new(executable.to_path_buf());
-    let movie = build_movie(&adapter, still, movie, apply_style, staging.path())?;
+    let trace = PhaseTrace::new();
+    let movie = build_movie(&adapter, still, movie, apply_style, staging.path(), &trace)?;
+    trace.mark("begin still-cover Styles");
     let still = build_live_still(runtime, &adapter, still, staging.path())?;
+    trace.mark("finished still-cover Styles");
     Ok((still, movie))
 }
 
@@ -239,11 +260,13 @@ fn build_movie(
     movie: &[u8],
     apply_style: Option<AppleLiveStyleApplyParams>,
     staging: &Path,
+    trace: &PhaseTrace,
 ) -> Result<Vec<u8>> {
     let movie_path = staging.join("source.mov");
     fs::write(&movie_path, movie).map_err(|error| RuntimeError::external(STYLES, error))?;
     let scene_path = staging.join("frames.rgba-f32");
     let matte_dir = staging.join("mattes");
+    trace.mark("begin video decode and Vision observation");
     let video = adapter.observe_live_style_video(&movie_path, &scene_path, Some(&matte_dir))?;
     let (timescale, boundaries) = normalize_times(&video.frames, video.end)?;
     let width =
@@ -341,6 +364,7 @@ fn build_movie(
     };
 
     // P2: Optional still-cover HDR luminance anchor aligned to still-image-time.
+    trace.mark("begin still HDR anchor");
     let still_anchor = reconstruct_still_hdr_anchor(
         still,
         movie,
@@ -351,6 +375,7 @@ fn build_movie(
     );
 
     // Run shared Rust P1–P5 pipeline.
+    trace.mark("begin Rust scene and style computation");
     let computed = compute_live_style_clip(
         &video_frames,
         (width, height),
@@ -362,6 +387,7 @@ fn build_movie(
     )?;
 
     // Encode 10-bit Main10 Linear Thumbnail frames via VideoToolbox.
+    trace.mark("begin Main10 Linear Thumbnail encode");
     let (thumb_hvcc, thumbnails) = encode_main10_rgb16_sequence(
         adapter,
         staging,
@@ -373,6 +399,7 @@ fn build_movie(
     )?;
 
     // Encode 8-bit 4:2:0 stabilized Person, Skin, Sky semantic matte tracks (P1).
+    trace.mark("begin person matte encode");
     let (person_hvcc, person_samples) = encode_l8_matte_sequence(
         adapter,
         staging,
@@ -381,6 +408,7 @@ fn build_movie(
         matte_h,
         &computed.stabilized_person,
     )?;
+    trace.mark("begin skin matte encode");
     let (skin_hvcc, skin_samples) = encode_l8_matte_sequence(
         adapter,
         staging,
@@ -389,6 +417,7 @@ fn build_movie(
         matte_h,
         &computed.stabilized_skin,
     )?;
+    trace.mark("begin sky matte encode");
     let (sky_hvcc, sky_samples) = encode_l8_matte_sequence(
         adapter,
         staging,
@@ -413,6 +442,7 @@ fn build_movie(
     let mut delta_holder: Option<(Vec<u8>, Vec<Vec<u8>>)> = None;
     let mut base_movie: Vec<u8> = movie.to_vec();
     if let (Some(params), Some(delta_frames)) = (apply_style, computed.delta_rgb16.as_ref()) {
+        trace.mark("begin Mode B Delta encode");
         let (delta_hvcc, delta_samples) = encode_main10_rgb16_sequence(
             adapter,
             staging,
@@ -438,6 +468,7 @@ fn build_movie(
         let lut_path = staging.join("style-lut.rgba-f32");
         fs::write(&lut_path, &lut_bytes).map_err(|error| RuntimeError::external(STYLES, error))?;
         let donor_path = staging.join("styled-primary-donor.mov");
+        trace.mark("begin Mode B primary HLG encode");
         adapter.apply_live_style_lut(&movie_path, &lut_path, &donor_path, STYLE_LUT_DIM as u32)?;
         let donor_bytes =
             fs::read(&donor_path).map_err(|error| RuntimeError::external(STYLES, error))?;
@@ -497,6 +528,7 @@ fn build_movie(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
 
+    trace.mark("begin MOV track assembly");
     add_apple_live_style_tracks_with_options(
         &base_movie,
         &AppleLiveStyleMovieOptions {

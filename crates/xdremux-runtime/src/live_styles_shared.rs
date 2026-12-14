@@ -17,9 +17,8 @@ use xdremux_engine::{
 };
 use xdremux_hdr::{
     area_resize_linear_rgb, decode_srgb, linear_rec2020_luminance, reconstruct_bt2020_hdr,
-    reconstruct_live_scene_sequence, sdr_linear_to_bt2020, stabilize_live_matte_sequence,
-    GainMapSamples, LiveFrameSemanticGuides, LiveStillSceneAnchor, LiveVideoMotionChain,
-    SceneLinearRgb,
+    sdr_linear_to_bt2020, GainMapSamples, LiveFrameSemanticGuides, LiveSceneAnalysis,
+    LiveStillSceneAnchor, SceneLinearRgb,
 };
 use xdremux_motion_photo::{read_live_photo_still_time, AppleLiveStyleControls};
 
@@ -328,43 +327,18 @@ pub(crate) fn compute_live_style_clip(
         ));
     }
 
-    // 1. Estimate video luma & frame-to-frame global similarity motion chain.
-    let video_luma: Vec<Vec<[f32; 1]>> = video_frames
-        .iter()
-        .map(|rgb| {
-            linear_rec2020_luminance(rgb).map_err(|error| RuntimeError::external(CONTEXT, error))
-        })
-        .collect::<Result<_>>()?;
-    let motion = LiveVideoMotionChain::estimate(&video_luma, video_size)
+    // P1 and P2 use the same coded luma and registration. Estimate it once.
+    let analysis = LiveSceneAnalysis::new(video_frames, video_size)
         .map_err(|error| RuntimeError::external(CONTEXT, error))?;
-
-    // 2. P1: Temporal motion-compensated matte stabilization with occlusion gating
-    // and edge refinement (preserves empty scenes without hallucinating masks).
     let matte_size = (raw_mattes.width, raw_mattes.height);
-    let stabilized_person = stabilize_live_matte_sequence(
-        &raw_mattes.person,
-        matte_size,
-        &video_luma,
-        video_size,
-        &motion,
-    )
-    .map_err(|error| RuntimeError::external(CONTEXT, error))?;
-    let stabilized_skin = stabilize_live_matte_sequence(
-        &raw_mattes.skin,
-        matte_size,
-        &video_luma,
-        video_size,
-        &motion,
-    )
-    .map_err(|error| RuntimeError::external(CONTEXT, error))?;
-    let stabilized_sky = stabilize_live_matte_sequence(
-        &raw_mattes.sky,
-        matte_size,
-        &video_luma,
-        video_size,
-        &motion,
-    )
-    .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    let stabilize = |mattes: &[Vec<u8>]| {
+        analysis
+            .stabilize_matte(mattes, matte_size)
+            .map_err(|error| RuntimeError::external(CONTEXT, error))
+    };
+    let stabilized_person = stabilize(&raw_mattes.person)?;
+    let stabilized_skin = stabilize(&raw_mattes.skin)?;
+    let stabilized_sky = stabilize(&raw_mattes.sky)?;
 
     // 3. P2: Joint still+video low-frequency scene-linear reconstruction using
     // stabilized semantic guides and optional still HDR anchor.
@@ -377,13 +351,9 @@ pub(crate) fn compute_live_style_clip(
         })
         .collect();
     let anchor_ref = still_anchor.map(OwnedStillSceneAnchor::as_ref);
-    let recon = reconstruct_live_scene_sequence(
-        video_frames,
-        video_size,
-        anchor_ref.as_ref(),
-        Some(&guides),
-    )
-    .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    let recon = analysis
+        .reconstruct(anchor_ref.as_ref(), Some(&guides))
+        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
 
     let still_frame_index = still_anchor.map(|a| a.still_frame_index);
 
