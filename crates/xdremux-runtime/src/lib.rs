@@ -1013,7 +1013,14 @@ impl PortableRuntime {
             input.as_ref(),
             output.as_ref(),
             request,
-            Some(&enrich),
+            Some((
+                if apply_style.is_some() {
+                    live_photo::StyleMode::Active
+                } else {
+                    live_photo::StyleMode::Overlay
+                },
+                &enrich,
+            )),
         )
     }
 
@@ -1040,7 +1047,14 @@ impl PortableRuntime {
             input.as_ref(),
             output.as_ref(),
             request,
-            Some(&enrich),
+            Some((
+                if apply_style.is_some() {
+                    live_photo::StyleMode::Active
+                } else {
+                    live_photo::StyleMode::Overlay
+                },
+                &enrich,
+            )),
         )
     }
 
@@ -1073,7 +1087,7 @@ impl PortableRuntime {
         input: &Path,
         output: &Path,
         request: ConversionRequest,
-        enrich: Option<&live_photo::PairEnricher<'_>>,
+        enrich: Option<live_photo::PairEnricher<'_>>,
     ) -> Result<LivePhotoFileReceipt> {
         self.validate_live_photo_request(request, enrich.is_some())?;
         live_photo::convert_motion_photo_file(

@@ -276,7 +276,7 @@ func applyLiveStyleLut(
         AVVideoCompressionPropertiesKey: [
             AVVideoAverageBitRateKey: targetBps,
             AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel,
-            AVVideoAllowFrameReorderingKey: true,
+            AVVideoAllowFrameReorderingKey: false,
         ],
     ])
     writerInput.mediaTimeScale = track.naturalTimeScale

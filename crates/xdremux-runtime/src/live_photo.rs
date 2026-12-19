@@ -430,6 +430,7 @@ fn product_conversion_report(
     photo: &MotionPhoto<'_>,
     identifier: &str,
     had_gain_map: bool,
+    mode: Option<StyleMode>,
 ) -> Result<ConversionReport> {
     let jpeg = photo.still().mime == "image/jpeg";
     let mut report = ConversionReport {
@@ -438,16 +439,25 @@ fn product_conversion_report(
             identifier: Some(identifier.to_owned()),
         },
         resources: Vec::new(),
-        evidence: vec![
-            PreservationEvidence::EncodedMoviePayloadsEqual,
-            PreservationEvidence::ExactPresentationEqual,
-        ],
+        evidence: if mode == Some(StyleMode::Active) {
+            vec![PreservationEvidence::ExactPresentationEqual]
+        } else {
+            vec![
+                PreservationEvidence::EncodedMoviePayloadsEqual,
+                PreservationEvidence::ExactPresentationEqual,
+            ]
+        },
     };
     for resource in photo.resources() {
         let (disposition, reason) = if resource.id == photo.still().id && jpeg {
             (
                 Disposition::TranscodeRequired,
                 "XDRemux decodes JPEG and encodes HEIC under its product policy",
+            )
+        } else if mode == Some(StyleMode::Active) && resource.id == photo.motion_video().id {
+            (
+                Disposition::TranscodeRequired,
+                "active Styles re-encodes the primary video and retains the source media",
             )
         } else if resource.id == photo.still().id || resource.id == photo.motion_video().id {
             (
@@ -511,7 +521,16 @@ fn product_conversion_report(
     Ok(report)
 }
 
-pub(crate) type PairEnricher<'a> = dyn Fn(&[u8], &[u8]) -> Result<(Vec<u8>, Vec<u8>)> + 'a;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StyleMode {
+    Overlay,
+    Active,
+}
+
+pub(crate) type PairEnricher<'a> = (
+    StyleMode,
+    &'a dyn Fn(&[u8], &[u8]) -> Result<(Vec<u8>, Vec<u8>)>,
+);
 
 pub(crate) fn convert_motion_photo_file(
     jpeg: &ZuneJpegProvider,
@@ -520,7 +539,7 @@ pub(crate) fn convert_motion_photo_file(
     input: &Path,
     output_image: &Path,
     format: LivePhotoOutput,
-    enrich: Option<&PairEnricher<'_>>,
+    enrich: Option<PairEnricher<'_>>,
 ) -> Result<LivePhotoFileReceipt> {
     let photo = MotionPhoto::parse(Input::SingleFile(source), ParseOptions::compatible())
         .map_err(|error| RuntimeError::external("Motion Photo analysis", error))?;
@@ -615,9 +634,10 @@ pub(crate) fn convert_motion_photo_file(
     .map_err(|error| RuntimeError::external("Live Photo MOV", error))?;
     let had_gain_map = still.had_gain_map;
     let (still_bytes, movie) = match enrich {
-        Some(enrich) => enrich(&still.bytes, &movie)?,
+        Some((_, enrich)) => enrich(&still.bytes, &movie)?,
         None => (still.bytes, movie),
     };
+    let mode = enrich.map(|(mode, _)| mode);
     let (image_path, video_path, package, conversion_report) = if format == LivePhotoOutput::Pvt {
         let pair = pair_publication::check_pair(
             &still_bytes,
@@ -625,10 +645,10 @@ pub(crate) fn convert_motion_photo_file(
             primary_video,
             &content_identifier,
             presentation,
-            enrich.is_some(),
+            mode,
         )?;
         let conversion_report =
-            product_conversion_report(&photo, &content_identifier, had_gain_map)?;
+            product_conversion_report(&photo, &content_identifier, had_gain_map, mode)?;
         let members = crate::live_photo_package::publish_pair(&pair, output_image)?;
         (
             members.image,
@@ -643,10 +663,10 @@ pub(crate) fn convert_motion_photo_file(
             primary_video,
             &content_identifier,
             presentation,
-            enrich.is_some(),
+            mode,
         )?;
         let conversion_report =
-            product_conversion_report(&photo, &content_identifier, had_gain_map)?;
+            product_conversion_report(&photo, &content_identifier, had_gain_map, mode)?;
         let members = pair_publication::publish(pair, output_image)
             .map_err(pair_publication::PublicationFailure::into_runtime_error)?;
         (members.image, members.video, None, conversion_report)

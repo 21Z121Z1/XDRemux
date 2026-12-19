@@ -12,8 +12,9 @@
 //! `libheif` + `x265`.
 
 use std::fs;
+use std::io::{Read, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use xdremux_engine::{
     apple_live_apply_portable_style, apple_live_frame_style, apple_live_texture_metadata,
@@ -132,6 +133,7 @@ fn run_ffmpeg_decode(
             "-loglevel",
             "error",
             "-y",
+            "-noautorotate",
             "-i",
         ])
         .arg(input_mov)
@@ -292,31 +294,6 @@ fn reencode_portable_mode_b_primary(
     let frame_count = timing.boundaries.len().saturating_sub(1);
     let w = u32::from(timing.width);
     let h = u32::from(timing.height);
-    let full_raw_path = staging.join("mode-b-full-in.rgb48");
-    let raw = run_ffmpeg_decode(source_mov_path, w, h, "rgb48le", &full_raw_path)?;
-    let linear_frames = decode_rgb48_frames_to_linear_rec2020(
-        &raw,
-        frame_count,
-        w as usize,
-        h as usize,
-        timing.is_hlg,
-    )?;
-
-    let styled_raw_path = staging.join("mode-b-full-styled.rgb48");
-    let mut styled_bytes = Vec::with_capacity(raw.len());
-    for frame in &linear_frames {
-        let styled = apple_live_apply_portable_style(frame, w as usize, h as usize, params)
-            .map_err(|error| RuntimeError::external(CONTEXT, error))?;
-        for &v in &styled {
-            let encoded = encode_hlg((f64::from(v) / 12.0).clamp(0.0, 1.0))
-                .map_err(|error| RuntimeError::external(CONTEXT, error))?;
-            let q = (encoded * 65_535.0).round().clamp(0.0, 65_535.0) as u16;
-            styled_bytes.extend_from_slice(&q.to_le_bytes());
-        }
-    }
-    fs::write(&styled_raw_path, &styled_bytes)
-        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
-
     let duration_sec = (timing.boundaries.last().copied().unwrap_or(1) as f64)
         / f64::from(timing.timescale.max(1));
     let fps = (frame_count as f64 / duration_sec.max(0.05)).clamp(1.0, 120.0);
@@ -324,7 +301,10 @@ fn reencode_portable_mode_b_primary(
     let size_arg = format!("{w}x{h}");
     let fps_arg = format!("{fps:.6}");
     let timescale_arg = timing.timescale.to_string();
-    let output = Command::new("ffmpeg")
+    // A single 89-frame OPPO clip exceeds 6 GiB even as packed RGB48.
+    // Pass one display-order frame at a time between the two codecs.
+    let io_error = |error| RuntimeError::external(CONTEXT, error);
+    let mut encoder = Command::new("ffmpeg")
         .args([
             "-hide_banner",
             "-loglevel",
@@ -340,10 +320,14 @@ fn reencode_portable_mode_b_primary(
             &fps_arg,
             "-i",
         ])
-        .arg(&styled_raw_path)
+        .arg("pipe:0")
         .args([
+            "-vf",
+            "scale=out_color_matrix=bt2020:out_range=tv,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc",
             "-c:v",
             "libx265",
+            "-bf",
+            "0",
             "-tag:v",
             "hvc1",
             "-pix_fmt",
@@ -356,22 +340,88 @@ fn reencode_portable_mode_b_primary(
             "arib-std-b67",
             "-colorspace",
             "bt2020nc",
+            "-movflags",
+            "+write_colr",
             "-video_track_timescale",
             &timescale_arg,
             "-frames:v",
             &frame_count.to_string(),
         ])
         .arg(&donor_path)
-        .output()
-        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(io_error)?;
+    let mut decoder = match Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-noautorotate",
+            "-i",
+        ])
+        .arg(source_mov_path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-fps_mode",
+            "passthrough",
+            "-pix_fmt",
+            "rgb48le",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = encoder.kill();
+            let _ = encoder.wait();
+            return Err(io_error(error));
+        }
+    };
+    let transfer = (|| {
+        let mut input = decoder.stdout.take().expect("piped decoder");
+        let mut output = encoder.stdin.take().expect("piped encoder");
+        let mut raw = vec![0; w as usize * h as usize * 6];
+        for _ in 0..frame_count {
+            input.read_exact(&mut raw).map_err(io_error)?;
+            let frames = decode_rgb48_frames_to_linear_rec2020(
+                &raw,
+                1,
+                w as usize,
+                h as usize,
+                timing.is_hlg,
+            )?;
+            let styled =
+                apple_live_apply_portable_style(&frames[0], w as usize, h as usize, params)
+                    .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+            for (word, v) in raw.as_chunks_mut::<2>().0.iter_mut().zip(styled) {
+                let encoded = encode_hlg((f64::from(v) / 12.0).clamp(0.0, 1.0))
+                    .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+                word.copy_from_slice(&((encoded * 65_535.0).round() as u16).to_le_bytes());
+            }
+            output.write_all(&raw).map_err(io_error)?;
+        }
+        drop(output);
+        if input.read(&mut [0]).map_err(io_error)? != 0 {
+            return Err(RuntimeError::new(CONTEXT, "unexpected extra primary frame"));
+        }
+        Ok(())
+    })();
+    if transfer.is_err() {
+        let _ = decoder.kill();
+        let _ = encoder.kill();
+    }
+    let decoded = decoder.wait();
+    let encoded = encoder.wait();
+    transfer?;
+    if !decoded.map_err(io_error)?.success() || !encoded.map_err(io_error)?.success() {
         return Err(RuntimeError::new(
             CONTEXT,
-            format!(
-                "ffmpeg Mode B primary HEVC encode failed: {}",
-                stderr.trim()
-            ),
+            "ffmpeg Mode B primary video conversion failed",
         ));
     }
     fs::read(&donor_path).map_err(|error| RuntimeError::external(CONTEXT, error))
@@ -458,10 +508,10 @@ pub(crate) fn assemble_portable_live_movie_from_observations(
         )
         .map_err(|error| RuntimeError::external(CONTEXT, error))?;
         delta_holder = Some((delta_entry, delta_samples));
-        if let Some(donor) = mode_b_donor_movie {
-            base_movie = replace_live_styled_primary(movie, donor)
-                .map_err(|error| RuntimeError::external(CONTEXT, error))?;
-        }
+        let donor = mode_b_donor_movie
+            .ok_or_else(|| RuntimeError::new(CONTEXT, "Mode B requires a styled primary"))?;
+        base_movie = replace_live_styled_primary(movie, donor)
+            .map_err(|error| RuntimeError::external(CONTEXT, error))?;
     }
 
     let mut extra_tracks = vec![
@@ -842,7 +892,7 @@ mod tests {
             &raw_mattes,
             &faces,
             Some(params),
-            None,
+            Some(&movie),
         )
         .expect("Mode B portable Live Photo MOV assembly should succeed");
         let extracted_b = extract_apple_live_style_movie(&mode_b_mov).unwrap();

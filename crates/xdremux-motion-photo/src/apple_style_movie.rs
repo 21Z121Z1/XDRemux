@@ -148,11 +148,7 @@ fn table(kind: &[u8; 4], words: impl IntoIterator<Item = u32>) -> Result<Vec<u8>
     wrap(kind, &data)
 }
 
-fn sample_tables(entry: &[u8], deltas: &[u32], sizes: &[u32], offset: u64) -> Result<Vec<u8>> {
-    let mut stsd = vec![0; 4];
-    push32(&mut stsd, 1);
-    stsd.extend_from_slice(entry);
-    let mut result = wrap(b"stsd", &stsd)?;
+pub(super) fn time_to_sample(deltas: &[u32]) -> Result<Vec<u8>> {
     let groups = deltas.chunk_by(|a, b| a == b);
     let mut stts = vec![0; 4];
     push32(&mut stts, count_usize(groups.clone().count())?);
@@ -160,7 +156,15 @@ fn sample_tables(entry: &[u8], deltas: &[u32], sizes: &[u32], offset: u64) -> Re
         push32(&mut stts, count_usize(group.len())?);
         push32(&mut stts, group[0]);
     }
-    result.extend_from_slice(&wrap(b"stts", &stts)?);
+    wrap(b"stts", &stts)
+}
+
+fn sample_tables(entry: &[u8], deltas: &[u32], sizes: &[u32], offset: u64) -> Result<Vec<u8>> {
+    let mut stsd = vec![0; 4];
+    push32(&mut stsd, 1);
+    stsd.extend_from_slice(entry);
+    let mut result = wrap(b"stsd", &stsd)?;
+    result.extend_from_slice(&time_to_sample(deltas)?);
     let size_count = count_usize(sizes.len())?;
     result.extend_from_slice(&table(b"stsc", [1, 1, size_count, 1])?);
     result.extend_from_slice(&table(
@@ -494,7 +498,7 @@ fn replace_one_child(
     make_box(parent.kind, &payload)
 }
 
-fn boundary_deltas(boundaries: &[u64]) -> Result<Vec<u32>> {
+pub(super) fn boundary_deltas(boundaries: &[u64]) -> Result<Vec<u32>> {
     boundaries
         .windows(2)
         .map(|range| {

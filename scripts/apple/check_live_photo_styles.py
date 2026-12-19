@@ -267,6 +267,17 @@ def check(options, temp):
         aux_tags = [t["tag"] for t in mode_b_inspect.get("aux_tracks", [])]
         require(any("delta-map" in tag for tag in aux_tags),
                 f"Mode B MOV missing StyleDeltaMap auxiliary track: {aux_tags}")
+        if have_ffprobe:
+            active = probe_movie(options.ffprobe, mode_b_movie)
+            primary = main_track(active, "video")
+            require(hlg(primary) and pts(active, primary) == timeline,
+                    "active Styles changed Main10 HLG signaling or presentation times")
+            require(compressed_packets(active, main_track(active, "audio")) ==
+                    compressed_packets(base, main_track(base, "audio")),
+                    "active Styles changed the AAC packets")
+            require([p["data_hash"] for p in track_packets(active, primary)] !=
+                    [p["data_hash"] for p in track_packets(base, main_track(base, "video"))],
+                    "active Styles did not replace the primary video")
         mode_b_off = preview_full(probe, mode_b_cover, mode_b_movie, timeline, enabled=False)
         mode_b_on = preview_full(probe, mode_b_cover, mode_b_movie, timeline, tone=0.25, enabled=True)
         summary["modeB"] = {

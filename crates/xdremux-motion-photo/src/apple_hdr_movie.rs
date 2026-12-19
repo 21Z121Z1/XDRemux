@@ -671,6 +671,52 @@ pub fn replace_live_hdr_primary(source: &[u8], donor: &[u8]) -> Result<Vec<u8>> 
         ));
     }
 
+    let output = transplant_primary(&src, &dst, None)?;
+    let published = Movie::read(&output, Some(src.track_id))?;
+    if published.presentation()? != src.presentation()? {
+        return Err(invalid(
+            "replacement movie did not preserve primary presentation timestamps",
+        ));
+    }
+    Ok(output)
+}
+
+/// The style encoders receive display-order frames and disable reordering.
+/// Keep the source clock even when the encoder assumes a constant frame rate.
+pub fn replace_live_styled_primary(source: &[u8], donor: &[u8]) -> Result<Vec<u8>> {
+    use crate::apple_style_movie::{boundary_deltas, time_to_sample};
+    let src = Movie::read_any_video(source, None)?;
+    let dst = Movie::read(donor, None)?;
+    let timing = live_primary_video_timeline(source)?;
+    if src.dimensions()? != dst.dimensions()? || src.sizes()?.0 != dst.sizes()?.0 {
+        return Err(invalid("Mode B changed coded dimensions or frame count"));
+    }
+    if timing.boundaries[0] != 0
+        || (optional(&src.track_children, b"edts")?.is_some() && src.edit()?.0 != 0)
+    {
+        return Err(invalid("Mode B requires a zero-origin video timeline"));
+    }
+    if optional(&dst.tables, b"ctts")?.is_some() {
+        return Err(invalid(
+            "Mode B requires a display-order encoder without composition offsets",
+        ));
+    }
+    let stts = time_to_sample(&boundary_deltas(&timing.boundaries)?)?;
+    let output = transplant_primary(&src, &dst, Some(stts))?;
+    let result = live_primary_video_timeline(&output)?;
+    if timing.timescale != result.timescale || timing.boundaries != result.boundaries {
+        return Err(invalid("Mode B changed primary presentation timestamps"));
+    }
+    Ok(output)
+}
+
+fn transplant_primary(
+    src: &Movie<'_>,
+    dst: &Movie<'_>,
+    style_timing: Option<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let source = src.data;
+    let donor = dst.data;
     let mut output = source[..src.moov.box_start].to_vec();
     if src.moov.data_end != source.len() {
         let mut padding = source[src.moov.box_range()].to_vec();
@@ -687,15 +733,19 @@ pub fn replace_live_hdr_primary(source: &[u8], donor: &[u8]) -> Result<Vec<u8>> 
             output[mdat.box_start..mdat.box_start + 4].copy_from_slice(&size.to_be_bytes());
         }
     }
-    let (offset, co64) = relocated_offsets(&dst, output.len() as u64 + 8)?;
+    let (offset, co64) = relocated_offsets(dst, output.len() as u64 + 8)?;
     let data = &donor[required(&dst.top, b"mdat")?.payload_range()];
     if data.len() > (u32::MAX as usize) - 8 {
         return Err(invalid("encoded primary mdat exceeds 32-bit size"));
     }
-    let stsd = hdr_description(&src, &dst)?;
+    let stsd = hdr_description(src, dst)?;
     let tables = rebuild(donor, required(&dst.info, b"stbl")?, &dst.tables, |child| {
         Ok(if child.kind == four(b"stsd") {
             Some(stsd.clone())
+        } else if child.kind == four(b"stts") {
+            style_timing.clone()
+        } else if style_timing.is_some() && matches!(child.kind.as_bytes(), b"ctts" | b"cslg") {
+            Some(Vec::new())
         } else if child.box_start == offset.box_start {
             Some(co64.clone())
         } else {
@@ -705,24 +755,26 @@ pub fn replace_live_hdr_primary(source: &[u8], donor: &[u8]) -> Result<Vec<u8>> 
     let info = rebuild(source, required(&src.media, b"minf")?, &src.info, |child| {
         Ok((child.kind == four(b"stbl")).then(|| tables.clone()))
     })?;
-    let donor_header = &donor[required(&dst.media, b"mdhd")?.box_range()];
+    let clock = if style_timing.is_some() { src } else { dst };
+    let media_header = &clock.data[required(&clock.media, b"mdhd")?.box_range()];
     let media = rebuild(
         source,
         required(&src.track_children, b"mdia")?,
         &src.media,
         |child| {
             Ok(match child.kind.as_bytes() {
-                b"mdhd" => Some(donor_header.to_vec()),
+                b"mdhd" => Some(media_header.to_vec()),
                 b"minf" => Some(info.clone()),
                 _ => None,
             })
         },
     )?;
-    let donor_edit = optional(&dst.track_children, b"edts")?.map(|child| &donor[child.box_range()]);
+    let edits =
+        optional(&clock.track_children, b"edts")?.map(|child| &clock.data[child.box_range()]);
     let mut track_data = Vec::new();
     for child in &src.track_children {
         if child.kind == four(b"mdia") {
-            if let Some(edits) = donor_edit {
+            if let Some(edits) = edits {
                 track_data.extend_from_slice(edits);
             }
             track_data.extend_from_slice(&media);
@@ -736,117 +788,6 @@ pub fn replace_live_hdr_primary(source: &[u8], donor: &[u8]) -> Result<Vec<u8>> 
     })?;
     output.extend(atom(b"mdat", data)?);
     output.extend(moov);
-    let published = Movie::read(&output, Some(src.track_id))?;
-    if published.presentation()? != src.presentation()? {
-        return Err(invalid(
-            "replacement movie did not preserve primary presentation timestamps",
-        ));
-    }
-    Ok(output)
-}
-
-/// Transplant a Mode B re-encoded styled primary video track (`hvc1` or `avc1`)
-/// into a canonical Live Photo MOV (whose original primary track may be `hvc1`
-/// or `avc1`, with or without an `edts` atom), preserving exact dimensions,
-/// frame count, `tkhd`/`tapt`/`clap`/`pasp`, audio, and `still-image-time`.
-pub fn replace_live_styled_primary(source: &[u8], donor: &[u8]) -> Result<Vec<u8>> {
-    let src = Movie::read_any_video(source, None)?;
-    let dst = Movie::read_any_video(donor, None)?;
-    let (src_count, _) = src.sizes()?;
-    let (dst_count, _) = dst.sizes()?;
-    if src.dimensions()? != dst.dimensions()? || src_count != dst_count {
-        return Err(invalid(
-            "Mode B styled primary video changed coded dimensions or frame count",
-        ));
-    }
-
-    let mut output = source[..src.moov.box_start].to_vec();
-    if src.moov.data_end != source.len() {
-        let mut padding = source[src.moov.box_range()].to_vec();
-        padding[4..8].copy_from_slice(b"free");
-        padding[src.moov.data_start - src.moov.box_start..].fill(0);
-        output.extend(padding);
-        output.extend_from_slice(&source[src.moov.data_end..]);
-    }
-    for mdat in src.top.iter().filter(|box_| box_.kind == four(b"mdat")) {
-        if u32_at(source, mdat.box_start)? == 0 {
-            let size = u32::try_from(mdat.size).map_err(|_| invalid("oversized terminal mdat"))?;
-            output[mdat.box_start..mdat.box_start + 4].copy_from_slice(&size.to_be_bytes());
-        }
-    }
-    let (offset, co64) = relocated_offsets(&dst, output.len() as u64 + 8)?;
-    let data = &donor[required(&dst.top, b"mdat")?.payload_range()];
-    if data.len() > (u32::MAX as usize) - 8 {
-        return Err(invalid("encoded primary mdat exceeds 32-bit size"));
-    }
-
-    let src_ext = src.sample_entry_children()?;
-    let dst_ext = dst.sample_entry_children()?;
-    let mut entry_payload = donor[dst.entry.data_start..dst.entry.data_start + 78].to_vec();
-    for child in &dst_ext {
-        if !matches!(child.kind.as_bytes(), b"clap" | b"pasp") {
-            entry_payload.extend_from_slice(&donor[child.box_range()]);
-        }
-    }
-    for name in [b"clap", b"pasp"] {
-        if let Some(child) = optional(&src_ext, name)? {
-            entry_payload.extend_from_slice(&source[child.box_range()]);
-        }
-    }
-    let dst_stsd = required(&dst.tables, b"stsd")?;
-    let stsd = atom(
-        b"stsd",
-        &[
-            &donor[dst_stsd.data_start..dst.entry_start],
-            &make_box(dst.entry.kind, &entry_payload)?,
-        ]
-        .concat(),
-    )?;
-
-    let tables = rebuild(donor, required(&dst.info, b"stbl")?, &dst.tables, |child| {
-        Ok(if child.kind == four(b"stsd") {
-            Some(stsd.clone())
-        } else if child.box_start == offset.box_start {
-            Some(co64.clone())
-        } else {
-            None
-        })
-    })?;
-    let info = rebuild(source, required(&src.media, b"minf")?, &src.info, |child| {
-        Ok((child.kind == four(b"stbl")).then(|| tables.clone()))
-    })?;
-    let donor_header = &donor[required(&dst.media, b"mdhd")?.box_range()];
-    let media = rebuild(
-        source,
-        required(&src.track_children, b"mdia")?,
-        &src.media,
-        |child| {
-            Ok(match child.kind.as_bytes() {
-                b"mdhd" => Some(donor_header.to_vec()),
-                b"minf" => Some(info.clone()),
-                _ => None,
-            })
-        },
-    )?;
-    let donor_edit = optional(&dst.track_children, b"edts")?.map(|child| &donor[child.box_range()]);
-    let mut track_data = Vec::new();
-    for child in &src.track_children {
-        if child.kind == four(b"mdia") {
-            if let Some(edits) = donor_edit {
-                track_data.extend_from_slice(edits);
-            }
-            track_data.extend_from_slice(&media);
-        } else if child.kind != four(b"edts") {
-            track_data.extend_from_slice(&source[child.box_range()]);
-        }
-    }
-    let track = atom(b"trak", &track_data)?;
-    let moov = rebuild(source, &src.moov, &src.header, |child| {
-        Ok((child.box_start == src.track.box_start).then(|| track.clone()))
-    })?;
-    output.extend(atom(b"mdat", data)?);
-    output.extend(moov);
-    let _ = Movie::read_any_video(&output, Some(src.track_id))?;
     Ok(output)
 }
 
@@ -942,6 +883,18 @@ mod tests {
         };
         let moov = boxed(b"moov", &[&mvhd, &track, &other, &metadata]);
         [ftyp, mdat, moov].concat()
+    }
+
+    #[test]
+    fn styled_primary_preserves_source_timing_when_donor_deltas_differ() {
+        let source = fixture(false, 20);
+        let donor = fixture(true, 19);
+        let output = replace_live_styled_primary(&source, &donor).unwrap();
+        assert_eq!(
+            live_primary_video_timeline(&output).unwrap().boundaries,
+            live_primary_video_timeline(&source).unwrap().boundaries
+        );
+        assert!(replace_live_styled_primary(&source, &source).is_err());
     }
 
     #[test]

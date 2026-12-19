@@ -388,7 +388,7 @@ struct ConvertArgs {
     /// Simulated Portrait aperture f-number in [1.0, 32.0] for portable Portrait conversion.
     #[arg(long, value_name = "F", value_parser = parse_portrait_aperture)]
     portrait_aperture: Option<f64>,
-    /// Opt-in Mode B: actively bake an Apple Photographic Style cast into Live Photo video (re-encodes primary video with reversible Key 1 + StyleDeltaMap).
+    /// Experimental Mode B for one Motion Photo. Re-encode primary video and attach Key 1 and StyleDeltaMap.
     #[arg(long, value_name = "CAST", value_parser = parse_apply_style_cast)]
     apply_style: Option<xdremux_engine::AppleLiveStyleCast>,
     /// Opt-in Mode B Live Photo Photographic Style tone bias in [-1.0, 1.0] (default: 0.0).
@@ -1817,7 +1817,25 @@ fn run_single_convert(
         };
     }
 
-    let asset = match probe_bytes(&source) {
+    let probed = probe_bytes(&source);
+    if arguments.live_apply_style_params().is_some()
+        && !matches!(probed, Ok(SourceAsset::MotionPhoto { .. }))
+    {
+        return report_single_failure(
+            language,
+            arguments.json,
+            &input,
+            output.as_deref(),
+            message!(
+                language,
+                "active Live Photo Styles require a Motion Photo",
+                "主动应用实况照片风格需要动态照片输入"
+            ),
+            stdout,
+            stderr,
+        );
+    }
+    let asset = match probed {
         Ok(value) => value,
         Err(error) => {
             if apple.portrait && !apple.portrait_oppo {
@@ -3322,6 +3340,26 @@ fn run_convert(
             .map(|meta| meta.is_file())
             .unwrap_or(false);
 
+    if arguments.live_apply_style_params().is_some()
+        && (!single_file_root
+            || arguments.in_place
+            || arguments.resume
+            || arguments.categorize
+            || arguments
+                .output
+                .as_deref()
+                .is_some_and(is_output_directory_hint)
+            || is_dng_input(&arguments.inputs[0]))
+    {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(language,
+            "error: active Live Photo Styles require one Motion Photo and a new pair or PVT output",
+            "错误：主动应用实况照片风格需要单个动态照片输入和新的配对或 PVT 输出")
+        );
+        return CliOutcome::Usage;
+    }
     if (apple.cinematic || apple.portrait_oppo)
         && arguments.inference_backend == InferenceBackendPreference::Portable
         && (!single_file_root
@@ -3937,6 +3975,35 @@ mod tests {
             panic!("expected convert");
         };
         assert!(!apple_args.uses_portable_dng_texture());
+    }
+
+    #[test]
+    fn active_styles_never_silently_falls_back_to_batch_or_still() {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("still.jpg");
+        std::fs::write(&input, b"protected").unwrap();
+        let output = temp.path().join("new.heic");
+        for path in [temp.path(), input.as_path()] {
+            let mut err = Vec::new();
+            let status = run_from(
+                [
+                    "convert",
+                    path.to_str().unwrap(),
+                    "--apple",
+                    "styles",
+                    "--apply-style",
+                    "amber",
+                    "-o",
+                    output.to_str().unwrap(),
+                ],
+                &mut Vec::new(),
+                &mut err,
+            );
+            assert_ne!(status, 0);
+            assert!(String::from_utf8_lossy(&err).contains("Motion Photo"));
+            assert!(!output.exists());
+            assert_eq!(std::fs::read(&input).unwrap(), b"protected");
+        }
     }
 
     #[test]
