@@ -361,60 +361,63 @@ private func resampleL8PixelBuffer(
     return out
 }
 
-/// Run singleton-batch Vision segmentation (Person, Skin, Sky) and face pose
-/// detection on one decoded video frame image.
-func observeLiveFrameVisionMattes(
-    ciImage: CIImage,
-    matteWidth: Int,
-    matteHeight: Int
-) throws -> LiveFrameVisionObservation {
-    let personRequest = makePersonSegmentationRequest()
-    let humanRequest = (NSClassFromString("VNGenerateHumanAttributesSegmentationRequest") as? VNRequest.Type)?.init()
-    let skyRequest = (NSClassFromString("VNGenerateSkySegmentationRequest") as? VNRequest.Type)?.init()
-    let faceRequest = VNDetectFaceRectanglesRequest()
-    guard let humanRequest, let skyRequest else {
-        throw NSError(
-            domain: "XDRemuxAppleAdapter",
-            code: 20,
-            userInfo: [NSLocalizedDescriptionKey: "Vision human-attributes or sky segmentation is unavailable"]
-        )
-    }
-    let requests: [VNRequest] = [humanRequest, personRequest, skyRequest, faceRequest]
-    let handler = VNImageRequestHandler(ciImage: ciImage, orientation: .up, options: [:])
-    try performVisionRequests(requests) { requestBatch in
-        try handler.perform(requestBatch)
-    }
+/// Keep request state local to one ordered clip. Each frame still runs every
+/// request separately to avoid Vision's compound segmentation path.
+final class LiveFrameVisionObserver {
+    private let personRequest = makePersonSegmentationRequest()
+    private let humanRequest = (NSClassFromString("VNGenerateHumanAttributesSegmentationRequest") as? VNRequest.Type)?.init()
+    private let skyRequest = (NSClassFromString("VNGenerateSkySegmentationRequest") as? VNRequest.Type)?.init()
+    private let faceRequest = VNDetectFaceRectanglesRequest()
 
-    let empty = Data(count: matteWidth * matteHeight)
-    let personData: Data = {
-        guard let obs = personRequest.results?.first else { return empty }
-        return resampleL8PixelBuffer(obs.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
-    }()
-    let skinData: Data = {
-        let obsList = humanRequest.results?.compactMap { $0 as? VNPixelBufferObservation } ?? []
-        guard let obs = obsList.first(where: { $0.featureName == "human_attribute_skin" }) else {
-            return empty
+    func observe(
+        image: CGImage,
+        matteWidth: Int,
+        matteHeight: Int
+    ) throws -> LiveFrameVisionObservation {
+        guard let humanRequest, let skyRequest else {
+            throw NSError(
+                domain: "XDRemuxAppleAdapter",
+                code: 20,
+                userInfo: [NSLocalizedDescriptionKey: "Vision human-attributes or sky segmentation is unavailable"]
+            )
         }
-        return resampleL8PixelBuffer(obs.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
-    }()
-    let skyData: Data = {
-        guard let obs = skyRequest.results?.first as? VNPixelBufferObservation else { return empty }
-        return resampleL8PixelBuffer(obs.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
-    }()
-    let faces: [LiveStyleFaceObservation] = (faceRequest.results ?? []).map { face in
-        let box = face.boundingBox
-        // Vision boundingBox origin is lower-left; normalize to upper-left [x, y, w, h].
-        let yTop = max(0.0, min(1.0, 1.0 - Double(box.origin.y + box.size.height)))
-        let pitchDeg = (face.pitch?.doubleValue ?? 0.0) * 180.0 / Double.pi
-        let yawDeg = (face.yaw?.doubleValue ?? 0.0) * 180.0 / Double.pi
-        let rollDeg = (face.roll?.doubleValue ?? 0.0) * 180.0 / Double.pi
-        return LiveStyleFaceObservation(
-            bboxXywh: [Double(box.origin.x), yTop, Double(box.size.width), Double(box.size.height)],
-            confidence: Double(face.confidence),
-            pitchDeg: pitchDeg,
-            yawDeg: yawDeg,
-            rollDeg: rollDeg
-        )
+        let requests: [VNRequest] = [humanRequest, personRequest, skyRequest, faceRequest]
+        let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+        try performVisionRequests(requests) { requestBatch in
+            try handler.perform(requestBatch)
+        }
+
+        let empty = Data(count: matteWidth * matteHeight)
+        let personData: Data = {
+            guard let obs = personRequest.results?.first else { return empty }
+            return resampleL8PixelBuffer(obs.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
+        }()
+        let skinData: Data = {
+            let obsList = humanRequest.results?.compactMap { $0 as? VNPixelBufferObservation } ?? []
+            guard let obs = obsList.first(where: { $0.featureName == "human_attribute_skin" }) else {
+                return empty
+            }
+            return resampleL8PixelBuffer(obs.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
+        }()
+        let skyData: Data = {
+            guard let obs = skyRequest.results?.first as? VNPixelBufferObservation else { return empty }
+            return resampleL8PixelBuffer(obs.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
+        }()
+        let faces: [LiveStyleFaceObservation] = (faceRequest.results ?? []).map { face in
+            let box = face.boundingBox
+            // Vision boundingBox origin is lower-left; normalize to upper-left [x, y, w, h].
+            let yTop = max(0.0, min(1.0, 1.0 - Double(box.origin.y + box.size.height)))
+            let pitchDeg = (face.pitch?.doubleValue ?? 0.0) * 180.0 / Double.pi
+            let yawDeg = (face.yaw?.doubleValue ?? 0.0) * 180.0 / Double.pi
+            let rollDeg = (face.roll?.doubleValue ?? 0.0) * 180.0 / Double.pi
+            return LiveStyleFaceObservation(
+                bboxXywh: [Double(box.origin.x), yTop, Double(box.size.width), Double(box.size.height)],
+                confidence: Double(face.confidence),
+                pitchDeg: pitchDeg,
+                yawDeg: yawDeg,
+                rollDeg: rollDeg
+            )
+        }
+        return LiveFrameVisionObservation(person: personData, skin: skinData, sky: skyData, faces: faces)
     }
-    return LiveFrameVisionObservation(person: personData, skin: skinData, sky: skyData, faces: faces)
 }

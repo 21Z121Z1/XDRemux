@@ -106,6 +106,7 @@ func observeLiveStyleVideo(
     let context = CIContext(options: [
         .workingColorSpace: space, .cacheIntermediates: false,
     ])
+    let observer = personFile == nil ? nil : LiveFrameVisionObserver()
     var stamps: [LiveStyleVideoFacts.Time] = []
     var allFaces: [[LiveStyleFaceObservation]] = []
     var width = 0, height = 0
@@ -149,10 +150,21 @@ func observeLiveStyleVideo(
             }
             try file.write(contentsOf: linear)
 
-            if let pf = personFile, let sf = skinFile, let kf = skyFile,
+            if let observer, let pf = personFile, let sf = skinFile, let kf = skyFile,
                let mw = matteWidth, let mh = matteHeight {
-                let vision = try observeLiveFrameVisionMattes(
-                    ciImage: image,
+                // Materialize a single image at the matte output resolution.
+                // Otherwise each Vision request renders the full HDR source.
+                let scaled = image.transformed(by: CGAffineTransform(
+                    translationX: -extent.minX, y: -extent.minY
+                )).transformed(by: CGAffineTransform(
+                    scaleX: CGFloat(mw) / extent.width, y: CGFloat(mh) / extent.height
+                ))
+                guard let input = context.createCGImage(
+                    scaled, from: CGRect(x: 0, y: 0, width: mw, height: mh),
+                    format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)
+                ) else { throw failure("cannot render Vision input") }
+                let vision = try observer.observe(
+                    image: input,
                     matteWidth: mw,
                     matteHeight: mh
                 )

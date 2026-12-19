@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use half::f16;
+use xdremux_format::f16;
 
 use crate::apple_photographic_styles::{serialize_binary_plist, PlistValue};
 use crate::{

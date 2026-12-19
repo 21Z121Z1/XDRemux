@@ -263,8 +263,10 @@ python3 scripts/apple/check_rust_cli_oppo_portrait.py
 
 普通 Motion Photo 转 Live Photo 属于 Rust 操作，不使用 Apple 适配器。实况照片摄影风格（`--apple styles`）将全部场景重建、时域蒙版稳定、曝光/基础增益/全局色调曲线标定、逐帧纹理人脸姿态元数据与 Mode B 逆向 Key 1 学习统一保留在 Rust（`xdremux-hdr`、`xdremux-engine`、`xdremux-runtime`）中，Apple 适配器或 Portable 后端仅提供解码、语义观测与 HEVC 编码能力：
 
+Mode B 与可移植实况照片摄影风格仍处于实验阶段。在依赖照片 App 编辑、保存或重新打开结果前，请先在目标设备上验证。
+
 - **Mode A（默认，`bypassed = 1`）**：完整保留原始主视频与音频压缩码流以及精确展示 PTS。附带全帧率 10-bit Main10 Linear Thumbnail、带运动补偿与时域稳定的 Person/Skin/Sky 语义蒙版辅助轨道（无人或无天空画面保留空蒙版，不伪造蒙版）、封面与视频联合低频场景线性参考重建（当封面缺少增益图或几何配准相关性 `< 0.5` 时显式回退至单视频估计）、解耦存储曝光（`Key 4`）与基础增益（`h`）、带约束单调全局色调曲线（`Key 3`），以及逐帧 `texturestyle-info` 人脸姿态元数据。
-- **Mode B（显式启用 `--apply-style <CAST>` / `--style-tone` / `--style-color` / `--style-intensity`，`bypassed = 0`）**：向实况视频主动应用指定的摄影风格预设与参数，在保留展示时间戳与伴随轨道的前提下重编码风格化主视频，逐帧学习 `4×3×4×4×3` FP16 逆向 `Key 1`（1,152 字节）系数，并编码量化 Key 1 残差 `StyleDeltaMap` 辅助轨道，支持 Apple 照片撤销与重新编辑。
+- **Mode B（显式启用 `--apply-style <CAST>` / `--style-tone` / `--style-color` / `--style-intensity`，`bypassed = 0`）**：向实况视频主动应用指定的摄影风格预设与参数，在保留展示时间戳与伴随轨道的前提下重编码风格化主视频，逐帧学习 `4×3×4×4×3` FP16 逆向 `Key 1`（1,152 字节）系数，并编码量化 Key 1 残差 `StyleDeltaMap` 辅助轨道。
 - **自监督配对基准与消融（`xdremux-dev live-style-bench` 与 `scripts/apple/benchmark_live_photo_styles.py`）**：无损剥离原生 iPhone 实况照片中的摄影风格、纹理与蒙版资源，并按单变量拼接候选资源（消融项 A–F），支持三层配对评估（元数据、中间图像、Apple Photos 原生渲染）及 `NUVideoUtilities` 语义学习候选帧观测。
 
 产品兼容性决策保留在 Rust，包括源资源要求、与 OPPO 兼容输出的冲突，以及受支持请求的发布规则。扩展适配器协议时，不能把这些决策移入适配器。

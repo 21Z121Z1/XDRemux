@@ -189,6 +189,8 @@ xdremux convert motion.jpg --apple styles --apply-style amber --style-tone -0.25
 
 `--apple portrait` 生成完整 5 路语义蒙版（macOS Apple 适配器或跨平台 `--inference-backend portable`）；`--apple portrait-oppo` 使用 OPPO 深度与已有蒙版而不调用 Vision（效果受限）。单文件可指定 `--inference-backend portable`，无须适配器或模型即可写出新 HEIC。此路径要求原始 OPPO 资源，拒绝原地替换和批处理。`--apple styles` 支持 HDR 静态图（macOS 或 portable）、受支持的 DNG 预览图（macOS）与 Apple 实况照片（默认使用 macOS Apple 适配器，或显式传入 `--inference-backend portable` 跨平台执行：外部 `ffmpeg` 仅用于视频帧解码，全部辅助 HEVC 轨道均由进程内 `libheif` + `x265` 编码）。
 
+Mode B 与可移植实况照片摄影风格仍处于实验阶段。在依赖照片 App 编辑、保存或重新打开结果前，请先在目标设备上验证。
+
 传入 `--apply-style <CAST>`（`standard`、`amber`、`gold`、`rose-gold`、`neutral`、`cool-rose`、`vibrant`、`natural`、`luminous`、`dramatic`、`quiet`、`cozy`、`ethereal`、`muted-bw`、`stark-bw`）、`--style-tone <F32>`（`[-1.0, 1.0]`）、`--style-color <F32>`（`[-1.0, 1.0]`）或 `--style-intensity <F32>`（`[0.0, 1.0]`）可显式启用 Mode B（`bypassed = 0`），主动向实况视频应用摄影风格（重编码主视频轨道），并写入逐帧逆向 `Key 1`（1,152 字节）与 `StyleDeltaMap` 辅助轨道。这些参数需要配合 `--apple styles` 使用。
 
 ### 批量与恢复选项
