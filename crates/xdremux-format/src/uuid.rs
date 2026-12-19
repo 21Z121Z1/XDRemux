@@ -57,7 +57,7 @@ impl Uuid {
         }
 
         let mut bytes = [0_u8; 16];
-        for (i, pair) in hex.chunks_exact(2).enumerate() {
+        for (i, pair) in hex.as_chunks::<2>().0.iter().enumerate() {
             let hi = decode_hex(pair[0]).ok_or(UuidParseError)?;
             let lo = decode_hex(pair[1]).ok_or(UuidParseError)?;
             bytes[i] = (hi << 4) | lo;
