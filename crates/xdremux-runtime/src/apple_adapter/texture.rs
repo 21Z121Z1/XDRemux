@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use xdremux_engine::{AppleTextureTuningProfile, AppleTextureValue};
+use xdremux_format::Sha256;
 
 use super::{
     input_path, validate_schema, AckResponse, AppleAdapterClient, APPLE_ADAPTER_SCHEMA_VERSION,

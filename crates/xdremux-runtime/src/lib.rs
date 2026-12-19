@@ -111,7 +111,6 @@ use std::sync::Arc;
 use std::fs;
 
 use atomic_write_file::AtomicWriteFile;
-use sha2::{Digest, Sha256};
 use xdremux_codec::{
     GainMapTileEncodeRequest, JpegRasterDecodeRequest, LibHeifProvider, Raster8, RasterPixelFormat,
     ZuneJpegProvider,
@@ -124,6 +123,7 @@ use xdremux_engine::{
     OperationCapability, OutputContainer, RasterDecoder,
 };
 use xdremux_format::probe_jpeg_frame_profile;
+use xdremux_format::Sha256;
 use xdremux_hdr::{
     make_private_gain_map_info_floats, reconstruct_gain_map, resolve,
     ExtractionMode as HdrExtractionMode, GainMapRaster, ResolvedScale,

@@ -4,8 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use uuid::Uuid;
+use xdremux_format::Sha256;
+use xdremux_format::Uuid;
 
 use xdremux_engine::{plan_hdr_look_mode, HdrLookMode, LivePhotoOutput};
 use xdremux_motion_photo::apple;

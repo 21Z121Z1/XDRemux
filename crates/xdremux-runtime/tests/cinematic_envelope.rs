@@ -175,7 +175,7 @@ fn cinematic_batch_routes_video_intent_and_rejects_incomplete_output() {
 }
 
 fn camera_estimate(root: &Path, input: &Path) -> std::path::PathBuf {
-    use sha2::{Digest, Sha256};
+    use xdremux_format::Sha256;
     let hash: String = Sha256::digest(fs::read(input).unwrap())
         .iter()
         .map(|byte| format!("{byte:02x}"))

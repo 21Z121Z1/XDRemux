@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use xdremux_format::Sha256;
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 pub const MANIFEST_FILE_NAME: &str = "models.json";
