@@ -400,7 +400,7 @@ func runDepthPro2CameraEstimate(
         defer { done.signal() }
         do {
             let package = try DepthPro2Catalog.resolveFOVPackage()
-            let compiled = try MLModel.compileModel(at: package)
+            let compiled = try await MLModel.compileModel(at: package)
             defer { try? FileManager.default.removeItem(at: compiled) }
             let session = try DepthPro2FOVSession(compiled: compiled)
             let asset = AVURLAsset(url: URL(fileURLWithPath: inputPath))
