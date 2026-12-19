@@ -1,11 +1,11 @@
 //! Three-tone system HEIF HDR research scorer, not the 11-tone product scorer.
-use half::f16;
 use serde_json::{json, Value};
 use std::error::Error;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use xdremux_format::f16;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const TONES: [&str; 3] = ["-1", "0", "1"];

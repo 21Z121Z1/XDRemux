@@ -8,7 +8,7 @@ use crate::{
     apple_style_identity_data, apple_style_monotonic_global_tone_curve, validate_apple_style_data,
     AppleStyleGlobalToneCurve,
 };
-use half::f16;
+use xdremux_format::f16;
 
 // The DNG recipe uses the camera curve below 1% linear, including the
 // negative toe. The existing Styles producer uses only the exponential branch.

@@ -15,8 +15,8 @@
 use std::error::Error;
 use std::fmt;
 
-use half::f16;
 use serde::{Deserialize, Serialize};
+use xdremux_format::f16;
 
 pub const PROVISIONAL_GUIDED_RADIUS: usize = 1;
 pub const PROVISIONAL_GUIDED_EPSILON: f32 = 0.05;

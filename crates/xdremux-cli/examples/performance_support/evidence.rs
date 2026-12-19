@@ -116,7 +116,7 @@ fn report_identity(report: &Value, cases: &BTreeMap<&str, &Value>) -> Result<()>
     require(
         execution["id"]
             .as_str()
-            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
+            .is_some_and(|id| xdremux_format::Uuid::parse_str(id).is_ok()),
         "execution id must be a UUID",
     )?;
     require(nonblank(&execution["host"]), "execution host is missing")?;

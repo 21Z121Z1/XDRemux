@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
-use half::f16;
-use sha2::{Digest, Sha256};
+use xdremux_format::f16;
+use xdremux_format::Sha256;
 
 pub const APPLE_STYLE_POLYNOMIAL_COUNT: usize = 10;
 pub const APPLE_STYLE_CHANNEL_COUNT: usize = 3;

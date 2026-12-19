@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use half::f16;
+use xdremux_format::f16;
 
 use crate::apple_texture::AppleTextureValue;
 

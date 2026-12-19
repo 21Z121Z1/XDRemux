@@ -1,9 +1,9 @@
 //! Conservative observation of an owned simctl boot monitor. A completed
 //! monitor is not a Photos readiness or native import guarantee.
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::io::{self, Read};
 use std::process::ExitCode;
+use xdremux_format::Sha256;
 
 const UNKNOWN: &str = "boot monitor did not report a recognized successful terminal state";
 const FOREIGN: &str = "boot monitor output does not identify the owned simulator";

@@ -13,8 +13,8 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use xdremux_engine::apple_style_monotonic_global_tone_curve;
+use xdremux_format::Sha256;
 use xdremux_heif::{extract_style_reconstruction_resources, StyleReconstructionResources};
 
 fn checked(command: &mut Command) -> Output {
