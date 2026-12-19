@@ -59,6 +59,16 @@ pub struct AppleStylePropertiesFacts {
     pub readback_written: bool,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AppleLiveStyleFaceObservation {
+    pub bbox_xywh: [f64; 4],
+    pub confidence: f64,
+    pub pitch_deg: f64,
+    pub yaw_deg: f64,
+    pub roll_deg: f64,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AppleLiveStyleVideo {
@@ -68,6 +78,18 @@ pub(super) struct AppleLiveStyleVideo {
     pub frames: Vec<AppleVideoTime>,
     pub end: AppleVideoTime,
     pub aac: Vec<AppleLiveStyleAac>,
+    #[serde(default)]
+    pub matte_width: Option<u32>,
+    #[serde(default)]
+    pub matte_height: Option<u32>,
+    #[serde(default)]
+    pub person_matte_path: Option<String>,
+    #[serde(default)]
+    pub skin_matte_path: Option<String>,
+    #[serde(default)]
+    pub sky_matte_path: Option<String>,
+    #[serde(default)]
+    pub faces: Option<Vec<Vec<AppleLiveStyleFaceObservation>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -669,28 +691,57 @@ impl AppleAdapterClient {
         scene_scores_from_wire(response.scene_classification)
     }
 
-    /// Observe decoded motion frames and native timing for the Styles overlay.
+    /// Observe decoded motion frames, native timing, and optional per-frame
+    /// Vision semantic mattes and face poses for the Styles overlay.
     pub(super) fn observe_live_style_video(
         &self,
         input: &Path,
         output: &Path,
+        matte_output_dir: Option<&Path>,
     ) -> Result<AppleLiveStyleVideo> {
         #[derive(Deserialize)]
         struct Response {
             schema_version: u32,
             live_style_video: AppleLiveStyleVideo,
         }
-        let request = serde_json::json!({
+        let mut request = serde_json::json!({
             "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
             "operation": "observe-live-style-video",
             "input_path": input_path(input)?,
             "output_path": input_path(output)?,
         });
+        if let Some(dir) = matte_output_dir {
+            request["matte_output_dir"] = serde_json::Value::String(input_path(dir)?);
+        }
         let bytes = self.invoke(request.to_string().as_bytes(), APPLE_COMPUTE_TIMEOUT)?;
         let response: Response = serde_json::from_slice(&bytes)
             .map_err(|error| RuntimeError::external("Apple video observation", error))?;
         validate_schema(response.schema_version)?;
         Ok(response.live_style_video)
+    }
+
+    /// Apply a Rust-computed linear Rec.2020 3D LUT (`dim^3` RGBAf32) to a
+    /// Live Photo's primary video track via Core Image and re-encode a BT.2100
+    /// HLG donor MOV preserving exact presentation timestamps (Mode B opt-in).
+    pub(super) fn apply_live_style_lut(
+        &self,
+        input: &Path,
+        lut_rgba_f32: &Path,
+        output: &Path,
+        lut_dimension: u32,
+    ) -> Result<()> {
+        let request = serde_json::json!({
+            "schema_version": APPLE_ADAPTER_SCHEMA_VERSION,
+            "operation": "apply-live-style-lut",
+            "input_path": input_path(input)?,
+            "output_path": input_path(output)?,
+            "metadata_source_path": input_path(lut_rgba_f32)?,
+            "orientation": lut_dimension,
+        });
+        let bytes = self.invoke(request.to_string().as_bytes(), APPLE_COMPUTE_TIMEOUT)?;
+        let response: AckResponse = serde_json::from_slice(&bytes)
+            .map_err(|error| RuntimeError::external("Apple Mode B LUT encode", error))?;
+        validate_schema(response.schema_version)
     }
 
     pub(super) fn videotoolbox_encode_main10(
@@ -777,6 +828,76 @@ impl AppleAdapterClient {
         {
             return Err(RuntimeError::new(
                 "Apple VideoToolbox Main10 encode",
+                format!("adapter returned invalid output facts: {facts:?}"),
+            ));
+        }
+        Ok(facts)
+    }
+
+    /// Encode concatenated 8-bit full-range L8 semantic matte planes into
+    /// independent 8-bit HEVC Main 4:2:0 IDR frames via VideoToolbox.
+    pub(super) fn videotoolbox_encode_l8(
+        &self,
+        encode: &AppleVideoToolboxMain10Encode<'_>,
+    ) -> Result<AppleVideoToolboxMain10Facts> {
+        if encode.width == 0
+            || encode.height == 0
+            || !encode.width.is_multiple_of(2)
+            || !encode.height.is_multiple_of(2)
+        {
+            return Err(RuntimeError::new(
+                "Apple VideoToolbox L8 matte encode",
+                "raster geometry must be non-zero and even",
+            ));
+        }
+        if encode.component_bits != 8 || encode.bytes_per_row < encode.width {
+            return Err(RuntimeError::new(
+                "Apple VideoToolbox L8 matte encode",
+                "matte input must be 8-bit tightly packed L8 planes",
+            ));
+        }
+        if !encode.quality.is_finite() || !(0.0..=1.0).contains(&encode.quality) {
+            return Err(RuntimeError::new(
+                "Apple VideoToolbox L8 matte encode",
+                "quality must be finite and within 0 through 1",
+            ));
+        }
+        let wire_request = VideoToolboxMain10Request {
+            schema_version: APPLE_ADAPTER_SCHEMA_VERSION,
+            operation: "videotoolbox-encode-l8",
+            input_path: input_path(encode.input)?,
+            output_path: input_path(encode.output_annex_b)?,
+            video_toolbox_main10: VideoToolboxMain10Wire {
+                raw_width: encode.width,
+                raw_height: encode.height,
+                raw_bytes_per_row: encode.bytes_per_row,
+                raw_component_bits: encode.component_bits,
+                quality: encode.quality,
+                hvcc_path: input_path(encode.output_hvcc)?,
+                frame_count: encode.frame_count,
+            },
+        };
+        let request = serde_json::to_vec(&wire_request)
+            .map_err(|error| RuntimeError::external("Apple adapter request encoding", error))?;
+        let output = self.invoke(&request, APPLE_COMPUTE_TIMEOUT)?;
+        let response: VideoToolboxMain10Response = serde_json::from_slice(&output)
+            .map_err(|error| RuntimeError::external("Apple adapter response decoding", error))?;
+        validate_schema(response.schema_version)?;
+        let facts = AppleVideoToolboxMain10Facts {
+            width: response.video_toolbox_main10.width,
+            height: response.video_toolbox_main10.height,
+            annex_b_length: response.video_toolbox_main10.annex_b_length,
+            hvcc_length: response.video_toolbox_main10.hvcc_length,
+            frame_lengths: response.video_toolbox_main10.frame_lengths,
+        };
+        if facts.width != encode.width
+            || facts.height != encode.height
+            || facts.annex_b_length == 0
+            || facts.hvcc_length == 0
+            || facts.frame_lengths.as_ref().map(Vec::len) != encode.frame_count
+        {
+            return Err(RuntimeError::new(
+                "Apple VideoToolbox L8 matte encode",
                 format!("adapter returned invalid output facts: {facts:?}"),
             ));
         }

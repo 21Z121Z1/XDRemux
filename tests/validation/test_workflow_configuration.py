@@ -248,8 +248,13 @@ class WorkflowConfigurationTests(unittest.TestCase):
 
     def test_native_dependency_cache_preserves_installation_and_release_smoke_test(self):
         workflow = self.workflow("rust-cli-core.yml")
-        self.assertIn("VCPKG_BINARY_SOURCES=clear;files,$cache,readwrite", workflow)
-        self.assertIn('install "libheif[hevc]:$triplet"', workflow)
+        portable = workflow.split("  linux-package:", 1)[0]
+        self.assertIn("scripts/distribution/windows.py build-native --arch x86_64", portable)
+        self.assertIn('rustc-link-lib = ["heif"]', portable)
+        self.assertIn("Copy-Item $cargoConfig .cargo/config.toml", portable)
+        self.assertIn(r"xdremux-native\prefix\bin", portable)
+        self.assertIn("cache-group: pinned-hevc-debug", portable)
+        self.assertNotIn("vcpkg.exe", portable)
         self.assertIn("CMAKE_C_COMPILER_LAUNCHER: ccache", workflow)
         self.assertIn("CMAKE_CXX_COMPILER_LAUNCHER: ccache", workflow)
         self.assertIn("CCACHE_COMPILERCHECK: content", workflow)

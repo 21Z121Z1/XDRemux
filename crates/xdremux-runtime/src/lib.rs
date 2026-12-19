@@ -28,6 +28,12 @@ pub mod infer_client;
 mod jpeg_export;
 mod live_photo;
 mod live_photo_package;
+mod live_style_bench;
+mod live_styles_shared;
+pub use live_style_bench::{
+    inspect_live_style_movie, splice_live_photo_ablation, strip_live_photo_styles, AuxTrackSummary,
+    LiveStyleAblation, LiveStyleMovieReport, LiveStyleSpliceReceipt, LiveStyleStripReceipt,
+};
 mod oppo_portrait;
 mod oppo_tail;
 mod portable_live;
@@ -984,8 +990,50 @@ impl PortableRuntime {
         output: impl AsRef<Path>,
         request: ConversionRequest,
     ) -> Result<LivePhotoFileReceipt> {
+        self.convert_apple_live_styles_file_with_style(
+            executable, source, input, output, request, None,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn convert_apple_live_styles_file_with_style(
+        &self,
+        executable: impl AsRef<Path>,
+        source: &[u8],
+        input: impl AsRef<Path>,
+        output: impl AsRef<Path>,
+        request: ConversionRequest,
+        apply_style: Option<xdremux_engine::AppleLiveStyleApplyParams>,
+    ) -> Result<LivePhotoFileReceipt> {
         let enrich = |still: &[u8], movie: &[u8]| {
-            apple_live_styles::build_pair(self, executable.as_ref(), still, movie)
+            apple_live_styles::build_pair(self, executable.as_ref(), still, movie, apply_style)
+        };
+        self.convert_requested_live_photo(
+            source,
+            input.as_ref(),
+            output.as_ref(),
+            request,
+            Some(&enrich),
+        )
+    }
+
+    /// Convert a Motion Photo into a Live Photo with Photographic Styles +
+    /// Texture Styles + dynamic semantic mattes purely cross-platform using
+    /// `xdremux-infer` and in-process `libheif` + `x265` (with external
+    /// `ffmpeg` for video frame decoding). Optionally applies Mode B
+    /// (`bypassed = 0`) with reverse Key 1 + StyleDeltaMap when `apply_style`
+    /// is provided.
+    pub fn convert_portable_live_styles_file(
+        &self,
+        source: &[u8],
+        input: impl AsRef<Path>,
+        output: impl AsRef<Path>,
+        request: ConversionRequest,
+        options: &PortableStylesOptions,
+        apply_style: Option<xdremux_engine::AppleLiveStyleApplyParams>,
+    ) -> Result<LivePhotoFileReceipt> {
+        let enrich = |still: &[u8], movie: &[u8]| {
+            portable_live::build_pair(self, options, still, movie, apply_style)
         };
         self.convert_requested_live_photo(
             source,

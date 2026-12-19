@@ -1568,7 +1568,7 @@ enum PlistObject {
     Dictionary(Vec<(usize, usize)>),
 }
 
-pub(super) fn serialize_binary_plist(root: PlistValue) -> Result<Vec<u8>, AppleStyleDataError> {
+pub fn serialize_binary_plist(root: PlistValue) -> Result<Vec<u8>, AppleStyleDataError> {
     let mut objects = Vec::new();
     let top_object = collect_plist_object(root, &mut objects)?;
     let object_ref_size = integer_width(
@@ -1606,6 +1606,294 @@ pub(super) fn serialize_binary_plist(root: PlistValue) -> Result<Vec<u8>, AppleS
     );
     output.extend_from_slice(&offset_table_offset.to_be_bytes());
     Ok(output)
+}
+
+/// Deserialize an Apple `bplist00` binary property list into a [`PlistValue`].
+pub fn parse_binary_plist(bytes: &[u8]) -> Result<PlistValue, AppleStyleDataError> {
+    const MAX_DEPTH: usize = 32;
+    if bytes.len() < 40 || !bytes.starts_with(b"bplist00") {
+        return Err(AppleStyleDataError::InvalidPropertyListInput);
+    }
+    let trailer = &bytes[bytes.len() - 32..];
+    let offset_int_size = usize::from(trailer[6]);
+    let object_ref_size = usize::from(trailer[7]);
+    if !matches!(offset_int_size, 1 | 2 | 4 | 8) || !matches!(object_ref_size, 1 | 2 | 4 | 8) {
+        return Err(AppleStyleDataError::InvalidPropertyListInput);
+    }
+    let num_objects = u64::from_be_bytes(trailer[8..16].try_into().unwrap());
+    let top_object = u64::from_be_bytes(trailer[16..24].try_into().unwrap());
+    let offset_table_offset = u64::from_be_bytes(trailer[24..32].try_into().unwrap());
+    let num_objects =
+        usize::try_from(num_objects).map_err(|_| AppleStyleDataError::PropertyListOverflow)?;
+    let top_object =
+        usize::try_from(top_object).map_err(|_| AppleStyleDataError::PropertyListOverflow)?;
+    let offset_table_offset = usize::try_from(offset_table_offset)
+        .map_err(|_| AppleStyleDataError::PropertyListOverflow)?;
+    if num_objects == 0 || top_object >= num_objects {
+        return Err(AppleStyleDataError::InvalidPropertyListInput);
+    }
+    let table_len = num_objects
+        .checked_mul(offset_int_size)
+        .ok_or(AppleStyleDataError::PropertyListOverflow)?;
+    let table_end = offset_table_offset
+        .checked_add(table_len)
+        .ok_or(AppleStyleDataError::PropertyListOverflow)?;
+    if offset_table_offset < 8 || table_end > bytes.len() - 32 {
+        return Err(AppleStyleDataError::InvalidPropertyListInput);
+    }
+    let mut offsets = Vec::with_capacity(num_objects);
+    for index in 0..num_objects {
+        let start = offset_table_offset + index * offset_int_size;
+        let offset = read_be_uint(&bytes[start..start + offset_int_size])?;
+        let offset =
+            usize::try_from(offset).map_err(|_| AppleStyleDataError::PropertyListOverflow)?;
+        if offset < 8 || offset >= offset_table_offset {
+            return Err(AppleStyleDataError::InvalidPropertyListInput);
+        }
+        offsets.push(offset);
+    }
+    decode_plist_object(
+        bytes,
+        &offsets,
+        offset_table_offset,
+        object_ref_size,
+        top_object,
+        MAX_DEPTH,
+    )
+}
+
+/// Replace only the named top-level dictionary keys in `base_plist` with values
+/// from `donor_plist`, preserving every other native key verbatim.
+pub fn patch_smartstyle_plist_keys(
+    base_plist: &[u8],
+    donor_plist: &[u8],
+    keys: &[&str],
+) -> Result<Vec<u8>, AppleStyleDataError> {
+    let PlistValue::Dictionary(mut base) = parse_binary_plist(base_plist)? else {
+        return Err(AppleStyleDataError::InvalidPropertyListInput);
+    };
+    let PlistValue::Dictionary(donor) = parse_binary_plist(donor_plist)? else {
+        return Err(AppleStyleDataError::InvalidPropertyListInput);
+    };
+    for &key in keys {
+        let value = donor
+            .get(key)
+            .ok_or(AppleStyleDataError::InvalidPropertyListInput)?;
+        base.insert(key.to_owned(), value.clone());
+    }
+    serialize_binary_plist(PlistValue::Dictionary(base))
+}
+
+fn read_be_uint(slice: &[u8]) -> Result<u64, AppleStyleDataError> {
+    if slice.is_empty() || slice.len() > 8 {
+        return Err(AppleStyleDataError::InvalidPropertyListInput);
+    }
+    let mut value = 0_u64;
+    for &byte in slice {
+        value = (value << 8) | u64::from(byte);
+    }
+    Ok(value)
+}
+
+fn parse_plist_length(
+    bytes: &[u8],
+    pos: usize,
+    low_nibble: u8,
+    limit: usize,
+) -> Result<(usize, usize), AppleStyleDataError> {
+    if low_nibble < 0x0f {
+        return Ok((usize::from(low_nibble), pos));
+    }
+    let marker = *bytes
+        .get(pos)
+        .filter(|_| pos < limit)
+        .ok_or(AppleStyleDataError::InvalidPropertyListInput)?;
+    if (marker & 0xf0) != 0x10 {
+        return Err(AppleStyleDataError::InvalidPropertyListInput);
+    }
+    let width = 1_usize
+        .checked_shl(u32::from(marker & 0x0f))
+        .ok_or(AppleStyleDataError::InvalidPropertyListInput)?;
+    if width > 8 || pos + 1 + width > limit {
+        return Err(AppleStyleDataError::InvalidPropertyListInput);
+    }
+    let length = read_be_uint(&bytes[pos + 1..pos + 1 + width])?;
+    let length = usize::try_from(length).map_err(|_| AppleStyleDataError::PropertyListOverflow)?;
+    Ok((length, pos + 1 + width))
+}
+
+fn decode_plist_object(
+    bytes: &[u8],
+    offsets: &[usize],
+    limit: usize,
+    object_ref_size: usize,
+    index: usize,
+    depth: usize,
+) -> Result<PlistValue, AppleStyleDataError> {
+    if depth == 0 {
+        return Err(AppleStyleDataError::InvalidPropertyListInput);
+    }
+    let pos = *offsets
+        .get(index)
+        .ok_or(AppleStyleDataError::InvalidPropertyListInput)?;
+    let marker = *bytes
+        .get(pos)
+        .filter(|_| pos < limit)
+        .ok_or(AppleStyleDataError::InvalidPropertyListInput)?;
+    let high = marker & 0xf0;
+    let low = marker & 0x0f;
+    match high {
+        0x00 => match low {
+            0x08 => Ok(PlistValue::Bool(false)),
+            0x09 => Ok(PlistValue::Bool(true)),
+            _ => Err(AppleStyleDataError::InvalidPropertyListInput),
+        },
+        0x10 => {
+            let width = 1_usize
+                .checked_shl(u32::from(low))
+                .ok_or(AppleStyleDataError::InvalidPropertyListInput)?;
+            let end = pos
+                .checked_add(1 + width)
+                .ok_or(AppleStyleDataError::PropertyListOverflow)?;
+            if end > limit {
+                return Err(AppleStyleDataError::InvalidPropertyListInput);
+            }
+            if width <= 8 {
+                Ok(PlistValue::Integer(read_be_uint(&bytes[pos + 1..end])?))
+            } else if width == 16 {
+                let high_word = read_be_uint(&bytes[pos + 1..pos + 9])?;
+                let low_word = read_be_uint(&bytes[pos + 9..pos + 17])?;
+                if high_word == 0 || high_word == u64::MAX {
+                    Ok(PlistValue::Integer(low_word))
+                } else {
+                    Err(AppleStyleDataError::PropertyListOverflow)
+                }
+            } else {
+                Err(AppleStyleDataError::InvalidPropertyListInput)
+            }
+        }
+        0x20 => match low {
+            0x02 => {
+                let slice = bytes
+                    .get(pos + 1..pos + 5)
+                    .filter(|_| pos + 5 <= limit)
+                    .ok_or(AppleStyleDataError::InvalidPropertyListInput)?;
+                Ok(PlistValue::Real(f64::from(f32::from_bits(
+                    u32::from_be_bytes(slice.try_into().unwrap()),
+                ))))
+            }
+            0x03 => {
+                let slice = bytes
+                    .get(pos + 1..pos + 9)
+                    .filter(|_| pos + 9 <= limit)
+                    .ok_or(AppleStyleDataError::InvalidPropertyListInput)?;
+                Ok(PlistValue::Real(f64::from_bits(u64::from_be_bytes(
+                    slice.try_into().unwrap(),
+                ))))
+            }
+            _ => Err(AppleStyleDataError::InvalidPropertyListInput),
+        },
+        0x40 => {
+            let (len, data_start) = parse_plist_length(bytes, pos + 1, low, limit)?;
+            let data_end = data_start
+                .checked_add(len)
+                .ok_or(AppleStyleDataError::PropertyListOverflow)?;
+            if data_end > limit {
+                return Err(AppleStyleDataError::InvalidPropertyListInput);
+            }
+            Ok(PlistValue::Data(bytes[data_start..data_end].to_vec()))
+        }
+        0x50 => {
+            let (len, data_start) = parse_plist_length(bytes, pos + 1, low, limit)?;
+            let data_end = data_start
+                .checked_add(len)
+                .ok_or(AppleStyleDataError::PropertyListOverflow)?;
+            if data_end > limit {
+                return Err(AppleStyleDataError::InvalidPropertyListInput);
+            }
+            let text = std::str::from_utf8(&bytes[data_start..data_end])
+                .map_err(|_| AppleStyleDataError::InvalidPropertyListInput)?;
+            Ok(PlistValue::String(text.to_owned()))
+        }
+        0x60 => {
+            let (units, data_start) = parse_plist_length(bytes, pos + 1, low, limit)?;
+            let byte_len = units
+                .checked_mul(2)
+                .ok_or(AppleStyleDataError::PropertyListOverflow)?;
+            let data_end = data_start
+                .checked_add(byte_len)
+                .ok_or(AppleStyleDataError::PropertyListOverflow)?;
+            if data_end > limit {
+                return Err(AppleStyleDataError::InvalidPropertyListInput);
+            }
+            let utf16 = bytes[data_start..data_end]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_be_bytes(*pair))
+                .collect::<Vec<_>>();
+            let text = String::from_utf16(&utf16)
+                .map_err(|_| AppleStyleDataError::InvalidPropertyListInput)?;
+            Ok(PlistValue::String(text))
+        }
+        0xA0 => {
+            let (count, ref_start) = parse_plist_length(bytes, pos + 1, low, limit)?;
+            let ref_bytes = count
+                .checked_mul(object_ref_size)
+                .ok_or(AppleStyleDataError::PropertyListOverflow)?;
+            let ref_end = ref_start
+                .checked_add(ref_bytes)
+                .ok_or(AppleStyleDataError::PropertyListOverflow)?;
+            if ref_end > limit {
+                return Err(AppleStyleDataError::InvalidPropertyListInput);
+            }
+            let mut items = Vec::with_capacity(count);
+            for i in 0..count {
+                let start = ref_start + i * object_ref_size;
+                let obj_ref = read_be_uint(&bytes[start..start + object_ref_size])? as usize;
+                items.push(decode_plist_object(
+                    bytes,
+                    offsets,
+                    limit,
+                    object_ref_size,
+                    obj_ref,
+                    depth - 1,
+                )?);
+            }
+            Ok(PlistValue::Array(items))
+        }
+        0xD0 => {
+            let (count, ref_start) = parse_plist_length(bytes, pos + 1, low, limit)?;
+            let ref_bytes = count
+                .checked_mul(object_ref_size)
+                .and_then(|v| v.checked_mul(2))
+                .ok_or(AppleStyleDataError::PropertyListOverflow)?;
+            let ref_end = ref_start
+                .checked_add(ref_bytes)
+                .ok_or(AppleStyleDataError::PropertyListOverflow)?;
+            if ref_end > limit {
+                return Err(AppleStyleDataError::InvalidPropertyListInput);
+            }
+            let val_start = ref_start + count * object_ref_size;
+            let mut map = BTreeMap::new();
+            for i in 0..count {
+                let k_pos = ref_start + i * object_ref_size;
+                let v_pos = val_start + i * object_ref_size;
+                let k_ref = read_be_uint(&bytes[k_pos..k_pos + object_ref_size])? as usize;
+                let v_ref = read_be_uint(&bytes[v_pos..v_pos + object_ref_size])? as usize;
+                let PlistValue::String(key) =
+                    decode_plist_object(bytes, offsets, limit, object_ref_size, k_ref, depth - 1)?
+                else {
+                    return Err(AppleStyleDataError::InvalidPropertyListInput);
+                };
+                let value =
+                    decode_plist_object(bytes, offsets, limit, object_ref_size, v_ref, depth - 1)?;
+                map.insert(key, value);
+            }
+            Ok(PlistValue::Dictionary(map))
+        }
+        _ => Err(AppleStyleDataError::InvalidPropertyListInput),
+    }
 }
 
 fn collect_plist_object(
@@ -3539,5 +3827,41 @@ mod tests {
             recovered_rgb: recovered,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn binary_plist_roundtrip_and_selective_key_patching() {
+        let native = PlistValue::Dictionary(BTreeMap::from([
+            ("0".into(), PlistValue::Integer(16)),
+            ("1".into(), PlistValue::Data(vec![0xAA; 1152])),
+            ("3".into(), PlistValue::Data(vec![0x11; 516])),
+            ("4".into(), PlistValue::Real(9.8615)),
+            ("5".into(), PlistValue::Integer(2)),
+            ("h".into(), PlistValue::Real(0.5161)),
+            ("label".into(), PlistValue::String("原生".into())),
+            ("flag".into(), PlistValue::Bool(true)),
+            (
+                "arr".into(),
+                PlistValue::Array(vec![PlistValue::Integer(7)]),
+            ),
+        ]));
+        let native_bytes = serialize_binary_plist(native.clone()).unwrap();
+        assert_eq!(parse_binary_plist(&native_bytes).unwrap(), native);
+
+        let donor = PlistValue::Dictionary(BTreeMap::from([
+            ("0".into(), PlistValue::Integer(16)),
+            ("3".into(), PlistValue::Data(vec![0x22; 516])),
+            ("4".into(), PlistValue::Real(12.5)),
+            ("h".into(), PlistValue::Real(1.0)),
+        ]));
+        let donor_bytes = serialize_binary_plist(donor).unwrap();
+        let patched = patch_smartstyle_plist_keys(&native_bytes, &donor_bytes, &["3"]).unwrap();
+        let PlistValue::Dictionary(dict) = parse_binary_plist(&patched).unwrap() else {
+            panic!("expected dictionary");
+        };
+        assert_eq!(dict.get("3"), Some(&PlistValue::Data(vec![0x22; 516])));
+        assert_eq!(dict.get("4"), Some(&PlistValue::Real(9.8615)));
+        assert_eq!(dict.get("1"), Some(&PlistValue::Data(vec![0xAA; 1152])));
+        assert!(parse_binary_plist(b"not-a-plist").is_err());
     }
 }

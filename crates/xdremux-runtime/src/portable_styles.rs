@@ -69,13 +69,35 @@ impl PortableRuntime {
     }
 }
 
+pub(crate) fn build_live_still_bytes(
+    runtime: &PortableRuntime,
+    hdr_base: &[u8],
+    staging_dir: &Path,
+    options: &PortableStylesOptions,
+) -> Result<Vec<u8>> {
+    validate_gain_map_semantics(hdr_base).map_err(|error| {
+        RuntimeError::external(
+            "portable Live Photo Styles requires a valid ISO HDR still",
+            error,
+        )
+    })?;
+    let (bytes, _) = build_styles_heic_bytes(runtime, hdr_base, staging_dir, options)?;
+    Ok(bytes)
+}
+
+struct PortableStylesBuildReceipt {
+    scene_type: i64,
+    texture_person_count: usize,
+    manifest_sha256: String,
+    execution_provider: String,
+}
+
 pub(crate) fn convert_file(
     runtime: &PortableRuntime,
     source: &[u8],
     output: &Path,
     options: &PortableStylesOptions,
 ) -> Result<PortableStylesFileReceipt> {
-    const CONTEXT: &str = "portable Photographic Styles";
     let parent = publication_parent(output);
     if !parent.is_dir() {
         return Err(RuntimeError::new(
@@ -85,21 +107,43 @@ pub(crate) fn convert_file(
     }
 
     let hdr_base = prepare_hdr_styles_base(runtime, source)?;
-    let geometry = primary_coded_geometry(&hdr_base)
-        .map_err(|error| RuntimeError::external(CONTEXT, error))?;
-    let orientation_code = display_exif_orientation(geometry);
-
     let staging = tempfile::Builder::new()
         .prefix(".xdremux-portable-styles-")
         .tempdir_in(parent)
         .map_err(|error| RuntimeError::external("portable Styles staging", error))?;
 
+    let (final_bytes, receipt) =
+        build_styles_heic_bytes(runtime, &hdr_base, staging.path(), options)?;
+
+    let mut publisher = AtomicFilePublisher::new(output.to_path_buf());
+    let published = publisher.publish_bytes(final_bytes)?;
+    Ok(PortableStylesFileReceipt {
+        output: published,
+        scene_type: receipt.scene_type,
+        texture_person_count: receipt.texture_person_count,
+        evidence_class: VerificationEvidenceClass::PortableStructural,
+        manifest_sha256: receipt.manifest_sha256,
+        execution_provider: receipt.execution_provider,
+    })
+}
+
+fn build_styles_heic_bytes(
+    runtime: &PortableRuntime,
+    hdr_base: &[u8],
+    staging_dir: &Path,
+    options: &PortableStylesOptions,
+) -> Result<(Vec<u8>, PortableStylesBuildReceipt)> {
+    const CONTEXT: &str = "portable Photographic Styles";
+    let geometry =
+        primary_coded_geometry(hdr_base).map_err(|error| RuntimeError::external(CONTEXT, error))?;
+    let orientation_code = display_exif_orientation(geometry);
+
     // Decode primary RGB8, orient upright for model inference, and invoke xdremux-infer.
     let primary_id =
-        primary_image_item_id(&hdr_base).map_err(|error| RuntimeError::external(CONTEXT, error))?;
+        primary_image_item_id(hdr_base).map_err(|error| RuntimeError::external(CONTEXT, error))?;
     let coded_raster = runtime
         .heif
-        .decode_item_raster(&hdr_base, primary_id, RasterPixelFormat::Rgb8)
+        .decode_item_raster(hdr_base, primary_id, RasterPixelFormat::Rgb8)
         .map_err(|error| RuntimeError::external("portable Styles primary decode", error))?;
     let tight_rgb = tighten_rgb8(&coded_raster)?;
     let (display_w, display_h, display_rgb) = orient_heif_rgb8(
@@ -112,12 +156,12 @@ pub(crate) fn convert_file(
     )
     .map_err(|error| RuntimeError::external(CONTEXT, error))?;
 
-    let rgb_path = staging.path().join("styles-input.rgb");
+    let rgb_path = staging_dir.join("styles-input.rgb");
     fs::write(&rgb_path, &display_rgb)
         .map_err(|error| RuntimeError::external("portable Styles RGB staging", error))?;
 
     let client = PortableInferClient::new(options.infer.clone());
-    let obs = client.infer_styles_and_texture(&rgb_path, display_w, display_h, staging.path())?;
+    let obs = client.infer_styles_and_texture(&rgb_path, display_w, display_h, staging_dir)?;
 
     let (matte_w, matte_h) = semantic_matte_dimensions(
         geometry.width,
@@ -157,7 +201,7 @@ pub(crate) fn convert_file(
 
     // Derive Styles v15 plist, coded Apple Log RGB16LE thumbnail, and upright
     // Display P3 linear analysis raster (shared with Texture CPU statistics).
-    let state = derive_portable_styles_state(&hdr_base, &styles_masks, scene_scores)?;
+    let state = derive_portable_styles_state(hdr_base, &styles_masks, scene_scores)?;
 
     // Encode 10-bit Main10 4:2:0 Linear Thumbnail in-process via libheif + x265.
     let linear_thumbnail = runtime
@@ -204,7 +248,7 @@ pub(crate) fn convert_file(
         .iter()
         .map(|(role, bytes)| (*role, bytes.as_slice()))
         .collect();
-    let semantic_base = attach_portable_semantic_mattes(&hdr_base, &matte_refs)
+    let semantic_base = attach_portable_semantic_mattes(hdr_base, &matte_refs)
         .map_err(|error| RuntimeError::external("portable Styles semantic mattes", error))?
         .bytes;
 
@@ -236,7 +280,7 @@ pub(crate) fn convert_file(
         &obs,
     )?;
 
-    // Pure-Rust structural validation before atomic publication.
+    // Pure-Rust structural validation before publication.
     let _ = validate_portable_styles_and_texture_heif(&final_bytes, expected_tag84).map_err(
         |error| RuntimeError::external("portable Styles + Texture structural validation", error),
     )?;
@@ -248,16 +292,15 @@ pub(crate) fn convert_file(
     }
     crate::apple_styles::validate_maker_apple_properties(&maker_apple_dict, &observed_maker)?;
 
-    let mut publisher = AtomicFilePublisher::new(output.to_path_buf());
-    let published = publisher.publish_bytes(final_bytes)?;
-    Ok(PortableStylesFileReceipt {
-        output: published,
-        scene_type: i64::from(scene_decision.scene_type),
-        texture_person_count,
-        evidence_class: VerificationEvidenceClass::PortableStructural,
-        manifest_sha256: obs.manifest_sha256,
-        execution_provider: obs.execution_provider,
-    })
+    Ok((
+        final_bytes,
+        PortableStylesBuildReceipt {
+            scene_type: i64::from(scene_decision.scene_type),
+            texture_person_count,
+            manifest_sha256: obs.manifest_sha256,
+            execution_provider: obs.execution_provider,
+        },
+    ))
 }
 
 fn strip_trailing_non_isobmff_bytes(heif: Vec<u8>) -> Result<Vec<u8>> {

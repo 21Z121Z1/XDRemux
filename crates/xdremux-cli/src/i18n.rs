@@ -100,6 +100,9 @@ fn about(name: &str) -> &'static str {
         "inspect" => "检查一个输入文件，不进行转换。",
         "validate" => "验证一个标准输出，不进行转换。",
         "reconstruct-styles" => "使用内嵌摄影风格资源重建相对场景 HDR（macOS）。",
+        "live-style-bench" => "剥离、拼接或检查实况照片摄影风格资源，用于配对基准与消融实验。",
+        "strip" => "从原生实况照片中剥离摄影风格、纹理与蒙版资源并输出到隔离目录。",
+        "splice" => "从候选 MOV 中拼接单类资源（A–F）到原生参考 MOV 中。",
         _ => "",
     }
 }
@@ -122,6 +125,12 @@ fn description(command: &str, id: &str) -> Option<&'static str> {
         ("convert", "apple") => {
             "Apple 编辑功能（逗号分隔：portrait、portrait-oppo、styles、cinematic）。"
         }
+        ("convert", "apply_style") => {
+            "可选 Mode B：主动向实况视频应用指定的 Apple 摄影风格预设（重编码主视频并附带可逆 Key 1 与 StyleDeltaMap）。"
+        }
+        ("convert", "style_tone") => "可选 Mode B 实况摄影风格明暗偏置，范围 [-1.0, 1.0]（默认 0.0）。",
+        ("convert", "style_color") => "可选 Mode B 实况摄影风格色彩偏置，范围 [-1.0, 1.0]（默认 0.0）。",
+        ("convert", "style_intensity") => "可选 Mode B 实况摄影风格强度，范围 [0.0, 1.0]（默认 1.0）。",
         ("convert", "focal_length_35mm") => "覆盖 Cinematic 已记录或自动估计的 35mm 等效焦距。",
         ("convert", "aperture") => "为 Cinematic 渲染元数据假定拍摄光圈。",
         ("convert", "jobs") => "最大并行转换数，必须大于零。",
@@ -147,7 +156,14 @@ fn description(command: &str, id: &str) -> Option<&'static str> {
         ("categorize", "dry_run") => "仅规划并报告分类结果，不发布文件。",
         ("categorize", "json") => "输出一个稳定的 JSON 回执，而不是终端进度信息。",
         ("inspect", "input") => "输入 ProXDR HEIC 或支持的 Motion Photo。",
+        ("inspect", "movie") => "要检查的实况照片 MOV 路径。",
         ("inspect", "json") => "输出稳定的机器可读检查 schema。",
+        ("strip", "input") => "原生实况照片路径（.pvt 目录、含伴随 .mov 的 .heic 或 .mov）。",
+        ("strip", "output") => "输出剥离后干净输入对的目标目录。",
+        ("splice", "native") => "原生参考实况照片 MOV 路径。",
+        ("splice", "candidate") => "XDRemux 生成的候选实况照片 MOV 路径。",
+        ("splice", "ablation") => "单变量消融项：A/linear-thumbnail、B/key3、C/exposure、D/mattes、E/texture、F/full。",
+        ("splice", "output") => "拼接后消融 MOV 的输出路径（不能已存在）。",
         ("validate", "input") => {
             "ISO HDR HEIC/HEIF、Apple Live Photo 文件对中的一个资源，或 PVT 目录。"
         }

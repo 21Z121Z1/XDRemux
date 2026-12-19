@@ -584,6 +584,172 @@ func encodeVideoToolboxMain10(
     )
 }
 
+/// Encode concatenated 8-bit full-range L8 semantic matte planes into
+/// independent 8-bit HEVC 4:2:0 IDR frames (neutral chroma 128) via VideoToolbox.
+func encodeVideoToolboxL8(
+    inputPath: String,
+    outputPath: String,
+    configuration: VideoToolboxMain10Request
+) throws -> VideoToolboxMain10Facts {
+    let width = Int(configuration.rawWidth)
+    let height = Int(configuration.rawHeight)
+    let count = configuration.frameCount ?? 1
+    guard width > 0, height > 0, width % 2 == 0, height % 2 == 0, count > 0 else {
+        throw main10Error("L8 matte encode requires positive even dimensions and frame count")
+    }
+    let frameSize = width * height
+    let data = try Data(contentsOf: URL(fileURLWithPath: inputPath))
+    guard data.count == frameSize * count else {
+        throw main10Error("L8 matte raster length does not match width * height * frameCount")
+    }
+
+    let state = Main10EncoderState()
+    let encoderSpecification: CFDictionary = [
+        kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
+    ] as CFDictionary
+    let imageBufferAttributes: CFDictionary = [
+        kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+        kCVPixelBufferWidthKey: width,
+        kCVPixelBufferHeightKey: height,
+        kCVPixelBufferIOSurfacePropertiesKey: [:],
+    ] as CFDictionary
+
+    var sessionOut: VTCompressionSession?
+    try checkMain10Status(
+        VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            width: Int32(width),
+            height: Int32(height),
+            codecType: kCMVideoCodecType_HEVC,
+            encoderSpecification: encoderSpecification,
+            imageBufferAttributes: imageBufferAttributes,
+            compressedDataAllocator: nil,
+            outputCallback: main10CompressionCallback,
+            refcon: Unmanaged.passUnretained(state).toOpaque(),
+            compressionSessionOut: &sessionOut
+        ),
+        "VTCompressionSessionCreate failed for L8 matte"
+    )
+    guard let session = sessionOut else {
+        throw main10Error("VTCompressionSessionCreate returned nil for L8 matte")
+    }
+    defer { VTCompressionSessionInvalidate(session) }
+
+    try checkMain10Status(
+        VTSessionSetProperty(
+            session,
+            key: kVTCompressionPropertyKey_ProfileLevel,
+            value: kVTProfileLevel_HEVC_Main_AutoLevel
+        ),
+        "could not select HEVC Main profile for L8 matte"
+    )
+    try checkMain10Status(
+        VTSessionSetProperty(
+            session,
+            key: kVTCompressionPropertyKey_Quality,
+            value: NSNumber(value: configuration.quality)
+        ),
+        "could not set VideoToolbox quality for L8 matte"
+    )
+    _ = VTSessionSetProperty(
+        session,
+        key: kVTCompressionPropertyKey_AllowFrameReordering,
+        value: kCFBooleanFalse
+    )
+    _ = VTSessionSetProperty(
+        session,
+        key: kVTCompressionPropertyKey_MaxKeyFrameInterval,
+        value: NSNumber(value: 1)
+    )
+    try checkMain10Status(
+        VTCompressionSessionPrepareToEncodeFrames(session),
+        "VTCompressionSessionPrepareToEncodeFrames failed for L8 matte"
+    )
+
+    let frameProperties: CFDictionary = [
+        kVTEncodeFrameOptionKey_ForceKeyFrame: true,
+    ] as CFDictionary
+    let pixelAttrs: CFDictionary = [
+        kCVPixelBufferIOSurfacePropertiesKey: [:],
+    ] as CFDictionary
+    for index in 0..<count {
+        try autoreleasepool {
+            var pbOut: CVPixelBuffer?
+            try checkMain10Status(
+                CVPixelBufferCreate(
+                    kCFAllocatorDefault,
+                    width,
+                    height,
+                    kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                    pixelAttrs,
+                    &pbOut
+                ),
+                "CVPixelBufferCreate failed for L8 matte"
+            )
+            guard let pixelBuffer = pbOut else {
+                throw main10Error("CVPixelBufferCreate returned nil for L8 matte")
+            }
+            try checkMain10Status(
+                CVPixelBufferLockBaseAddress(pixelBuffer, []),
+                "CVPixelBufferLockBaseAddress failed for L8 matte"
+            )
+            defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+            guard let yBase = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0),
+                  let uvBase = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 1) else {
+                throw main10Error("L8 matte pixel buffer planes unavailable")
+            }
+            let yStride = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
+            let uvStride = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 1)
+            let uvHeight = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
+            let yDst = yBase.assumingMemoryBound(to: UInt8.self)
+            data.withUnsafeBytes { raw in
+                let srcBase = raw.baseAddress!.assumingMemoryBound(to: UInt8.self).advanced(by: index * frameSize)
+                for y in 0..<height {
+                    yDst.advanced(by: y * yStride).update(from: srcBase.advanced(by: y * width), count: width)
+                }
+            }
+            memset(uvBase, 128, uvStride * uvHeight)
+            try checkMain10Status(
+                VTCompressionSessionEncodeFrame(
+                    session,
+                    imageBuffer: pixelBuffer,
+                    presentationTimeStamp: CMTime(value: Int64(index), timescale: 30),
+                    duration: CMTime(value: 1, timescale: 30),
+                    frameProperties: frameProperties,
+                    sourceFrameRefcon: nil,
+                    infoFlagsOut: nil
+                ),
+                "VTCompressionSessionEncodeFrame failed for L8 matte"
+            )
+        }
+    }
+    try checkMain10Status(
+        VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid),
+        "VTCompressionSessionCompleteFrames failed for L8 matte"
+    )
+    if let error = state.error {
+        throw main10Error(error)
+    }
+    guard !state.annexB.isEmpty, state.frameLengths.count == count, !state.hvcc.isEmpty else {
+        throw main10Error("VideoToolbox L8 matte encode returned incomplete samples or missing hvcC")
+    }
+    try state.annexB.write(to: URL(fileURLWithPath: outputPath), options: [.atomic])
+    try state.hvcc.write(to: URL(fileURLWithPath: configuration.hvccPath), options: [.atomic])
+    return VideoToolboxMain10Facts(
+        width: width,
+        height: height,
+        annexBLength: state.annexB.count,
+        hvccLength: state.hvcc.count,
+        hardwareAccelerationAllowed: true,
+        usingHardwareAcceleratedEncoder: main10HardwareEncoderUsed(session),
+        encoderID: main10EncoderID(session),
+        colorPrimaries: state.colorPrimaries,
+        transferFunction: state.transferFunction,
+        yCbCrMatrix: state.yCbCrMatrix,
+        frameLengths: state.frameLengths
+    )
+}
+
 private struct LivePhotoHLGManifest: Decodable {
     let width: Int
     let height: Int

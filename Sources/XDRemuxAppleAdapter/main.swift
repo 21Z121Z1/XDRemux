@@ -38,6 +38,7 @@ private struct AdapterRequest: Decodable {
     let cinematicEnvelope: CinematicEnvelopeRequest?
     let texture: TexturePrimitiveRequest?
     let systemHeifHdr: SystemHeifHdrRequest?
+    let matteOutputDir: String?
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
@@ -58,6 +59,7 @@ private struct AdapterRequest: Decodable {
         case cinematicEnvelope = "cinematic_envelope"
         case texture
         case systemHeifHdr = "system_heif_hdr"
+        case matteOutputDir = "matte_output_dir"
     }
 }
 
@@ -873,7 +875,32 @@ private func encodedResponse(for input: Data) throws -> Data {
         response = AdapterResponse(
             schemaVersion: schemaVersion, capabilities: nil, auxiliary: nil,
             gainMap: nil, imageProperties: nil, semanticMasks: nil,
-            liveStyleVideo: try observeLiveStyleVideo(inputPath: input, outputPath: output)
+            liveStyleVideo: try observeLiveStyleVideo(
+                inputPath: input,
+                outputPath: output,
+                matteOutputDir: request.matteOutputDir
+            )
+        )
+    case "apply-live-style-lut":
+        guard let input = request.inputPath, !input.isEmpty,
+              let lut = request.metadataSourcePath, !lut.isEmpty,
+              let output = request.outputPath, !output.isEmpty,
+              let dimension = request.orientation else {
+            fail("apply-live-style-lut requires input_path, metadata_source_path, output_path, and orientation (dimension)")
+        }
+        try applyLiveStyleLut(
+            inputPath: input,
+            lutPath: lut,
+            outputPath: output,
+            dimension: Int(dimension)
+        )
+        response = AdapterResponse(
+            schemaVersion: schemaVersion,
+            capabilities: nil,
+            auxiliary: nil,
+            gainMap: nil,
+            imageProperties: nil,
+            semanticMasks: nil
         )
     case "videotoolbox-encode-main10":
         guard let inputPath = request.inputPath, !inputPath.isEmpty,
@@ -889,6 +916,25 @@ private func encodedResponse(for input: Data) throws -> Data {
             imageProperties: nil,
             semanticMasks: nil,
             videoToolboxMain10: try encodeVideoToolboxMain10(
+                inputPath: inputPath,
+                outputPath: outputPath,
+                configuration: configuration
+            )
+        )
+    case "videotoolbox-encode-l8":
+        guard let inputPath = request.inputPath, !inputPath.isEmpty,
+              let outputPath = request.outputPath, !outputPath.isEmpty,
+              let configuration = request.videoToolboxMain10 else {
+            fail("videotoolbox-encode-l8 requires input_path, output_path, and video_toolbox_main10")
+        }
+        response = AdapterResponse(
+            schemaVersion: schemaVersion,
+            capabilities: nil,
+            auxiliary: nil,
+            gainMap: nil,
+            imageProperties: nil,
+            semanticMasks: nil,
+            videoToolboxMain10: try encodeVideoToolboxL8(
                 inputPath: inputPath,
                 outputPath: outputPath,
                 configuration: configuration
