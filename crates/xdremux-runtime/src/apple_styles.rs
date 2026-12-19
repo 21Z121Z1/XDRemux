@@ -9,7 +9,6 @@ use std::path::Path;
 
 #[cfg(target_os = "macos")]
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use xdremux_codec::EncodedHevcResource;
 #[cfg(all(test, target_os = "macos"))]
 use xdremux_codec::{HeifRasterDecodeRequest, Raster8, RasterPixelFormat};
@@ -29,6 +28,7 @@ use xdremux_engine::{
 use xdremux_engine::{
     apple_style_revert_local_data, AppleStyleRevertRequest, APPLE_GENERATED_KEY1_STYLE,
 };
+use xdremux_format::Sha256;
 #[cfg(target_os = "macos")]
 use xdremux_hdr::area_resize_linear_rgba_le;
 use xdremux_hdr::{area_resize_linear_rgb, SceneLinearRgb};

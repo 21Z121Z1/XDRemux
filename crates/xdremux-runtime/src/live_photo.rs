@@ -2,7 +2,6 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use uuid::Uuid;
 use xdremux_codec::{
     GainMapTileEncodeRequest, JpegRasterDecodeRequest, LibHeifProvider, PrimaryHeifEncodeRequest,
     RasterPixelFormat, ZuneJpegProvider,
@@ -11,6 +10,7 @@ use xdremux_engine::{
     GainMapChannels, GainMapCodecLayout, GainMapEncodeProfile, GainMapTileEncoder, LivePhotoOutput,
     RasterDecoder,
 };
+use xdremux_format::Uuid;
 use xdremux_format::{jpeg_icc_profile, jpeg_image_end, probe_jpeg_frame_profile, ChromaSampling};
 use xdremux_heif::{
     assemble_iso_gain_map_heif, validate_gain_map_structure, DirectHevcGainMap,

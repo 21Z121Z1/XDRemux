@@ -3,7 +3,6 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
 use tempfile::{Builder as TempFileBuilder, NamedTempFile};
 use xdremux_classification::{
     classification_contract, classify_user_comment_with_context, detect_capabilities,
@@ -11,6 +10,7 @@ use xdremux_classification::{
     PhotoAssetCategorizationDisposition, PhotoAssetCategorizationItem, PhotoAssetPlanningInput,
     PhotoAssetType, PhotoClassificationContract, PhotoResourceRole, ResourceFingerprint,
 };
+use xdremux_format::Sha256;
 use xdremux_motion_photo::{Input, MotionPhoto, ParseOptions};
 
 use crate::{PortableRuntime, Result, RuntimeError};

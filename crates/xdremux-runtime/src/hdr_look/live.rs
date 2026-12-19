@@ -1,10 +1,10 @@
 use std::fs;
 use std::path::Path;
 
-use half::f16;
 use serde::Deserialize;
 use serde_json::json;
 use xdremux_engine::HdrLookMode;
+use xdremux_format::f16;
 use xdremux_hdr::de_ltm::video::{
     decode_live_thumbnail, register_video_luma, GlobalMotion, LiveCurveSequence, LiveFrameCurves,
     LiveKeyframe, NativeLookAnchor,

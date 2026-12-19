@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use xdremux_format::Uuid;
 
 use crate::batch_checkpoint::{
     canonical_or_absolute, source_signature_path, validate_checkpoint_path, SourceSignature,

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use xdremux_format::Sha256;
 
 use crate::{Result, RuntimeError};
 

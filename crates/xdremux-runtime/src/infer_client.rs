@@ -16,11 +16,11 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use xdremux_engine::{
     AppleL8Mask, PortableModelProfile, SiglipSceneLogits, TextureFaceObservation,
     TextureFacePoseDegrees, TextureNormalizedPoint, TextureNormalizedRect,
 };
+use xdremux_format::Sha256;
 
 use crate::{Result, RuntimeError};
 
