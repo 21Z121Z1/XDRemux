@@ -15,12 +15,13 @@ fi
 SAMPLE="$1"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CLI="${XDREMUX_CLI:-$ROOT_DIR/target/debug/xdremux}"
+DEV_CLI="${XDREMUX_DEV_CLI:-$(dirname "$CLI")/xdremux-dev}"
 
 if [[ ! -f "$SAMPLE" ]]; then
   echo "sample not found: $SAMPLE" >&2
   exit 2
 fi
-if [[ ! -x "$CLI" ]]; then
+if [[ ! -x "$CLI" || ! -x "$DEV_CLI" ]]; then
   cargo build --manifest-path "$ROOT_DIR/Cargo.toml" --locked -q -p xdremux-cli
 fi
 if [[ ! -x "$CLI" ]]; then
@@ -32,17 +33,17 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/xdremux-validate-only-XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 OUTPUT="$WORK/converted.heic"
-"$CLI" convert --input "$SAMPLE" --output "$OUTPUT" >/dev/null
+"$CLI" convert "$SAMPLE" -o "$OUTPUT" >/dev/null
 
 cd "$ROOT_DIR"
 
 echo "== a canonical output must pass =="
-"$CLI" validate "$OUTPUT"
+"$DEV_CLI" validate "$OUTPUT"
 
 echo "== malformed input must fail =="
 printf 'not a canonical output\n' > "$WORK/malformed.heic"
 set +e
-"$CLI" validate "$WORK/malformed.heic" >/dev/null 2>&1
+"$DEV_CLI" validate "$WORK/malformed.heic" >/dev/null 2>&1
 MALFORMED_STATUS=$?
 set -e
 if ((MALFORMED_STATUS == 0)); then
@@ -51,7 +52,7 @@ if ((MALFORMED_STATUS == 0)); then
 fi
 
 echo "== JSON validation must also pass without writing =="
-"$CLI" validate "$OUTPUT" --json >/dev/null
+"$DEV_CLI" validate "$OUTPUT" --json >/dev/null
 test -f "$OUTPUT"
 
 echo "Rust validate behaves correctly on pass, malformed input, and JSON output"

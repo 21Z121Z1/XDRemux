@@ -2,7 +2,7 @@
 
 [English](styles-reconstruction.en.md) | 简体中文
 
-`xdremux reconstruct-styles` 从原始 Apple HEIF 照片重建相对场景亮度。它保留原 SDR 主图的压缩数据、颜色属性和几何信息，用新的 RGB ISO Gain Map 承载 HDR 效果。SDR 效果保持不变。
+`xdremux-dev reconstruct-styles` 从原始 Apple HEIF 照片重建相对场景亮度。它保留原 SDR 主图的压缩数据、颜色属性和几何信息，用新的 RGB ISO Gain Map 承载 HDR 效果。SDR 效果保持不变。
 
 此命令需要 macOS、Metal 和配套的 `xdremux-apple-adapter`。它使用 Apple 私有框架方法，适配器会在调用前检查方法签名。未来的系统版本可能使这项能力不可用。
 
@@ -11,7 +11,7 @@
 输入必须包含与主图关联的 Styles 元数据、Style Delta Map 和 Linear Thumbnail。当前支持的元数据版本为 `0.8`、`0.9`、`0.15`、`0.16`。命令通过 HEIF 资源关系选择数据，不依赖固定 item 编号、文件名或相机型号。只有风格名称或预设名称不足以完成重建。版本未知、资源不完整、几何信息不一致或消费者检查失败时，命令会明确报错。
 
 ```bash
-xdremux reconstruct-styles \
+xdremux-dev reconstruct-styles \
   --input original.HEIC \
   --output-dir reconstructed
 ```
@@ -36,7 +36,7 @@ xdremux reconstruct-styles \
 使用 `--display-headroom 2`、`4` 或 `8`，可从重建的场景参考 R 生成显示目标 H。此时目录名为 `<source-stem>.display-<headroom>x.reconstructed`，增加 `display_linear.exr`，`hdr.heic` 承载 H。默认命令仍将 R 写入 `hdr.heic`。
 
 ```bash
-xdremux reconstruct-styles --input original.HEIC --output-dir reconstructed --display-headroom 8
+xdremux-dev reconstruct-styles --input original.HEIC --output-dir reconstructed --display-headroom 8
 ```
 
 显示路径将全局范围映射、粗尺度空间补偿、创作色度／肤色保护分开，不提供苹果 Tone/Color 编辑坐标或二维调色盘。所有容量都使用同一个从场景参考生成的 8x 主目标。2x、4x 文件保存该外观系列对应的端点，分别声明自身容量。

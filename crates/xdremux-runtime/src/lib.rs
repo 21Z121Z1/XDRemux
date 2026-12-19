@@ -7,8 +7,11 @@ mod apple_adapter;
 mod apple_live_styles;
 #[cfg(target_os = "macos")]
 mod apple_profile;
-#[cfg(target_os = "macos")]
 mod apple_styles;
+#[cfg(target_os = "macos")]
+pub use apple_styles::dng::{
+    generate_dng_styles, generate_dng_styles_with_options, DngStylesOptions, DngTextureBackend,
+};
 #[cfg(target_os = "macos")]
 mod apple_texture;
 mod batch;
@@ -21,15 +24,23 @@ mod harmony_motion;
 mod hdr_look;
 mod heic_sdr_jpeg;
 mod huawei_live_photo;
+pub mod infer_client;
 mod jpeg_export;
 mod live_photo;
 mod live_photo_package;
 mod oppo_portrait;
 mod oppo_tail;
+mod portable_live;
+pub use portable_live::{prepare_portable_live_styles, PortableLiveStyleGuides};
+mod portable_portrait;
+mod portable_styles;
+mod portable_texture;
 #[cfg(target_os = "macos")]
 mod style_reconstruction;
 #[cfg(target_os = "macos")]
 mod system_heif_hdr;
+#[cfg(target_os = "macos")]
+mod tool_process;
 mod validation;
 mod vendor_motion_metadata;
 mod vivo_combined;
@@ -48,6 +59,11 @@ pub use batch_transaction::SCHEMA_VERSION as MOTION_PHOTO_CHECKPOINT_SCHEMA_VERS
 #[cfg(target_os = "macos")]
 pub use cinematic_camera::CinematicFocalLengthSource;
 pub use harmony_motion::is_harmony_motion_photo;
+pub use infer_client::{
+    discover_infer_executable, discover_models_dir, InferCapabilities, PortableInferClient,
+    PortableInferConfig, PortableMetricDepth, PortablePortraitObservations,
+    PortableStylesObservations,
+};
 
 #[cfg(target_os = "macos")]
 pub fn validate_apple_styles_file(
@@ -71,13 +87,17 @@ pub use live_photo::LivePhotoFileReceipt;
 pub use live_photo_package::validate_still_output_path;
 pub use live_photo_package::LivePhotoPackagePublicationError;
 pub use oppo_portrait::{ApplePortraitSemanticProfile, ApplePortraitSourcePreflight};
+pub use portable_portrait::{PortablePortraitFileReceipt, PortablePortraitOptions};
+pub use portable_styles::{PortableStylesFileReceipt, PortableStylesOptions};
 #[cfg(target_os = "macos")]
 pub use system_heif_hdr::SystemHeifHdrReport;
 pub use validation::{
     reconstruct_dual_layer_jpeg_hdr, reconstruct_hdr_gain_map, validate_dual_layer_jpeg,
-    validate_media_file, validate_media_file_with_profile, DualLayerJpegValidationReport,
-    GainMapValidationProfile, IsoHdrSemanticsReport, IsoHdrValidationReport,
-    LivePhotoValidationReport, RegisteredHdrProcessingReport, ValidationReport,
+    validate_media_file, validate_media_file_with_profile, validate_portable_portrait_file,
+    validate_portable_styles_file, DualLayerJpegValidationReport, GainMapValidationProfile,
+    IsoHdrSemanticsReport, IsoHdrValidationReport, LivePhotoValidationReport,
+    PortablePortraitValidationReport, PortableStylesValidationReport,
+    RegisteredHdrProcessingReport, ValidationReport,
 };
 pub use vendor_motion_metadata::{VendorMetadataCarry, VendorMetadataReport, VendorRoute};
 pub use xdremux_heif::PhotographicStylesAssembly;
@@ -88,12 +108,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-#[cfg(target_os = "macos")]
 use std::fs;
 
 use atomic_write_file::AtomicWriteFile;
-#[cfg(target_os = "macos")]
-use sha2::{Digest, Sha256};
 use xdremux_codec::{
     GainMapTileEncodeRequest, JpegRasterDecodeRequest, LibHeifProvider, Raster8, RasterPixelFormat,
     ZuneJpegProvider,
@@ -106,6 +123,7 @@ use xdremux_engine::{
     OperationCapability, OutputContainer, RasterDecoder,
 };
 use xdremux_format::probe_jpeg_frame_profile;
+use xdremux_format::Sha256;
 use xdremux_hdr::{
     make_private_gain_map_info_floats, reconstruct_gain_map, resolve,
     ExtractionMode as HdrExtractionMode, GainMapRaster, ResolvedScale,
@@ -256,6 +274,64 @@ impl PortableRuntime {
             jpeg: ZuneJpegProvider::new(),
             heif: LibHeifProvider::new(),
         }
+    }
+
+    /// Write a pending, center-focused MOV with a user-selected virtual lens.
+    /// Only a structural receipt is possible without a separate consumer.
+    pub fn generate_portable_cinematic_file(
+        &self,
+        input: &Path,
+        output: &Path,
+        options: &CinematicEnvelopeOptions,
+    ) -> Result<PathBuf> {
+        use std::io::Read;
+        const CONTEXT: &str = "portable Cinematic";
+        const MAX_BYTES: u64 = 512 * 1024 * 1024;
+        check_new_output(output, "mov")?;
+        let CinematicFocalLength::Assumed(focal) = options.focal_length else {
+            return Err(RuntimeError::new(
+                CONTEXT,
+                "specify --focal-length-35mm for the virtual lens",
+            ));
+        };
+        let io = |e| RuntimeError::external(CONTEXT, e);
+        let file = fs::File::open(input).map_err(io)?;
+        let metadata = file.metadata().map_err(io)?;
+        if !metadata.is_file() || metadata.len() > MAX_BYTES {
+            return Err(RuntimeError::new(
+                CONTEXT,
+                "expected a regular file up to 512 MiB",
+            ));
+        }
+        let mut source = Vec::new();
+        file.take(MAX_BYTES + 1)
+            .read_to_end(&mut source)
+            .map_err(io)?;
+        if source.len() as u64 != metadata.len() {
+            return Err(RuntimeError::new(CONTEXT, "source size changed"));
+        }
+        let digest = Sha256::digest(&source);
+        let bytes =
+            xdremux_motion_photo::add_cinematic_center_focus(&source, focal, options.aperture)
+                .map_err(|error| RuntimeError::external(CONTEXT, error))?;
+        drop(source);
+        let mut recheck = Sha256::new();
+        let mut input = fs::File::open(input).map_err(io)?.take(MAX_BYTES + 1);
+        let mut buffer = [0; 65536];
+        loop {
+            let n = input.read(&mut buffer).map_err(io)?;
+            if n == 0 {
+                break;
+            }
+            recheck.update(&buffer[..n]);
+        }
+        if recheck.finalize() != digest {
+            return Err(RuntimeError::new(
+                CONTEXT,
+                "source changed during conversion",
+            ));
+        }
+        publish_new_bytes(output, &bytes)
     }
 
     /// Create a lightweight pending Cinematic MOV for ordinary video.
@@ -522,6 +598,7 @@ impl PortableRuntime {
                 input.as_ref(),
                 &xdremux_engine::APPLE_PORTRAIT_SEMANTIC_ROLES,
                 orientation,
+                None,
             )
     }
 
@@ -595,36 +672,32 @@ impl PortableRuntime {
         timing.mark("input_staging");
 
         let adapter = apple_adapter::AppleAdapterClient::new(executable.as_ref().to_path_buf());
-        if profile == ApplePortraitSemanticProfile::Complete
-            && oppo_portrait::is_depthpro2_portrait_source(source)
-        {
-            return oppo_portrait::convert_depthpro2_apple_portrait_file(
-                self,
-                &adapter,
-                source,
-                &input_path,
-                output,
-                staging.path(),
-            );
-        }
         let source_image_path = staging.path().join("source-image.jpg");
+        let carrier_path = staging.path().join("carrier.heic");
         let preflight = oppo_portrait::prepare_staged_apple_portrait_source(
             &adapter,
             source,
             &input_path,
             &source_image_path,
             profile,
+            Some((&carrier_path, APPLE_PORTRAIT_BASE_QUALITY)),
         )?;
         timing.mark("source_preflight");
         let expected_gain_map = preflight.gain_map;
         timing.mark("carrier_input");
 
-        let carrier_path = staging.path().join("carrier.heic");
-        adapter.imageio_encode_source_image(
-            &source_image_path,
-            &carrier_path,
-            APPLE_PORTRAIT_BASE_QUALITY,
-        )?;
+        // OPPO-native preflight and older adapters do not issue the optional
+        // concurrent encode. Encode into the same private staging path.
+        if !carrier_path
+            .try_exists()
+            .map_err(|error| RuntimeError::external("Apple Portrait carrier staging", error))?
+        {
+            adapter.imageio_encode_source_image(
+                &source_image_path,
+                &carrier_path,
+                APPLE_PORTRAIT_BASE_QUALITY,
+            )?;
+        }
         timing.mark("carrier_encoding");
 
         let metadata_carrier_path = staging.path().join("carrier-metadata.heic");
@@ -711,7 +784,7 @@ impl PortableRuntime {
         Observe: FnMut(ExecutionStage),
     {
         let prepared = self.analyze_proxdr(source)?;
-        self.convert_prepared_proxdr_bytes(source, &prepared, request, observe)
+        self.convert_prepared_proxdr_bytes(source, &prepared, request, false, observe)
     }
 
     fn convert_prepared_proxdr_bytes<Observe>(
@@ -719,6 +792,7 @@ impl PortableRuntime {
         source: &[u8],
         prepared: &PreparedProXdr,
         request: ConversionRequest,
+        allow_extra_gain_map_worker: bool,
         observe: Observe,
     ) -> Result<ByteConversionReceipt>
     where
@@ -730,6 +804,7 @@ impl PortableRuntime {
             prepared,
             jpeg: &self.jpeg,
             heif: &self.heif,
+            allow_extra_gain_map_worker,
         };
         let mut validator = IsoGainMapValidator {
             expected_gain_map: Some(planned_gain_map_metadata(prepared)?),
@@ -769,6 +844,7 @@ impl PortableRuntime {
             prepared: &prepared,
             jpeg: &self.jpeg,
             heif: &self.heif,
+            allow_extra_gain_map_worker: false,
         };
         let mut validator = IsoGainMapValidator {
             expected_gain_map: Some(planned_gain_map_metadata(&prepared)?),
@@ -1550,6 +1626,7 @@ struct ProXdrArtifactBuilder<'a> {
     prepared: &'a PreparedProXdr,
     jpeg: &'a ZuneJpegProvider,
     heif: &'a LibHeifProvider,
+    allow_extra_gain_map_worker: bool,
 }
 
 impl ArtifactBuilder for ProXdrArtifactBuilder<'_> {
@@ -1580,13 +1657,13 @@ impl ArtifactBuilder for ProXdrArtifactBuilder<'_> {
         if plan.container == OutputContainer::Jpeg {
             return self.build_jpeg_artifact(body, &raster, plan);
         }
-        let encoded = self
-            .heif
-            .encode_gain_map_tiles(&GainMapTileEncodeRequest::reference_compatible(
-                raster,
-                plan.gain_map_target,
-            ))
-            .map_err(|error| RuntimeError::external("HEVC Gain Map encode", error))?;
+        let request = GainMapTileEncodeRequest::reference_compatible(raster, plan.gain_map_target);
+        let encoded = if self.allow_extra_gain_map_worker {
+            self.heif.encode_gain_map_tiles_with_extra_worker(&request)
+        } else {
+            self.heif.encode_gain_map_tiles(&request)
+        }
+        .map_err(|error| RuntimeError::external("HEVC Gain Map encode", error))?;
 
         let info_floats = gain_map_info_floats(self.prepared);
         let tmap_payload = make_apple_tmap_payload(&info_floats)
@@ -1936,6 +2013,38 @@ impl AtomicFilePublisher {
             .map_err(|error| RuntimeError::external("atomic publication commit", error))?;
         Ok(self.output.clone())
     }
+}
+
+fn check_new_output(output: &Path, extension: &str) -> Result<()> {
+    live_photo_package::validate_output_parent(output)?;
+    if !output
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+    {
+        return Err(RuntimeError::new(
+            "portable output",
+            format!("expected a .{extension} destination"),
+        ));
+    }
+    if output
+        .try_exists()
+        .map_err(|e| RuntimeError::external("portable destination", e))?
+    {
+        return Err(RuntimeError::new(
+            "portable output",
+            "destination already exists",
+        ));
+    }
+    Ok(())
+}
+
+fn publish_new_bytes(output: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let io = |e| RuntimeError::external("portable publication", e);
+    let mut file = tempfile::NamedTempFile::new_in(publication_parent(output)).map_err(io)?;
+    file.write_all(bytes).map_err(io)?;
+    file.as_file().sync_all().map_err(io)?;
+    file.persist_noclobber(output).map_err(|e| io(e.error))?;
+    Ok(output.to_owned())
 }
 
 fn publication_parent(output: &Path) -> &Path {

@@ -36,8 +36,8 @@ def main():
             shutil.copyfile(photo, nested / 'same name.HEIC')
         (inputs / 'broken.heic').write_bytes(b'malformed input')
         out = root / '照片 only'
-        command = [str(args.binary), 'hdr-look', str(inputs), '--recursive',
-                   '--output-dir', str(out), '--max-edge', '512', '--json']
+        command = [str(args.binary), 'hdr-look', str(inputs), '-r',
+                   '-o', str(out), '--json']
         done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=1200)
         assert done.returncode == 1 and done.stdout.strip(), (done.stderr, done.stdout)
         receipt = json.loads(done.stdout)
@@ -67,7 +67,7 @@ def main():
         originals_env = dict(env, XDREMUX_APPLE_ADAPTER='/missing-adapter')
         preserved = subprocess.run([
             str(args.binary), 'hdr-look', good[0]['output'], '--no-de-ltm', '--hdr-upconvert',
-            '--output-dir', str(copied), '--json',
+            '-o', str(copied), '--json',
         ], env=originals_env, capture_output=True, text=True, timeout=30)
         assert preserved.returncode == 0, preserved.stderr
         copy_receipt = json.loads(preserved.stdout)
@@ -80,7 +80,7 @@ def main():
             launcher_env.pop('XDREMUX_CLI', None)
             launcher_env.pop('XDREMUX_APPLE_ADAPTER', None)
             done = subprocess.run(['/bin/zsh', str(args.launcher), str(args.input[0]),
-                                   '--output-dir', str(single), '--json'], env=launcher_env,
+                                   '-o', str(single), '--json'], env=launcher_env,
                                   text=True, capture_output=True, timeout=1200)
             assert done.returncode == 0, done.stderr
             launched = json.loads(done.stdout)

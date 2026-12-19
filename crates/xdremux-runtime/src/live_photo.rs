@@ -2,7 +2,6 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use uuid::Uuid;
 use xdremux_codec::{
     GainMapTileEncodeRequest, JpegRasterDecodeRequest, LibHeifProvider, PrimaryHeifEncodeRequest,
     RasterPixelFormat, ZuneJpegProvider,
@@ -11,6 +10,7 @@ use xdremux_engine::{
     GainMapChannels, GainMapCodecLayout, GainMapEncodeProfile, GainMapTileEncoder, LivePhotoOutput,
     RasterDecoder,
 };
+use xdremux_format::Uuid;
 use xdremux_format::{jpeg_icc_profile, jpeg_image_end, probe_jpeg_frame_profile, ChromaSampling};
 use xdremux_heif::{
     assemble_iso_gain_map_heif, validate_gain_map_structure, DirectHevcGainMap,
@@ -71,9 +71,9 @@ struct PreparedStill {
 }
 
 #[derive(Debug)]
-struct ValidatedGainJpeg<'a> {
-    bytes: &'a [u8],
-    metadata: UltraHdrGainMapMetadata,
+pub(crate) struct ValidatedGainJpeg<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) metadata: UltraHdrGainMapMetadata,
 }
 
 fn generate_content_identifier() -> String {
@@ -195,7 +195,7 @@ fn validated_gain_jpeg<'a>(
     ))
 }
 
-fn gain_map_target(jpeg: &[u8]) -> Result<(RasterPixelFormat, GainMapEncodeProfile)> {
+pub(crate) fn gain_map_target(jpeg: &[u8]) -> Result<(RasterPixelFormat, GainMapEncodeProfile)> {
     let frame = probe_jpeg_frame_profile(jpeg)
         .map_err(|error| RuntimeError::external("Ultra HDR gain-map JPEG profile", error))?;
     let (format, channels, chroma) = match frame.component_count() {
@@ -231,11 +231,12 @@ fn gain_map_target(jpeg: &[u8]) -> Result<(RasterPixelFormat, GainMapEncodeProfi
     ))
 }
 
-fn assemble_jpeg_gain_map(
+pub(crate) fn assemble_jpeg_gain_map(
     jpeg: &ZuneJpegProvider,
     heif: &LibHeifProvider,
     base_heif: &[u8],
     gain: &ValidatedGainJpeg<'_>,
+    transform_xmp: impl FnOnce(Vec<u8>) -> Result<Vec<u8>>,
 ) -> Result<Vec<u8>> {
     let alternate_icc = if gain.metadata.uses_iso_colorimetry {
         let profile = jpeg_icc_profile(gain.bytes)
@@ -261,25 +262,41 @@ fn assemble_jpeg_gain_map(
             "decoded gain-map dimensions differ from JPEG SOF",
         ));
     }
+    attach_jpeg_gain_map(
+        heif,
+        base_heif,
+        alternate_icc.as_deref(),
+        &gain.metadata,
+        GainMapTileEncodeRequest::reference_compatible(decoded, target),
+        transform_xmp,
+    )
+}
+
+pub(crate) fn attach_jpeg_gain_map(
+    heif: &LibHeifProvider,
+    base_heif: &[u8],
+    alternate_icc: Option<&[u8]>,
+    metadata: &UltraHdrGainMapMetadata,
+    request: GainMapTileEncodeRequest,
+    transform_xmp: impl FnOnce(Vec<u8>) -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
     let encoded = heif
-        .encode_gain_map_tiles(&GainMapTileEncodeRequest::reference_compatible(
-            decoded, target,
-        ))
+        .encode_gain_map_tiles(&request)
         .map_err(|error| RuntimeError::external("Ultra HDR HEVC Gain Map encode", error))?;
 
     // ISO 21496-1 C.4.7: without an alternate ICC the application primaries
     // are the base primaries, including when the source flag is zero. The
     // HEIF writer may choose a new alternate encoding, but must not move the
     // per-channel gain operation into that new space.
-    let use_base_colour_space = gain.metadata.use_base_color_space || alternate_icc.is_none();
-    let tmap_payload = gain
-        .metadata
+    let use_base_colour_space = metadata.use_base_color_space || alternate_icc.is_none();
+    let tmap_payload = metadata
         .to_tmap_payload(use_base_colour_space)
         .map_err(|error| RuntimeError::external("Ultra HDR ISO tmap", error))?;
-    let xmp_payload = gain
-        .metadata
-        .to_hdrgm_xmp()
-        .map_err(|error| RuntimeError::external("Ultra HDR hdrgm XMP", error))?;
+    let xmp_payload = transform_xmp(
+        metadata
+            .to_hdrgm_xmp()
+            .map_err(|error| RuntimeError::external("Ultra HDR hdrgm XMP", error))?,
+    )?;
     let tiles = encoded
         .tiles
         .iter()
@@ -310,7 +327,7 @@ fn assemble_jpeg_gain_map(
         base_heif,
         &IsoGainMapAssembly {
             profile: None,
-            alternate_icc: alternate_icc.as_deref(),
+            alternate_icc,
             gain_map: direct,
             tmap_payload: &tmap_payload,
             xmp_payload: &xmp_payload,
@@ -323,7 +340,7 @@ fn assemble_jpeg_gain_map(
     Ok(output)
 }
 
-fn primary_jpeg_icc(primary: &[u8], iso_colorimetry: bool) -> Result<Option<Vec<u8>>> {
+pub(crate) fn primary_jpeg_icc(primary: &[u8], iso_colorimetry: bool) -> Result<Option<Vec<u8>>> {
     // ISO 21496-1 C.4.4 gives Exif ColorSpace=1 precedence over an ICC.
     // None selects the encoder's standard sRGB ICC without changing RGB codes.
     if iso_colorimetry
@@ -374,7 +391,7 @@ fn prepare_jpeg_still(
 
     match gain {
         Some(gain) => Ok(PreparedStill {
-            bytes: assemble_jpeg_gain_map(jpeg, heif, &encoded_base, &gain)?,
+            bytes: assemble_jpeg_gain_map(jpeg, heif, &encoded_base, &gain, Ok)?,
             had_gain_map: true,
         }),
         None => Ok(PreparedStill {
@@ -776,6 +793,7 @@ mod tests {
                 &LibHeifProvider::new(),
                 &base,
                 &gain,
+                Ok,
             )
             .unwrap();
             let structure = validate_gain_map_structure(&output).unwrap();

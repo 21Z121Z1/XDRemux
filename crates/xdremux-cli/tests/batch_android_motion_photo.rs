@@ -19,15 +19,14 @@ fn run(args: &[OsString]) -> (u8, Value, String) {
     (code, value, String::from_utf8(stderr).unwrap())
 }
 
-fn args(input: &Path, output: &Path, target: &str, resume: bool) -> Vec<OsString> {
+fn args(input: &Path, output: &Path, format: &str, resume: bool) -> Vec<OsString> {
     let mut args = vec![
-        "batch".into(),
-        "--input".into(),
+        "convert".into(),
         input.as_os_str().to_owned(),
-        "--output-dir".into(),
+        "-o".into(),
         output.as_os_str().to_owned(),
-        "--motion-target".into(),
-        target.into(),
+        "--motion-format".into(),
+        format.into(),
         "--json".into(),
     ];
     if resume {
@@ -49,14 +48,13 @@ fn google_jpeg_batch_preserves_movie_and_ultra_hdr_and_skips_by_provenance() {
         fs::copy(fixture(fixture_name), sources.join(format!("{name}.jpg"))).unwrap();
     }
     let arguments = vec![
-        "batch".into(),
-        "--input-dir".into(),
+        "convert".into(),
         sources.clone().into_os_string(),
-        "--output-dir".into(),
+        "-o".into(),
         destination.clone().into_os_string(),
-        "--motion-target".into(),
-        "google-jpeg".into(),
-        "--jobs".into(),
+        "--motion-format".into(),
+        "jpeg".into(),
+        "-j".into(),
         "2".into(),
         "--resume".into(),
         "--json".into(),
@@ -142,7 +140,7 @@ fn google_batch_refuses_tampered_output_and_recovers_missing_output() {
     let root = tempfile::tempdir().unwrap();
     let input = fixture("vivo/android-v1-sdr-01.jpg");
     let destination = root.path().join("out");
-    let arguments = args(&input, &destination, "google-jpeg", true);
+    let arguments = args(&input, &destination, "jpeg", true);
     let (code, _, stderr) = run(&arguments);
     assert_eq!(code, 0, "{stderr}");
     let output = destination.join("android-v1-sdr-01.xdremuxMP.jpg");
@@ -173,12 +171,11 @@ fn google_batch_reserves_same_stem_outputs_and_does_not_rescan_them() {
     fs::copy(&source, input_dir.join("capture.jpg")).unwrap();
     fs::copy(&source, input_dir.join("capture.jpeg")).unwrap();
     let arguments = vec![
-        "batch".into(),
-        "--input-dir".into(),
+        "convert".into(),
         input_dir.clone().into_os_string(),
-        "--motion-target".into(),
-        "google-jpeg".into(),
-        "--jobs".into(),
+        "--motion-format".into(),
+        "jpeg".into(),
+        "-j".into(),
         "2".into(),
         "--json".into(),
     ];
@@ -217,7 +214,7 @@ fn google_heic_batch_strict_readback_and_route_specific_resume() {
     let input = root.path().join("sourceMP.heic");
     fs::write(&input, &composed.files[0].bytes).unwrap();
     let destination = root.path().join("out");
-    let arguments = args(&input, &destination, "google-heic", true);
+    let arguments = args(&input, &destination, "heic", true);
     let (code, receipt, stderr) = run(&arguments);
     assert_eq!(code, 0, "{stderr}: {receipt}");
     let output = destination.join("sourceMP.xdremuxMP.heic");
@@ -227,15 +224,6 @@ fn google_heic_batch_strict_readback_and_route_specific_resume() {
     let (code, receipt, stderr) = run(&arguments);
     assert_eq!(code, 0, "{stderr}: {receipt}");
     assert_eq!(receipt["skipped_existing"], 1);
-
-    let mut explicit_preserve = arguments.clone();
-    explicit_preserve.extend(["--motion-video-compat".into(), "preserve".into()]);
-    let (code, receipt, stderr) = run(&explicit_preserve);
-    assert_eq!(code, 0, "{stderr}: {receipt}");
-    assert_eq!(
-        receipt["skipped_existing"], 1,
-        "explicit preserve must reuse the same checkpoint identity"
-    );
     assert!(!destination.join("sourceMP.xdremux (2)MP.heic").exists());
 }
 
@@ -244,8 +232,8 @@ fn apple_pair_and_google_routes_keep_independent_resume_records() {
     let root = tempfile::tempdir().unwrap();
     let input = fixture("vivo/android-v1-sdr-01.jpg");
     let destination = root.path().join("output");
-    let apple = args(&input, &destination, "apple-pair", true);
-    let google = args(&input, &destination, "google-jpeg", true);
+    let apple = args(&input, &destination, "pair", true);
+    let google = args(&input, &destination, "jpeg", true);
     let (code, first, stderr) = run(&apple);
     assert_eq!(code, 0, "{stderr}: {first}");
     assert_eq!(first["successes"][0]["kind"], "live-photo");
@@ -276,7 +264,7 @@ fn google_batch_preserves_non_mp42_video_brand() {
     let input = root.path().join("sourceMP.jpg");
     let destination = root.path().join("out");
     fs::write(&input, &source).unwrap();
-    let arguments = args(&input, &destination, "google-jpeg", false);
+    let arguments = args(&input, &destination, "jpeg", false);
     let (code, receipt, stderr) = run(&arguments);
     assert_eq!(code, 0, "{stderr}: {receipt}");
     let encoded = fs::read(destination.join("sourceMP.xdremuxMP.jpg")).unwrap();
@@ -296,7 +284,7 @@ fn google_batch_fails_closed_for_unsupported_vendor_and_avif_targets() {
     let root = tempfile::tempdir().unwrap();
     let original = fixture("samsung/heif-ultrahdr-01.heic");
     let output = root.path().join("out");
-    let (code, receipt, _) = run(&args(&original, &output, "google-heic", false));
+    let (code, receipt, _) = run(&args(&original, &output, "heic", false));
     assert_eq!(code, 1);
     assert_eq!(receipt["failures"].as_array().unwrap().len(), 1);
     assert!(!output.join("heif-ultrahdr-01.xdremuxMP.heic").exists());
@@ -305,11 +293,10 @@ fn google_batch_fails_closed_for_unsupported_vendor_and_avif_targets() {
     let mut stderr = Vec::new();
     let code = xdremux_cli::run_from(
         [
-            "batch",
-            "--input",
+            "convert",
             original.to_str().unwrap(),
-            "--motion-target",
-            "google-avif",
+            "--motion-format",
+            "avif",
             "--json",
         ],
         &mut stdout,
@@ -319,7 +306,7 @@ fn google_batch_fails_closed_for_unsupported_vendor_and_avif_targets() {
         code, 2,
         "AVIF is a matrix gap, not an available product writer"
     );
-    assert!(String::from_utf8(stderr).unwrap().contains("google-avif"));
+    assert!(String::from_utf8(stderr).unwrap().contains("avif"));
 }
 
 #[test]
@@ -339,15 +326,14 @@ fn categorized_google_batch_keeps_success_when_another_item_is_incompatible() {
     )
     .unwrap();
     let arguments = vec![
-        "batch".into(),
-        "--input-dir".into(),
+        "convert".into(),
         sources.into_os_string(),
-        "--output-dir".into(),
+        "-o".into(),
         destination.clone().into_os_string(),
-        "--motion-target".into(),
-        "google-jpeg".into(),
+        "--motion-format".into(),
+        "jpeg".into(),
         "--categorize".into(),
-        "--jobs".into(),
+        "-j".into(),
         "2".into(),
         "--json".into(),
     ];

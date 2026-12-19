@@ -14,18 +14,18 @@ const CATEGORIZE_RECEIPT_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Args)]
 pub(crate) struct CategorizeArgs {
-    /// Input image or directory. Repeat to add multiple roots. Directories are recursive.
-    #[arg(long = "input", value_name = "PATH")]
+    /// Input images or directories.
+    #[arg(required = true, value_name = "INPUT")]
     inputs: Vec<PathBuf>,
     /// Root directory for asset-type and capture-mode folders.
-    #[arg(long, value_name = "DIR")]
-    output_dir: PathBuf,
+    #[arg(short = 'o', long, value_name = "DIR")]
+    output: PathBuf,
+    /// Recurse into input directories. Symlinks are never followed.
+    #[arg(short = 'r', long)]
+    recursive: bool,
     /// Plan and report categorization without publishing files.
     #[arg(long)]
     dry_run: bool,
-    /// Copy only if inputs, fingerprints and destinations still match this preview ID.
-    #[arg(long, conflicts_with = "dry_run", value_name = "ID")]
-    require_plan: Option<String>,
     /// Emit one stable machine-readable JSON receipt.
     #[arg(long)]
     json: bool,
@@ -78,6 +78,7 @@ fn nested_output_should_be_skipped(
 fn discover_directory(
     root: &Path,
     output_dir: &Path,
+    recursive: bool,
     inputs: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     let root_identity = fs::canonicalize(root).map_err(|error| {
@@ -136,6 +137,9 @@ fn discover_directory(
             if !file_type.is_dir() {
                 continue;
             }
+            if !recursive {
+                continue;
+            }
             if depth == 0 && in_place && is_category_root(&path) {
                 continue;
             }
@@ -155,7 +159,7 @@ fn discover_directory(
 
 fn discover_inputs(arguments: &CategorizeArgs) -> Result<Vec<PathBuf>, String> {
     if arguments.inputs.is_empty() {
-        return Err("categorize requires at least one --input".to_owned());
+        return Err("categorize requires at least one input".to_owned());
     }
 
     let mut collected = Vec::new();
@@ -178,7 +182,12 @@ fn discover_inputs(arguments: &CategorizeArgs) -> Result<Vec<PathBuf>, String> {
             }
             collected.push(input.clone());
         } else if metadata.is_dir() {
-            discover_directory(input, &arguments.output_dir, &mut collected)?;
+            discover_directory(
+                input,
+                &arguments.output,
+                arguments.recursive,
+                &mut collected,
+            )?;
         } else {
             return Err(format!(
                 "categorize input is neither a regular file nor directory: {}",
@@ -228,25 +237,20 @@ pub(crate) fn run(
     let mode = if arguments.dry_run {
         CategorizeMode::Preview
     } else {
-        CategorizeMode::Apply {
-            expected_plan: arguments.require_plan.as_deref(),
-        }
+        CategorizeMode::Apply
     };
-    let receipt = match PortableRuntime::new().categorize_files_with_mode(
-        &inputs,
-        &arguments.output_dir,
-        mode,
-    ) {
-        Ok(receipt) => receipt,
-        Err(error) => {
-            let _ = writeln!(
-                stderr,
-                "{}",
-                message!(language, "error: {error}", "错误：{error}")
-            );
-            return CliOutcome::Failure;
-        }
-    };
+    let receipt =
+        match PortableRuntime::new().categorize_files_with_mode(&inputs, &arguments.output, mode) {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                let _ = writeln!(
+                    stderr,
+                    "{}",
+                    message!(language, "error: {error}", "错误：{error}")
+                );
+                return CliOutcome::Failure;
+            }
+        };
 
     if arguments.json {
         let items = receipt
@@ -357,9 +361,9 @@ mod tests {
         fs::write(categorized.join("already.heic"), b"output").unwrap();
         let arguments = CategorizeArgs {
             inputs: vec![root.clone()],
-            output_dir: root.clone(),
+            output: root.clone(),
+            recursive: true,
             dry_run: true,
-            require_plan: None,
             json: false,
         };
         assert_eq!(

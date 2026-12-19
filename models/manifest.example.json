@@ -1,0 +1,168 @@
+{
+  "schema_version": 1,
+  "profiles": {
+    "standard": {
+      "depth": {
+        "kind": "depth_anything_v2_metric",
+        "path": "standard/depth_anything_v2_metric_hypersim_vits.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "Apache-2.0",
+        "research_only": false,
+        "input_width": 518,
+        "input_height": 518
+      },
+      "person": {
+        "kind": "modnet",
+        "path": "standard/modnet_photographic_portrait_matting.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "Apache-2.0",
+        "research_only": false,
+        "input_width": 512,
+        "input_height": 512
+      },
+      "sky": {
+        "kind": "u2net_sky",
+        "path": "standard/skyseg.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "MIT",
+        "research_only": false,
+        "input_width": 320,
+        "input_height": 320
+      },
+      "face_detect": {
+        "kind": "yunet",
+        "path": "standard/face_detection_yunet_2023mar.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "MIT",
+        "research_only": false,
+        "input_width": 640,
+        "input_height": 640
+      },
+      "face_landmarks": {
+        "kind": "mediapipe_face_landmarker",
+        "path": "standard/face_landmark_478.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "Apache-2.0",
+        "research_only": false,
+        "input_width": 192,
+        "input_height": 192
+      },
+      "selfie_multiclass": {
+        "kind": "mediapipe_selfie_multiclass",
+        "path": "standard/selfie_multiclass_256x256.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "Apache-2.0",
+        "research_only": false,
+        "input_width": 256,
+        "input_height": 256,
+        "nhwc": true
+      },
+      "sam_prompt": {
+        "kind": "sam_prompt",
+        "path": "standard/mobile_sam_encoder.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "decoder_path": "standard/mobile_sam_decoder.onnx",
+        "decoder_sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "Apache-2.0",
+        "research_only": false,
+        "input_width": 1024,
+        "input_height": 1024
+      },
+      "scene_vision": {
+        "kind": "siglip_vision",
+        "path": "standard/siglip_base_patch16_224_vision.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "Apache-2.0",
+        "research_only": false,
+        "input_width": 224,
+        "input_height": 224
+      }
+    },
+    "high-quality": {
+      "depth": {
+        "kind": "depth_anything_3_metric",
+        "path": "high-quality/da3metric_large.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "Apache-2.0",
+        "research_only": false,
+        "input_width": 518,
+        "input_height": 518
+      },
+      "person": {
+        "kind": "birefnet",
+        "path": "high-quality/birefnet_lite.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "MIT",
+        "research_only": false,
+        "input_width": 1024,
+        "input_height": 1024
+      },
+      "sky": {
+        "kind": "u2net_sky",
+        "path": "standard/skyseg.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "MIT",
+        "research_only": false,
+        "input_width": 320,
+        "input_height": 320
+      },
+      "face_detect": {
+        "kind": "yunet",
+        "path": "standard/face_detection_yunet_2023mar.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "MIT",
+        "research_only": false,
+        "input_width": 640,
+        "input_height": 640
+      },
+      "face_landmarks": {
+        "kind": "mediapipe_face_landmarker",
+        "path": "standard/face_landmark_478.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "Apache-2.0",
+        "research_only": false,
+        "input_width": 192,
+        "input_height": 192
+      },
+      "face_pose": {
+        "kind": "6drepnet",
+        "path": "high-quality/6drepnet.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "MIT",
+        "research_only": false,
+        "input_width": 224,
+        "input_height": 224
+      },
+      "selfie_multiclass": {
+        "kind": "mediapipe_selfie_multiclass",
+        "path": "standard/selfie_multiclass_256x256.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "Apache-2.0",
+        "research_only": false,
+        "input_width": 256,
+        "input_height": 256,
+        "nhwc": true
+      },
+      "sam_prompt": {
+        "kind": "sam_prompt",
+        "path": "high-quality/sam2_1_tiny_encoder.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "decoder_path": "high-quality/sam2_1_tiny_decoder.onnx",
+        "decoder_sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "Apache-2.0",
+        "research_only": false,
+        "input_width": 1024,
+        "input_height": 1024
+      },
+      "scene_vision": {
+        "kind": "siglip_vision",
+        "path": "high-quality/siglip_so400m_patch14_384_vision.onnx",
+        "sha256": "REPLACE_WITH_EXACT_64_HEX_SHA256_FROM_PREPARE_MODELS_PY",
+        "license": "Apache-2.0",
+        "research_only": false,
+        "input_width": 384,
+        "input_height": 384
+      }
+    }
+  }
+}

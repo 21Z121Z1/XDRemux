@@ -2,31 +2,41 @@
 
 English | [简体中文](cinematic.md)
 
-`xdremux convert --apple-cinematic` creates a new pending Cinematic MOV from ordinary video. The output must reach Apple's public `needsPreprocessing` state before publication. Inferred effects do not have a proven equivalence to the original camera effects.
+`xdremux convert --apple cinematic` creates a new pending Cinematic MOV from ordinary video. The default macOS path requires Apple's public `needsPreprocessing` state before publication. Inferred effects do not have a proven equivalence to the original camera effects.
 
-## Command and requirements
+## Portable center focus
 
 ```bash
-xdremux convert --input ordinary.mp4 --output pending.mov --apple-cinematic
+xdremux convert ordinary.mov --apple cinematic --inference-backend portable --focal-length-35mm 35 -o pending.mov
 ```
 
-Use `--apple-cinematic` with `convert` or `batch`. It cannot be combined with image-feature flags or `--oppo-compatible`. The output must have a `.mov` extension and must not exist. For single-file conversion without an explicit output, the command creates `SOURCE.xdremux.mov` beside the source.
+This experimental writer accepts one new MOV destination, one unrotated square-pixel 8-bit AVC track (`avc1`) and at most one AAC track. The source must be self-contained with one media data box, no movie-level `meta`, no fragments, no clean aperture transform, and no trimmed or multi-segment edit. The full presentation must start at zero and end at an exact movie tick. The implementation bounds the input at 512 MiB and 216,000 video samples.
+
+Provide a 35 mm equivalent between 1 and 300. The virtual aperture defaults to f/2.8. A fixed center region covers the central 20% of each dimension. Focus distance stays unknown. The writer omits hardware and sensor IDs and measured illumination. Its neutral rendering gains and low-light blend are virtual controls. It performs no subject detection, depth estimation or model download.
+
+The writer checks track relationships, sample extents and presentation times and preserves compressed video and audio. It does not decode or certify the input bitstream. A successful portable conversion provides structural evidence only. Independently check public preprocessing, finite renders at two apertures, focus edit reload and Photos on a target device. Automatic lens selection and the native checks below apply to the default path.
+
+## Native command and requirements
+
+```bash
+xdremux convert ordinary.mp4 -o pending.mov --apple cinematic
+```
+
+Use `--apple cinematic` with `convert` on single files or directories. It cannot be combined with other `--apple` features or non-Apple `--target` presets. The output must have a `.mov` extension and must not exist. For single-file conversion without an explicit output, the command creates `SOURCE.xdremux.mov` beside the source.
 
 The [Rust runtime](../crates/xdremux-runtime/src/lib.rs) hashes the source before and after generation. It rejects a changed source. It publishes the candidate with a hard link that cannot replace an existing output.
 
-The current implementation requires macOS 27 or later, a macOS 27 SDK build, and available Apple inference resources. It also requires the private Portrait/Cinematic methods used by the [native adapter](../Sources/XDCinematicNative/cinematic_envelope.m). Before each required private Objective-C call, the adapter checks the method's type encoding. An unsupported method, SDK, system, or resource causes failure. Older SDK builds retain other adapter operations but reject Cinematic generation before inference.
+The default implementation requires macOS 27 or later, a macOS 27 SDK build, and available Apple inference resources. It also requires the private Portrait/Cinematic methods used by the [native adapter](../Sources/XDCinematicNative/cinematic_envelope.m). Before each required private Objective-C call, the adapter checks the method's type encoding. An unsupported method, SDK, system, or resource causes failure. Older SDK builds retain other adapter operations but reject Cinematic generation before inference.
 
-Focal input is automatic on both `convert` and `batch`. An explicit `--focal-length-35mm MM` takes priority. Otherwise Rust reads a fixed recorded 35mm-equivalent value through ExifTool. Only main-asset EXIF/XMP `FocalLengthIn35mmFormat` and QuickTime `camera.focal_length.35mm_equivalent` qualify. Physical `FocalLength`, lens names, composites and embedded thumbnail metadata do not qualify. EXIF zero means unknown. Multiple known values must agree within 0.001 mm. Malformed or conflicting values require explicit input.
+Focal input is automatic on both `convert` and `batch`. An explicit `--focal-length-35mm MM` takes priority. Otherwise Rust reads a fixed recorded 35mm-equivalent value through ExifTool; if no known value is present, it runs the installed GeoCalib model helper. It does not default to 24 mm. Only explicit equivalent-focal tags on the main asset qualify: EXIF/XMP `FocalLengthIn35mmFormat` and QuickTime `camera.focal_length.35mm_equivalent`. Physical `FocalLength`, lens names, composites and embedded thumbnail metadata do not qualify. EXIF zero means unknown. Multiple known values must agree within 0.001 mm; malformed or conflicting values fail and require explicit input.
 
 Before accepting a recorded value, Rust also requires ExifTool to identify exactly one video track on the main asset. `VideoKeys` names a metadata namespace, not the owning track, while the native adapter processes the first video track. Multiple video tracks or missing track facts therefore reject recorded-metadata selection before model or native execution; matching focal values alone do not establish a track binding. Explicit focal input bypasses this check. When no known recorded value exists, the existing GeoCalib fallback remains available.
 
-Accepted focal lengths are finite and between 1 and 300 mm. `--aperture F` remains a separate capture assumption, defaulting to 2.8 with a finite range of 1 to 64. Either explicit parameter requires `--apple-cinematic`. Recorded equivalents may omit stabilization crop; model estimates are effective view-angle estimates and can be wrong. Neither recovers capture aperture or focus distance.
+Accepted focal lengths are finite and between 1 and 300 mm. `--aperture F` remains a separate capture assumption, defaulting to 2.8 with a finite range of 1 to 64. Either explicit parameter requires `--apple cinematic`. Recorded equivalents may omit stabilization crop; model estimates are effective view-angle estimates and can be wrong. Neither recovers capture aperture or focus distance.
 
 GeoCalib samples five frames independently, then fits a shared fixed-view camera. Rust checks provenance, source hash, uncertainty and cross-frame consistency before native generation. Missing dependencies, model errors and rejected estimates fail without publishing a MOV or substituting a guessed focal length. The initial model path supports fixed-view SDR video with square pixels. It does not estimate a zoom timeline. Each batch input is resolved independently. The `convert`-only `--cinematic-camera-estimate camera.json` option remains an explicit source-bound observation override above automatic metadata/model selection; an explicit focal value takes priority over it without reading the JSON.
 
-Install ExifTool and, for GeoCalib, FFmpeg/FFprobe and the [GeoCalib helper](../model_adapters/geocalib/README.en.md). Set `XDREMUX_DEPTHPRO2` to explicitly select the installed Depth Pro 2 launcher for the model step. Otherwise Rust looks for GeoCalib through `XDREMUX_GEOCALIB`, beside the Apple adapter, and on `PATH`. If GeoCalib is unavailable, Rust can use a sibling Depth Pro 2 launcher or the installed licensed Core ML FOV model. These observations estimate effective field of view. The [Depth Pro 2 guide](../model_adapters/depthpro2/README.en.md) lists the required models.
-
-Set `XDREMUX_EXIFTOOL` to select an ExifTool executable. The runtime bounds ExifTool to 30 seconds, model launcher processes to 600 seconds, stdout/JSON to 1 MiB and diagnostics to 64 KiB. It reaps owned processes on completion or failure. `convert` reports `focal-length-source` as `explicit`, `recorded-metadata`, `geocalib`, `depthpro2` or `camera-estimate`.
+Install ExifTool and, for the fallback, FFmpeg/FFprobe plus the [GeoCalib helper](../model_adapters/geocalib/README.en.md). Rust finds helpers beside the Apple adapter or on `PATH`; `XDREMUX_EXIFTOOL` and `XDREMUX_GEOCALIB` can select their executable paths. The runtime bounds ExifTool to 30 seconds, GeoCalib to 600 seconds, stdout/JSON to 1 MiB and diagnostics to 64 KiB. It kills the owned process group and reaps the child on completion or failure. The normal command does not require a manually generated JSON file. `convert` reports `focal-length-source` as `explicit`, `recorded-metadata`, `geocalib` or `camera-estimate`.
 
 ### Recorded compatibility results
 
@@ -137,7 +147,7 @@ The [verification runner](../scripts/apple/verify_cinematic_envelope.py) builds 
 | Option | Additional behavior |
 | --- | --- |
 | Repeated `--input` | Adds native samples |
-| `--verify-batch` | Tests directory discovery and parallel `batch --apple-cinematic` with supported stripped and synthetic inputs. Checks MOV result kind, packet identity, public preprocessing, rendering, and edit reload for each output. |
+| `--verify-batch` | Tests directory discovery and parallel `convert --apple cinematic` with supported stripped and synthetic inputs. Checks MOV result kind, packet identity, public preprocessing, rendering, and edit reload for each output. |
 | `--no-previews` | Omits PNG files that can be regenerated; retains numerical evidence |
 | `--automatic-reference` | Removes native user decisions in memory. Renders with the resulting base-script focus and records that reference mode. |
 | `--synthetic` | Adds independent 1080p and 360p H.264 inputs without original Cinematic data or detectable faces |

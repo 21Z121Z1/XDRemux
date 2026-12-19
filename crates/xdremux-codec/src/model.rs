@@ -13,25 +13,127 @@ pub fn undo_heif_rgb16(
     mirror_axis: Option<u8>,
     mirror_before_rotation: bool,
 ) -> Result<(u32, u32, Vec<u8>)> {
+    undo_heif_interleaved::<_, 6>(
+        data,
+        width,
+        height,
+        quarter_turns_ccw,
+        mirror_axis,
+        mirror_before_rotation,
+    )
+}
+
+/// Apply HEIF display transforms to packed float32 RGB. Samples are reordered
+/// without interpolation or precision reduction.
+pub fn orient_heif_rgb_f32(
+    data: &[f32],
+    width: u32,
+    height: u32,
+    quarter_turns_ccw: u8,
+    mirror_axis: Option<u8>,
+    mirror_before_rotation: bool,
+) -> Result<(u32, u32, Vec<f32>)> {
+    if quarter_turns_ccw > 3 {
+        return Err(CodecError::invalid("invalid HEIF RGB display rotation"));
+    }
+    undo_heif_interleaved::<_, 3>(
+        data,
+        width,
+        height,
+        (4 - quarter_turns_ccw) % 4,
+        mirror_axis,
+        !mirror_before_rotation,
+    )
+}
+
+/// Apply HEIF display transforms to packed RGB8 pixels.
+pub fn orient_heif_rgb8(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    quarter_turns_ccw: u8,
+    mirror_axis: Option<u8>,
+    mirror_before_rotation: bool,
+) -> Result<(u32, u32, Vec<u8>)> {
+    if quarter_turns_ccw > 3 {
+        return Err(CodecError::invalid("invalid HEIF RGB8 display rotation"));
+    }
+    undo_heif_interleaved::<_, 3>(
+        data,
+        width,
+        height,
+        (4 - quarter_turns_ccw) % 4,
+        mirror_axis,
+        !mirror_before_rotation,
+    )
+}
+
+/// Restore upright display L8 mask bytes to HEIF coded order.
+pub fn undo_heif_l8(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    quarter_turns_ccw: u8,
+    mirror_axis: Option<u8>,
+    mirror_before_rotation: bool,
+) -> Result<(u32, u32, Vec<u8>)> {
+    undo_heif_interleaved::<_, 1>(
+        data,
+        width,
+        height,
+        quarter_turns_ccw,
+        mirror_axis,
+        mirror_before_rotation,
+    )
+}
+
+/// Apply HEIF display transforms to coded L8 mask bytes.
+pub fn orient_heif_l8(
+    data: &[u8],
+    width: u32,
+    height: u32,
+    quarter_turns_ccw: u8,
+    mirror_axis: Option<u8>,
+    mirror_before_rotation: bool,
+) -> Result<(u32, u32, Vec<u8>)> {
+    if quarter_turns_ccw > 3 {
+        return Err(CodecError::invalid("invalid HEIF L8 display rotation"));
+    }
+    undo_heif_interleaved::<_, 1>(
+        data,
+        width,
+        height,
+        (4 - quarter_turns_ccw) % 4,
+        mirror_axis,
+        !mirror_before_rotation,
+    )
+}
+
+fn undo_heif_interleaved<T: Default + Copy, const COMPONENTS: usize>(
+    data: &[T],
+    width: u32,
+    height: u32,
+    quarter_turns_ccw: u8,
+    mirror_axis: Option<u8>,
+    mirror_before_rotation: bool,
+) -> Result<(u32, u32, Vec<T>)> {
     if width == 0
         || height == 0
         || quarter_turns_ccw > 3
         || mirror_axis.is_some_and(|axis| axis > 1)
     {
-        return Err(CodecError::invalid("invalid HEIF RGB16 transform geometry"));
+        return Err(CodecError::invalid("invalid HEIF RGB transform geometry"));
     }
     let display_width =
-        usize::try_from(width).map_err(|_| CodecError::invalid("RGB16 width exceeds usize"))?;
+        usize::try_from(width).map_err(|_| CodecError::invalid("RGB width exceeds usize"))?;
     let display_height =
-        usize::try_from(height).map_err(|_| CodecError::invalid("RGB16 height exceeds usize"))?;
+        usize::try_from(height).map_err(|_| CodecError::invalid("RGB height exceeds usize"))?;
     let expected = display_width
         .checked_mul(display_height)
-        .and_then(|pixels| pixels.checked_mul(6))
-        .ok_or_else(|| CodecError::invalid("RGB16 byte size overflows"))?;
+        .and_then(|pixels| pixels.checked_mul(COMPONENTS))
+        .ok_or_else(|| CodecError::invalid("RGB sample count overflows"))?;
     if data.len() != expected {
-        return Err(CodecError::invalid(
-            "RGB16 data does not match its geometry",
-        ));
+        return Err(CodecError::invalid("RGB data does not match its geometry"));
     }
     let (coded_width, coded_height) = if quarter_turns_ccw & 1 == 1 {
         (display_height, display_width)
@@ -43,7 +145,7 @@ pub fn undo_heif_rgb16(
         Some(1) => (w - 1 - x, y),
         _ => (x, y),
     };
-    let mut coded = vec![0; expected];
+    let mut coded = vec![T::default(); expected];
     for y in 0..coded_height {
         for x in 0..coded_width {
             let (px, py) = if mirror_before_rotation {
@@ -63,9 +165,9 @@ pub fn undo_heif_rgb16(
             } else {
                 mirror(px, py, display_width, display_height)
             };
-            let source = (py * display_width + px) * 6;
-            let target = (y * coded_width + x) * 6;
-            coded[target..target + 6].copy_from_slice(&data[source..source + 6]);
+            let source = (py * display_width + px) * COMPONENTS;
+            let target = (y * coded_width + x) * COMPONENTS;
+            coded[target..target + COMPONENTS].copy_from_slice(&data[source..source + COMPONENTS]);
         }
     }
     Ok((coded_width as u32, coded_height as u32, coded))

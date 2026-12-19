@@ -10,19 +10,18 @@ Use an artifact from a successful complete workflow run. An unfinished build doe
 
 ### Run a conversion
 
-Specify a separate output path to retain the ProXDR source. Omitting `--output` for a ProXDR still replaces that source after conversion succeeds.
+Omitting `-o/--output` writes a new file beside the source without modifying the original. Pass `--in-place` only if you intentionally want to replace a ProXDR still in place.
 
 ```bash
 ./bin/xdremux --lang en --help
-./bin/xdremux convert --input "/path/to/IMG_001.heic" --output "/path/to/IMG_001_hdr.heic"
-./bin/xdremux validate "/path/to/IMG_001_hdr.heic"
+./bin/xdremux convert "/path/to/IMG_001.heic" -o "/path/to/IMG_001_hdr.heic"
 ```
 
 `bin/xdremux` finds `libexec/xdremux-apple-adapter` automatically. Non-system runtime libraries are in `lib/`. libheif includes its HEVC codecs. Runtime plugin discovery and environment-variable setup are not required.
 
 The package smoke test covers Motion Photo and standard HDR conversion, pair validation, and unchanged inputs. Apple editing features still require their documented SDK, OS, frameworks, and hardware. Styles, Texture, and Cinematic require macOS 27 and separate native evidence.
 
-A successful build or package test does not establish private API availability, native processing, interactive Photos editing, or app acceptance.
+A successful build or package test does not establish private API availability, native processing, or interactive Photos editing.
 
 ### Select a language
 
@@ -48,19 +47,18 @@ The binaries have ad-hoc signatures. They do not have Developer ID signatures or
 
 ### 执行转换
 
-需要保留 ProXDR 源文件时，指定独立输出路径。ProXDR 静态照片省略 `--output` 后，会在转换成功时替换源文件。
+省略 `-o/--output` 时默认在源文件旁写入新文件，不修改原图。确实需要原地替换 ProXDR 静态照片时再显式传入 `--in-place`。
 
 ```bash
 ./bin/xdremux --lang zh-CN --help
-./bin/xdremux convert --input "/path/to/IMG_001.heic" --output "/path/to/IMG_001_hdr.heic"
-./bin/xdremux validate "/path/to/IMG_001_hdr.heic"
+./bin/xdremux convert "/path/to/IMG_001.heic" -o "/path/to/IMG_001_hdr.heic"
 ```
 
 `bin/xdremux` 自动查找 `libexec/xdremux-apple-adapter`。非系统运行库位于 `lib/`，libheif 已包含 HEVC 编解码器，无需配置运行时插件发现或环境变量。
 
 包冒烟测试覆盖 Motion Photo、标准 HDR 转换、文件对验证及输入不变检查。Apple 编辑功能仍需文档规定的 SDK、系统、框架和硬件。摄影风格、纹理风格及电影效果需要 macOS 27 和独立原生证据。
 
-构建或包测试通过，不证明私有 API 可用、原生处理成功、Photos 交互编辑或 App 验收通过。
+构建或包测试通过，不证明私有 API 可用、原生处理成功或 Photos 交互编辑通过。
 
 ### 选择语言
 

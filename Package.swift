@@ -31,13 +31,7 @@ let package = Package(
         .executableTarget(
             name: "XDRemuxAppleAdapter",
             dependencies: ["XDStylesNative", "XDCinematicNative", "XDTextureNative"],
-            path: "Sources/XDRemuxAppleAdapter",
-            linkerSettings: [
-                .linkedFramework("AVFoundation"),
-                .linkedFramework("CoreML"),
-                .linkedFramework("Metal"),
-                .linkedFramework("MetalPerformanceShaders"),
-            ]
+            path: "Sources/XDRemuxAppleAdapter"
         ),
         .target(
             name: "XDTextureNative",

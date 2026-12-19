@@ -59,7 +59,7 @@ while IFS= read -r fixture; do
   name="$(basename "${fixture%.heic}").xdremux.heic"
   output="$generated/$name"
   XDREMUX_APPLE_ADAPTER="$adapter" \
-    "$cli" convert --input "$source" --output "$output" --apple-styles
+    "$cli" convert "$source" -o "$output" --apple styles
   test -s "$output"
   photos+=("$output")
 done <<'EOF'

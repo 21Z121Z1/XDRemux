@@ -8,20 +8,20 @@ This guide describes Photographic Styles, Texture Styles, and Apple Portrait. Th
 
 ## Availability and commands
 
-The complete product, App, and Apple adapter require Apple silicon (`arm64`) and macOS 27 or newer. The adapter has no Intel build. It checks the host before it reports capabilities or executes an operation.
+The complete product and Apple adapter require Apple silicon (`arm64`) and macOS 27 or newer. The adapter has no Intel build. It checks the host before it reports capabilities or executes an operation.
 
 The portable Rust core retains Linux, Windows, and macOS tests. These checks do not establish Apple feature availability on those hosts. A supported host still needs the required APIs, source resources, GPU results, and final-file validation.
 
-| `convert` or `batch` option | Requested result |
+| `convert` `--apple` value | Requested result |
 | --- | --- |
-| `--apple-styles` | Photographic Styles and Texture Styles for supported ProXDR stills and Apple Live Photo output. |
-| `--apple-portrait` | Apple Portrait with the complete semantic resource set. |
-| `--apple-portrait-oppo` | Apple Portrait from OPPO depth and available source masks, without Vision. |
-| `--apple-cinematic` | Experimental pending Cinematic metadata for ordinary video. See the [Cinematic guide](cinematic.en.md). |
+| `--apple styles` | Photographic Styles and Texture Styles for HDR Gain Map stills (macOS Apple adapter or cross-platform `--inference-backend portable`), supported OPPO DNG previews (macOS), and macOS Apple Live Photo output. |
+| `--apple portrait` | Apple Portrait with the complete 5-matte semantic resource set, supporting OPPO Portrait HEIC and arbitrary HDR or pure SDR stills via `--inference-backend portable` (pure SDR never fabricates an HDR Gain Map). |
+| `--apple portrait-oppo` | Apple Portrait from OPPO depth and available source masks, without Vision. |
+| `--apple cinematic` | Experimental pending Cinematic metadata for ordinary video. See the [Cinematic guide](cinematic.en.md). |
 
-These options are mutually exclusive. They also conflict with `--oppo-compatible`. They do not create separate Apple CLI subcommands. Low-level adapter, donor, backend, and solver controls are not public product options. The [CLI parser](../crates/xdremux-cli/src/lib.rs) defines the current combinations.
+`--apple` accepts a comma-separated list for future multi-feature support, while currently rejecting unsupported combinations (such as `portrait,styles` or `portrait,portrait-oppo`) with exit code 2. Apple editing features also require `--target apple` when `--target` is set. Low-level adapter, donor, backend, and solver controls are not public product options. The [CLI parser](../crates/xdremux-cli/src/lib.rs) defines the current combinations.
 
-Standard HDR, OPPO-compatible output, Motion Photo conversion, batching, categorization, inspection, and portable validation remain Rust product operations.
+Standard HDR, OPPO-compatible output (`--target oppo`), Motion Photo conversion, batching, categorization, and portable model verification remain public Rust product operations; internal inspection and validation live in `xdremux-dev`.
 
 ## Platform boundary
 
@@ -46,10 +46,20 @@ Rust owns source-dependent style generation, constrained search, key 1 and plist
 
 Research producers, model experiments, donor diagnostics, and RAW experiments remain research tools. They do not define another runtime or public conversion path.
 
+### DNG Photographic Styles
+
+Passing a `.dng` input to [`xdremux convert --apple styles`](cli.en.md#dng-photographic-styles) accepts a specific OPPO Find X9 Ultra DNG 1.4 layout. It checks the 16-bit BGGR mosaic, dual-illuminant camera profile, full-size Display P3 JPEG, matching orientation (Exif 1 or 6) and half-size ISO Gain Map. The map must use the base color space and one parameter set. A three-component map retains its RGB channels.
+
+B-conservative registers the camera rendering against the embedded JPEG. The DNG profile guides a bounded correction to the JPEG. The producer uses 15% of the learned change for both the coefficients and the Delta target. It encodes the spatial Delta as a single Main10 HEVC image and fits the tone curve from the decoded Linear Thumbnail.
+
+DNG `--apple styles` also generates Texture Styles from the DNG's embedded Display P3 preview before publication. With `--inference-backend apple` (or `auto` without portable overrides), it uses the macOS Apple adapter (`XDTextureNative`). With `--inference-backend portable` (or `auto` with `--models-dir`, `--model-profile high-quality`, or `--allow-research-models`), it orients the embedded preview JPEG and Display P3 linear guide upright (Exif 1 or 6), invokes `xdremux-infer`, computes clean-room CPU `Mattify`, `UnderEyeBrightening`, and `SkinSmoothingStandalone` statistics, encodes the 13 semantic masks plus matched person instances via `libheif`, and patches MakerApple tag 25 (`0x00202000`) while preserving every original primary, Gain Map, and Styles V1 payload.
+
+Missing native capabilities, insufficient registration evidence, failed structural or Texture validation, or failed reverse rendering prevent publication. Before publishing, DNG `--apple styles` requires pure-Rust Styles + Texture structural validation, native `XDTextureNative` readback (with exact person count on the portable path), and preview-resolution `styles-decode-reverse` readback. The combined output satisfies `xdremux-dev validate --apple-styles`. These checks establish `portable-structural` and `native-framework` evidence only; interactive full-resolution Photos editing, Texture strength response, save, and reopen require separate device verification.
+
 ### Live Photos from Motion Photos
 
 ```bash
-xdremux convert --input OPPO_MOTION.jpg --apple-styles --motion-target apple-pvt --output Live.pvt
+xdremux convert OPPO_MOTION.jpg --apple styles --motion-format pvt -o Live.pvt
 ```
 
 Single-file `convert` supports Apple pair and PVT output on macOS with the Apple adapter. The source must produce a cover with an ISO HDR Gain Map and a decodable motion complement with exact frame times starting at zero. Batch and Android Motion Photo outputs reject this combination.
@@ -60,7 +70,7 @@ On macOS 27.3, the repository's [headless Photos check](../scripts/apple/check_l
 
 ### Texture Styles from the same switch
 
-`--apple-styles` and the App's Photographic Styles switch generate Texture Styles as part of the same operation. There is no separate Texture option. Before reusing an output, the App runs `validate --apple-styles`. A plain HDR output does not satisfy that check.
+`--apple styles` generates Texture Styles as part of the same operation. There is no separate Texture option. Use `xdremux-dev validate --apple-styles` to check a Styles output; a plain HDR output does not satisfy that check.
 
 Texture generation needs the private Vision and CMImaging APIs tested on macOS 27. A missing API or failed native operation rejects the entire Styles transaction before publication.
 
@@ -225,7 +235,9 @@ A failed request stops the operation. The adapter does not retry that request or
 
 ### Source-native profile and reduced effects
 
-`--apple-portrait-oppo` uses OPPO source data without Vision or its private segmentation SPI. It still requires macOS because it uses public ImageIO and Core Image operations.
+`--apple portrait-oppo` uses OPPO source data without Vision. The default path uses ImageIO and Core Image on macOS. For a single file, `--inference-backend portable` uses Rust and libheif with no Apple adapter or inference model. Supply a new `.heic` destination. Batch and in-place operations are unavailable on this path.
+
+The portable writer resizes each available mask in the unblurred JPEG's coded coordinates and applies the display transform through the carrier. Its structural check requires the source matte set, the primary Focus relationship, disparity and ISO gain. Bilinear interpolation can change edges relative to the native guided filter. A generic five-matte validation still requires all five roles.
 
 | Resource | Source-native profile |
 | --- | --- |
@@ -235,7 +247,7 @@ A failed request stops the operation. The adapter does not retry that request or
 | Hair matte | Added only when the OPPO hair plane has credible foreground. |
 | Skin, teeth, and glasses mattes | Absent. No substitute masks are generated. |
 
-Effects are reduced compared with the complete `--apple-portrait` profile. Low-resolution or missing masks can reduce subject separation and hair detail. Semantic relighting and related edits can be limited.
+Effects are reduced compared with the complete `--apple portrait` profile. Low-resolution or missing masks can reduce subject separation and hair detail. Semantic relighting and related edits can be limited.
 
 A depth-only output can satisfy the source-native contract. It is not equivalent to the complete semantic resource set. An OPPO pet plane is never relabeled as a person or hair matte.
 
@@ -253,16 +265,25 @@ Ordinary Motion Photo to Live Photo conversion belongs to Rust and does not use 
 
 Product compatibility decisions remain in Rust. These include source-resource requirements, conflicts with OPPO-compatible output, and publication rules for supported requests. Extending the adapter protocol must not move these decisions into the adapter.
 
+## Cross-platform Apple-SPI-free inference (`--inference-backend portable`)
+
+On Linux, Windows, and macOS without Apple SPI, `--inference-backend portable` (or `auto` when `xdremux-apple-adapter` is absent) executes still-photo Apple Portrait, Photographic Styles, and Texture Styles entirely through the portable Rust stack plus the local `xdremux-infer` ONNX Runtime helper binary:
+
+- **Portrait (`--apple portrait`)**: Supports both OPPO Portrait HEIC (`src.image` + zstd `rear.depth`, retaining unblurred primary, HDR Gain Map, captured depth, and priors) and arbitrary ordinary still photos (ProXDR HEIC, ISO HDR HEIC, Ultra HDR JPEG, pure SDR HEIC, and pure SDR JPEG). Pure SDR inputs stay pure SDR and never fabricate an HDR Gain Map. Focus follows the deterministic 5-tier priority: `--focus-point X,Y`, EXIF `SubjectArea`, primary detected face, person-mask centroid, then center fallback.
+- **Photographic Styles and clean-room Texture Styles (`--apple styles`)**: Strictly requires an HDR Gain Map still (ProXDR HEIC, ISO HDR HEIC, or Ultra HDR JPEG) or supported OPPO DNG preview; pure SDR stills are explicitly rejected. The Linear Thumbnail is encoded in-process as 10-bit 4:2:0 Main10 HEVC (`libheif` + multi-lib `x265`), SmartStyle tag 84 and Texture tag 25 (`0x00202000`) are written by pure-Rust EXIF MakerApple patching, and Texture Styles computes all 3-group `imageStats` (`Mattify`, `UnderEyeBrightening`, `SkinSmoothingStandalone`), 13 semantic auxiliary masks, per-person instances, and version-3 plist using clean-room analytical Rust code with no copied vendor binary tables. Live Photo dynamic Styles remain macOS-adapter only.
+- **Model licensing and research-only opt-in**: Local weights are described in `models.json` and inspected offline with `xdremux models list` and `xdremux models verify` (prepared via `scripts/distribution/prepare_models.py`; conversions never download models). Default `standard` and `high-quality` profiles use commercially safe open weights (Apache-2.0 / MIT / GPL-3.0), including Apache-2.0 SAM/MobileSAM/SAM 2.1 Tiny prompting for teeth/glasses plus a clean-room Rust teeth fallback. User-supplied Depth Pro 2 (`kind: "depth_pro_2"`, `research_only: true`) is disabled by default and admitted only when `--allow-research-models` is explicitly passed for non-commercial research use.
+- **Evidence distinction**: Pure-Rust validation (`xdremux-dev validate --apple-portrait` / `xdremux-dev validate --apple-styles --inference-backend portable`) emits `evidence_class: "portable-structural"`. On macOS 27, ImageIO, `XDStylesNative`, and `XDTextureNative` readback establish `native-framework` evidence. Neither class substitutes for interactive Apple Photos editing, save, and reopen evidence on a real device.
+
 ## Validation and acceptance
 
 | Evidence class | What it establishes |
 | --- | --- |
-| Structural | Expected HEIF/MOV resources and metadata exist and can be parsed. |
-| Native framework | The tested Apple framework accepts or exposes the expected resources on that host. |
-| Device | The recorded operation works on a specific device and Apple Photos version. |
+| `portable-structural` | Expected HEIF/MOV resources, MakerApple tags, Focus XMP, and clean-room plists exist and satisfy pure-Rust structural checks across Linux, Windows, and macOS. |
+| `native-framework` | The tested macOS Apple framework (`ImageIO`, `XDStylesNative`, `XDTextureNative`) accepts or exposes the expected resources on that host. |
+| `device` | The recorded operation works on a specific device and Apple Photos version. |
 
 The completion gate requires the Rust workspace and a real Rust-to-adapter handshake on macOS. Feature checks invoke the Rust CLI, then inspect native consumer results. Structural and native checks do not establish visual equivalence or Photos device acceptance.
 
-CLI acceptance covers commands, media conversion, source-dependent resource contracts, and the Apple adapter. App integration is a separate scope. Reduced source-native effects remain a product tradeoff. Interactive Photos editing requires its own evidence.
+CLI acceptance covers commands, media conversion, source-dependent resource contracts, and the Apple adapter. Reduced source-native effects remain a product tradeoff. Interactive Photos editing requires its own evidence.
 
 Research models such as `ReverseKey1Ensemble` are training assets, not product modes. See the [model card](../research/oppo_styles/models/ReverseKey1Ensemble.model-card.en.md).

@@ -20,7 +20,7 @@ Use the [project README](../README.en.md) to build the CLI and run a first conve
 | --- | --- |
 | [Architecture](architecture.en.md) | Implementation owners and media contracts. |
 | [Dual-layer HDR conversion](dual-layer-hdr.en.md) | Supported sources and outputs, preserved source facts, and open items. |
-| [Development and builds](development.en.md) | Rust workspace, Apple adapter, app, and packaging. |
+| [Development and builds](development.en.md) | Rust workspace, Apple adapter, and packaging. |
 | [Testing policy](quality/testing.en.md) | Required evidence and the limits of each test layer. |
 | [Regression and sample checks](quality/evals.en.md) | Reusable checks and real-file verification. |
 | [Output policy](quality/logging.en.md) | Standard output, standard error, JSON, and error messages. |
@@ -57,5 +57,6 @@ These records describe a specific version, experiment, or source state. Their me
 | HDR Log multi-sample check, 2026-10-14 | [Validation record](validation/20261014-hdr-log-multisample.en.md). |
 | HDR Log thumbnail check, 2026-10-14 | [Validation record](validation/20261014-hdr-log-thumbnail.en.md). |
 | Version 1.4 | [Release record](releases/v1.4.md). |
+| Version 1.5 | [Release record](releases/v1.5.md). |
 
 Use current references for current behavior. Retain historical paths, values, and conclusions when reading an older result.

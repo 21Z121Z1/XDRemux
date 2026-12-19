@@ -88,8 +88,8 @@ class ProductBenchmarkTests(unittest.TestCase):
             (work / "batch").mkdir()
             (work / "batch/output.heic").write_bytes(b"nonempty")
             case = BENCHMARK.Case("batch-3", tuple(work / f"input-{n}.heic" for n in range(3)),
-                                  ("batch", "--json"), ("batch",))
-            receipt = {"command": "batch", "processed": 3, "succeeded": 2,
+                                  ("convert", "--json"), ("batch",))
+            receipt = {"command": "convert", "processed": 3, "succeeded": 2,
                        "failed": 0, "skipped_existing": 1, "successes": [], "failures": []}
             with self.assertRaisesRegex(RuntimeError, "does not match expected work"):
                 BENCHMARK.validate_outputs(case, Path("xdremux"), work, json.dumps(receipt), {})
@@ -153,10 +153,10 @@ class ProductBenchmarkTests(unittest.TestCase):
                 (work / f"batch/{i}.heic").write_bytes(f"output-{i}".encode())
                 successes.append({"input": str(alias / source.name), "status": "converted",
                                   "outputs": [str(work / f"batch/{i}.heic")]})
-            receipt = {"command": "batch", "processed": 3, "succeeded": 3,
+            receipt = {"command": "convert", "processed": 3, "succeeded": 3,
                        "failed": 0, "skipped_existing": 0, "successes": successes, "failures": []}
             original = copy.deepcopy(receipt)
-            case = BENCHMARK.Case("batch-3", sources, ("batch",), ("batch",))
+            case = BENCHMARK.Case("batch-3", sources, ("convert", "--json"), ("batch",))
             def validate(command, **kwargs):
                 return subprocess.CompletedProcess(command, 0, json.dumps({
                     "schema_version": 1, "command": "validate", "valid": True,

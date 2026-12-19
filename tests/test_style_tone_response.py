@@ -313,7 +313,8 @@ class StyleToneResponseTests(unittest.TestCase):
                 path.chmod(0o755)
             cli = executables / "xdremux"
             cli.write_text(f"#!{sys.executable}\nimport os,sys\nfrom pathlib import Path\n"
-                           "Path(sys.argv[sys.argv.index('--output')+1]).write_text('synthetic')\n"
+                           "flag = '-o' if '-o' in sys.argv else '--output'\n"
+                           "Path(sys.argv[sys.argv.index(flag)+1]).write_text('synthetic')\n"
                            "Path(os.environ['XDREMUX_SYSTEM_GAIN_MAP_REPORT']).write_text('{}')\n")
             cli.chmod(0o755)
             python = executables / "python3"

@@ -27,7 +27,7 @@ XDREMUX_APPLE_ADAPTER="$adapter" \
 XDREMUX_SYSTEM_GAIN_MAP=1 \
 XDREMUX_SYSTEM_GAIN_MAP_MAX_EDGE=256 \
 XDREMUX_SYSTEM_GAIN_MAP_REPORT="$report" \
-  "$cli" convert --input "$source" --output "$heic" --apple-styles
+  "$cli" convert "$source" -o "$heic" --apple styles
 test -s "$heic"
 test -s "$report"
 

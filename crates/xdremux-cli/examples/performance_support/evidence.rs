@@ -116,7 +116,7 @@ fn report_identity(report: &Value, cases: &BTreeMap<&str, &Value>) -> Result<()>
     require(
         execution["id"]
             .as_str()
-            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
+            .is_some_and(|id| xdremux_format::Uuid::parse_str(id).is_ok()),
         "execution id must be a UUID",
     )?;
     require(nonblank(&execution["host"]), "execution host is missing")?;
@@ -191,7 +191,10 @@ fn batch(
     expected: u64,
 ) -> Result<()> {
     let receipt = &validation["batch_receipt"];
-    require(receipt["command"] == "batch", "batch receipt is missing")?;
+    require(
+        matches!(receipt["command"].as_str(), Some("convert" | "batch")),
+        "batch receipt is missing",
+    )?;
     counts(
         receipt,
         &[

@@ -2,31 +2,41 @@
 
 [English](cinematic.en.md) | 简体中文
 
-`xdremux convert --apple-cinematic` 从普通视频生成新的待预处理 Cinematic MOV。发布前，输出必须达到 Apple 公共 API 的 `needsPreprocessing` 状态。现有证据不能证明推理效果与原始相机效果相同。
+`xdremux convert --apple cinematic` 从普通视频生成新的待预处理 Cinematic MOV。默认 macOS 路径在发布前必须达到 Apple 公共 API 的 `needsPreprocessing` 状态。现有证据不能证明推理效果与原始相机效果相同。
 
-## 命令与运行条件
+## 便携式中心对焦
 
 ```bash
-xdremux convert --input ordinary.mp4 --output pending.mov --apple-cinematic
+xdremux convert ordinary.mov --apple cinematic --inference-backend portable --focal-length-35mm 35 -o pending.mov
 ```
 
-`convert` 和 `batch` 都支持 `--apple-cinematic`。它不能与照片功能开关或 `--oppo-compatible` 同时使用。输出必须采用 `.mov` 扩展名，且文件尚不存在。单文件转换未指定输出时，命令会在源文件旁生成 `SOURCE.xdremux.mov`。
+实验写入器只接受单个新 MOV 目标、一条未旋转的方形像素 8 位 AVC 轨道（`avc1`）和最多一条 AAC 轨。源文件须自包含，只有一个媒体数据盒，不含电影级 `meta`、分片、可见区域变换、裁切或多段剪辑。完整展示从零开始，末端须精确落在电影时基的整数刻度上。输入上限为 512 MiB 和 216,000 个视频样本。
+
+请提供 1 到 300 之间的 35 mm 等效焦距。虚拟光圈默认为 f/2.8。对焦区域位于中心，宽和高各占 20%。对焦距离保持未知。写入器省略硬件型号、传感器编号和实拍照度。中性渲染增益与低光混合权重是虚拟控制量。此路径不检测主体、不估算深度、不下载模型。
+
+写入器检查轨道关系、样本范围和展示时间，保留压缩音视频。未解码或认证输入码流。便携转换成功只提供结构证据。仍需独立验收公开预处理、两档光圈渲染的有限性、改焦重载以及目标设备上的“照片”。以下自动焦距选择与原生校验适用于默认路径。
+
+## 原生命令与运行条件
+
+```bash
+xdremux convert ordinary.mp4 -o pending.mov --apple cinematic
+```
+
+单文件与目录都通过 `convert --apple cinematic` 运行。它不能与其他 `--apple` 功能或非 Apple `--target` 组合。输出必须采用 `.mov` 扩展名，且文件尚不存在。单文件转换未指定输出时，命令会在源文件旁生成 `SOURCE.xdremux.mov`。
 
 [Rust 运行时](../crates/xdremux-runtime/src/lib.rs)在生成前后计算源文件哈希。源文件发生变化时，运行时会拒绝输出。候选文件通过硬链接发布，不能替换已有输出。
 
-当前实现需要 macOS 27 或更新版本、macOS 27 SDK 构建及可用的 Apple 推理资源。它还需要[原生适配器](../Sources/XDCinematicNative/cinematic_envelope.m)使用的 Portrait/Cinematic 私有方法。适配器在调用每个必要的私有 Objective-C 方法前检查其类型编码。方法、SDK、系统或资源不受支持时，命令会失败。旧 SDK 构建保留其他适配器操作，但会在推理前拒绝 Cinematic 生成。
+默认实现需要 macOS 27 或更新版本、macOS 27 SDK 构建及可用的 Apple 推理资源。它还需要[原生适配器](../Sources/XDCinematicNative/cinematic_envelope.m)使用的 Portrait/Cinematic 私有方法。适配器在调用每个必要的私有 Objective-C 方法前检查其类型编码。方法、SDK、系统或资源不受支持时，命令会失败。旧 SDK 构建保留其他适配器操作，但会在推理前拒绝 Cinematic 生成。
 
-`convert` 和 `batch` 都会自动选择焦距输入。显式 `--focal-length-35mm MM` 优先。否则，Rust 通过 ExifTool 读取固定的已记录 35mm 等效焦距。只接受主资源的 EXIF/XMP `FocalLengthIn35mmFormat` 和 QuickTime `camera.focal_length.35mm_equivalent` 标签。物理 `FocalLength`、镜头名称、合成字段和嵌入缩略图信息不合格。EXIF 零值表示未知。多个已知值须在 0.001 mm 内一致。格式错误或冲突时，需显式指定焦距。
+`convert` 和 `batch` 都会自动选择焦距输入。显式 `--focal-length-35mm MM` 优先；否则 Rust 通过 ExifTool 读取固定的已记录 35mm 等效焦距，没有已知值时运行已安装的 GeoCalib helper。不再默认填入 24 mm。只有主资源上明确的等效焦距标签合格：EXIF/XMP `FocalLengthIn35mmFormat` 和 QuickTime `camera.focal_length.35mm_equivalent`。物理 `FocalLength`、镜头名称、合成字段和嵌入缩略图信息不合格。EXIF 零值表示未知。多个已知值须在 0.001 mm 内一致；格式错误或冲突会失败，需显式指定焦距。
 
 接受已记录焦距前，Rust 还要求 ExifTool 确认主资源恰好有一条视频轨道。`VideoKeys` 是元数据命名空间，不标识所属轨道，而原生 adapter 处理第一条视频轨道。因此，多视频轨或轨道事实缺失时，会在模型或原生执行前拒绝已记录元数据选择；焦距值一致也不能证明轨道绑定。显式焦距输入绕过此检查。没有已知记录值时，保留现有的 GeoCalib 回退路径。
 
-焦距必须有限且处于 1 至 300 mm。`--aperture F` 仍是独立拍摄假设，默认为 2.8，允许有限的 1 至 64。显式传入任一参数都需要 `--apple-cinematic`。记录的等效焦距可能没有计入防抖裁切；模型估计的是有效视角等效值，也可能出错。两者都不能恢复拍摄光圈或对焦距离。
+焦距必须有限且处于 1 至 300 mm。`--aperture F` 仍是独立拍摄假设，默认为 2.8，允许有限的 1 至 64。显式传入任一参数都需要 `--apple cinematic`。记录的等效焦距可能没有计入防抖裁切；模型估计的是有效视角等效值，也可能出错。两者都不能恢复拍摄光圈或对焦距离。
 
 GeoCalib 独立估计五个采样帧，再拟合共享固定视角相机。Rust 在原生生成前检查来源、源哈希、不确定度和跨帧一致性。依赖缺失、模型错误或估计被拒绝时会失败，不发布 MOV，也不代入猜测焦距。首版模型路径支持正方形像素的固定视角 SDR 视频，不估计变焦时间线。批量处理中每个输入独立解析。仅供 `convert` 的 `--cinematic-camera-estimate camera.json` 仍是高于自动元数据/模型选择的显式源绑定观测；显式焦距优先级更高，且此时不读取 JSON。
 
-安装 ExifTool。使用 GeoCalib 时还需安装 FFmpeg/FFprobe 和 [GeoCalib helper](../model_adapters/geocalib/README.md)。在模型步骤中，`XDREMUX_DEPTHPRO2` 可显式指定已安装的 Depth Pro 2 启动器。否则，Rust 按顺序从 `XDREMUX_GEOCALIB`、Apple 适配器同目录和 `PATH` 查找 GeoCalib。GeoCalib 不可用时，Rust 可使用同目录的 Depth Pro 2 启动器或已安装且取得许可的 Core ML 视场模型。这些观测用于估计有效视场。[Depth Pro 2 指南](../model_adapters/depthpro2/README.md)列出所需模型。
-
-可用 `XDREMUX_EXIFTOOL` 指定 ExifTool 可执行文件。ExifTool 限时 30 秒，模型启动器进程限时 600 秒，stdout/JSON 限为 1 MiB，诊断限为 64 KiB。运行结束或失败时回收所持进程。`convert` 输出的 `focal-length-source` 为 `explicit`、`recorded-metadata`、`geocalib`、`depthpro2` 或 `camera-estimate`。
+安装 ExifTool；需要模型回退时，再安装 FFmpeg/FFprobe 和 [GeoCalib helper](../model_adapters/geocalib/README.md)。Rust 从 Apple adapter 同目录或 `PATH` 查找 helper；`XDREMUX_EXIFTOOL` 和 `XDREMUX_GEOCALIB` 可指定可执行文件路径。runtime 将 ExifTool 限时 30 秒、GeoCalib 限时 600 秒、stdout/JSON 限为 1 MiB、诊断限为 64 KiB。结束或失败时终止所持进程组并回收子进程。正常命令不需要手工生成 JSON。`convert` 输出的 `focal-length-source` 为 `explicit`、`recorded-metadata`、`geocalib` 或 `camera-estimate`。
 
 ### 已记录的兼容性结果
 
@@ -137,7 +147,7 @@ python3 scripts/apple/verify_cinematic_envelope.py \
 | 参数 | 附加行为 |
 | --- | --- |
 | 重复 `--input` | 添加原生样本 |
-| `--verify-batch` | 对受支持的普通副本和合成输入执行目录发现及并行 `batch --apple-cinematic`。检查每个输出的 MOV 结果类型、媒体包一致性、公共预处理、渲染和编辑重载。 |
+| `--verify-batch` | 对受支持的普通副本和合成输入执行目录发现及并行 `convert --apple cinematic`。检查每个输出的 MOV 结果类型、媒体包一致性、公共预处理、渲染和编辑重载。 |
 | `--no-previews` | 省略可重新生成的 PNG，保留数值证据 |
 | `--automatic-reference` | 在内存中删除原生用户决策。使用所得基础脚本焦点渲染，并记录该参考模式。 |
 | `--synthetic` | 添加没有原始 Cinematic 数据或可检测人脸的独立 1080p 和 360p H.264 输入 |

@@ -137,7 +137,7 @@ def cases(cli: Path, apple_adapter: Path | None) -> list[Case]:
         Case(
             "hdr-lhdr-mono400",
             (lhdr,),
-            ("convert", "--input", str(lhdr), "--output", "{work}/output.heic"),
+            ("convert", str(lhdr), "-o", "{work}/output.heic"),
             ("output.heic",),
             source_family="lhdr",
             gain_map_channels="mono",
@@ -147,7 +147,7 @@ def cases(cli: Path, apple_adapter: Path | None) -> list[Case]:
         Case(
             "hdr-uhdr-rgb444",
             (uhdr,),
-            ("convert", "--input", str(uhdr), "--output", "{work}/output.heic"),
+            ("convert", str(uhdr), "-o", "{work}/output.heic"),
             ("output.heic",),
             source_family="uhdr",
             gain_map_channels="rgb",
@@ -159,11 +159,11 @@ def cases(cli: Path, apple_adapter: Path | None) -> list[Case]:
             (lhdr,),
             (
                 "convert",
-                "--input",
                 str(lhdr),
-                "--output",
+                "-o",
                 "{work}/output.heic",
-                "--oppo-compatible",
+                "--target",
+                "oppo",
             ),
             ("output.heic",),
             source_family="lhdr",
@@ -176,11 +176,11 @@ def cases(cli: Path, apple_adapter: Path | None) -> list[Case]:
             (uhdr,),
             (
                 "convert",
-                "--input",
                 str(uhdr),
-                "--output",
+                "-o",
                 "{work}/output.heic",
-                "--oppo-compatible",
+                "--target",
+                "oppo",
             ),
             ("output.heic",),
             source_family="uhdr",
@@ -191,29 +191,26 @@ def cases(cli: Path, apple_adapter: Path | None) -> list[Case]:
         Case(
             "motion-jpeg",
             (jpeg_motion,),
-            ("convert", "--input", str(jpeg_motion), "--output", "{work}/live.heic"),
+            ("convert", str(jpeg_motion), "-o", "{work}/live.heic"),
             ("live.heic", "live.mov"),
         ),
         Case(
             "motion-heif",
             (heif_motion,),
-            ("convert", "--input", str(heif_motion), "--output", "{work}/live.heic"),
+            ("convert", str(heif_motion), "-o", "{work}/live.heic"),
             ("live.heic", "live.mov"),
         ),
         Case(
             "batch-3",
             (uhdr, portrait, uhdr2),
             (
-                "batch",
-                "--input",
+                "convert",
                 str(uhdr),
-                "--input",
                 str(portrait),
-                "--input",
                 str(uhdr2),
-                "--output-dir",
+                "-o",
                 "{work}/batch",
-                "--jobs",
+                "-j",
                 "3",
                 "--json",
             ),
@@ -228,11 +225,11 @@ def cases(cli: Path, apple_adapter: Path | None) -> list[Case]:
                     (portrait,),
                     (
                         "convert",
-                        "--input",
                         str(portrait),
-                        "--output",
+                        "-o",
                         "{work}/portrait.heic",
-                        "--apple-portrait",
+                        "--apple",
+                        "portrait",
                     ),
                     ("portrait.heic",),
                     apple=True,
@@ -244,11 +241,11 @@ def cases(cli: Path, apple_adapter: Path | None) -> list[Case]:
                     (portrait,),
                     (
                         "convert",
-                        "--input",
                         str(portrait),
-                        "--output",
+                        "-o",
                         "{work}/styles.heic",
-                        "--apple-styles",
+                        "--apple",
+                        "styles",
                     ),
                     ("styles.heic",),
                     apple=True,
@@ -283,12 +280,12 @@ def validate_outputs(case: Case, cli: Path, work: Path, stdout: str,
     expected = len(case.inputs)
     receipt = None
     bindings = []
-    if case.args[0] == "batch":
+    if case.name == "batch-3" or "--json" in case.args:
         try:
             receipt = json.loads(stdout)
         except json.JSONDecodeError as error:
             raise RuntimeError("batch benchmark did not return its JSON receipt") from error
-        if not isinstance(receipt, dict) or receipt.get("command") != "batch":
+        if not isinstance(receipt, dict) or receipt.get("command") not in ("convert", "batch"):
             raise RuntimeError("batch benchmark returned an invalid receipt")
         for field, value in (("processed", expected), ("succeeded", expected),
                              ("failed", 0), ("skipped_existing", 0)):
@@ -328,13 +325,15 @@ def validate_outputs(case: Case, cli: Path, work: Path, stdout: str,
         outputs = [work / name for name in case.expected]
     validations = []
     seen = set()
+    dev_cli = cli.with_name("xdremux-dev")
+    validator = dev_cli if dev_cli.is_file() else cli
     for output in outputs:
         output = output.resolve()
         if not output.is_relative_to(work.resolve()) or output in seen:
             raise RuntimeError("benchmark output is duplicated or outside its owned directory")
         seen.add(output)
         before = file_identity(output)
-        command = [str(cli), "validate", str(output), "--json"]
+        command = [str(validator), "validate", str(output), "--json"]
         if case.name == "apple-styles":
             command.append("--apple-styles")
         result = subprocess.run(command, cwd=ROOT, env=env, text=True,

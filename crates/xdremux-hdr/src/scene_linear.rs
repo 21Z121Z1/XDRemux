@@ -1,3 +1,5 @@
+use std::io::{Read, Seek, SeekFrom};
+
 use crate::{HdrError, ResolvedScale, Result};
 
 /// Tightly packed scene-linear RGB in the caller's gain-map application primaries.
@@ -257,60 +259,148 @@ pub fn fitted_even_dimensions(
 /// the encoded SDR or the gain-map codes.
 pub fn area_resize_linear_rgb(image: &SceneLinearRgb, maximum_edge: u32) -> Result<SceneLinearRgb> {
     validate_linear(image)?;
-    let (target_width, target_height) =
-        fitted_even_dimensions(image.width, image.height, maximum_edge)?;
-    if target_width == image.width && target_height == image.height {
+    let source_size = (image.width, image.height);
+    let target_size = fitted_even_dimensions(image.width, image.height, maximum_edge)?;
+    if target_size == source_size {
         return Ok(image.clone());
     }
-    let columns = area_windows(image.width, target_width);
-    let rows = area_windows(image.height, target_height);
     let pixels = image.samples.as_chunks::<3>().0;
-    let mut samples = vec![0.0_f32; target_width * target_height * 3];
-    for (row, output) in rows.iter().zip(samples.chunks_exact_mut(target_width * 3)) {
-        for (column, destination) in columns.iter().zip(output.as_chunks_mut::<3>().0) {
-            let mut accumulator = [0.0_f64; 3];
-            let mut coverage = 0.0_f64;
-            // Accumulate in source row order, with the original f64 weights.
-            for (y, &y_coverage) in row.weights.iter().enumerate() {
-                if y_coverage <= 0.0 {
-                    continue;
-                }
-                let start = (row.start + y) * image.width + column.start;
-                let end = start + column.weights.len();
-                for (pixel, &x_coverage) in pixels[start..end].iter().zip(&column.weights) {
-                    if x_coverage <= 0.0 {
-                        continue;
-                    }
-                    let weight = x_coverage * y_coverage;
-                    for (accumulated, sample) in accumulator.iter_mut().zip(pixel) {
-                        *accumulated += f64::from(*sample) * weight;
-                    }
-                    coverage += weight;
-                }
-            }
-            if coverage <= 0.0 {
-                return Err(HdrError::invalid(
-                    "scene linear resize",
-                    "destination pixel has no source coverage",
-                ));
-            }
-            for (sample, accumulated) in destination.iter_mut().zip(accumulator) {
-                let value = accumulated / coverage;
-                if !value.is_finite() {
+    resize_linear_rows(source_size, target_size, |row, columns, output| {
+        let start = row.start * image.width;
+        let end = start + row.weights.len() * image.width;
+        reduce_area_row(
+            image.width,
+            &pixels[start..end],
+            &row.weights,
+            columns,
+            output,
+            |pixel| *pixel,
+        )
+    })
+}
+
+/// Reduce a tightly packed little-endian RGBA32F raster using the same
+/// full-resolution coverage and accumulation order as the RGB slice path.
+/// Read one destination row's source footprint at a time and ignore alpha.
+pub fn area_resize_linear_rgba_le(
+    mut source: impl Read + Seek,
+    width: usize,
+    height: usize,
+    maximum_edge: u32,
+) -> Result<SceneLinearRgb> {
+    let source_size = (width, height);
+    let target_size = fitted_even_dimensions(width, height, maximum_edge)?;
+    let byte_count = width
+        .checked_mul(height)
+        .and_then(|pixels| pixels.checked_mul(16))
+        .ok_or_else(|| HdrError::invalid("scene linear resize", "RGBA byte count overflows"))?;
+    let row_bytes = byte_count / height;
+    let io_error =
+        |error: std::io::Error| HdrError::invalid("scene linear RGBA readback", error.to_string());
+    if source.seek(SeekFrom::End(0)).map_err(io_error)? != byte_count as u64 {
+        return Err(HdrError::invalid(
+            "scene linear RGBA readback",
+            "byte count differs from the raster geometry",
+        ));
+    }
+
+    let rgb = |pixel: &[u8; 16]| {
+        let components = pixel.as_chunks::<4>().0;
+        [
+            f32::from_le_bytes(components[0]),
+            f32::from_le_bytes(components[1]),
+            f32::from_le_bytes(components[2]),
+        ]
+    };
+    let mut band = Vec::new();
+    resize_linear_rows(source_size, target_size, |row, columns, output| {
+        band.resize(row.weights.len() * row_bytes, 0);
+        source
+            .seek(SeekFrom::Start((row.start * row_bytes) as u64))
+            .map_err(io_error)?;
+        source.read_exact(&mut band).map_err(io_error)?;
+        let pixels = band.as_chunks::<16>().0;
+        if target_size == source_size {
+            for (destination, pixel) in output.iter_mut().zip(pixels) {
+                *destination = rgb(pixel);
+                if destination.iter().any(|sample| !sample.is_finite()) {
                     return Err(HdrError::invalid(
-                        "scene linear resize",
-                        "resized sample is non-finite",
+                        "scene linear RGBA readback",
+                        "RGB samples must be finite",
                     ));
                 }
-                *sample = value as f32;
             }
+            return Ok(());
         }
+        reduce_area_row(width, pixels, &row.weights, columns, output, rgb)
+    })
+}
+
+fn resize_linear_rows(
+    (width, height): (usize, usize),
+    (target_width, target_height): (usize, usize),
+    mut reduce: impl FnMut(&AreaWindow, &[AreaWindow], &mut [[f32; 3]]) -> Result<()>,
+) -> Result<SceneLinearRgb> {
+    let columns = area_windows(width, target_width);
+    let rows = area_windows(height, target_height);
+    let mut samples = vec![0.0_f32; target_width * target_height * 3];
+    for (row, output) in rows.iter().zip(samples.chunks_exact_mut(target_width * 3)) {
+        reduce(row, &columns, output.as_chunks_mut::<3>().0)?;
     }
     Ok(SceneLinearRgb {
         width: target_width,
         height: target_height,
         samples,
     })
+}
+
+fn reduce_area_row<Pixel>(
+    width: usize,
+    pixels: &[Pixel],
+    row_weights: &[f64],
+    columns: &[AreaWindow],
+    output: &mut [[f32; 3]],
+    rgb: impl Fn(&Pixel) -> [f32; 3],
+) -> Result<()> {
+    for (column, destination) in columns.iter().zip(output) {
+        let mut accumulator = [0.0_f64; 3];
+        let mut coverage = 0.0_f64;
+        // Accumulate in source row order, with the original f64 weights.
+        for (y, &y_coverage) in row_weights.iter().enumerate() {
+            if y_coverage <= 0.0 {
+                continue;
+            }
+            let start = y * width + column.start;
+            let end = start + column.weights.len();
+            for (pixel, &x_coverage) in pixels[start..end].iter().zip(&column.weights) {
+                if x_coverage <= 0.0 {
+                    continue;
+                }
+                let weight = x_coverage * y_coverage;
+                for (accumulated, sample) in accumulator.iter_mut().zip(rgb(pixel)) {
+                    *accumulated += f64::from(sample) * weight;
+                }
+                coverage += weight;
+            }
+        }
+        if coverage <= 0.0 {
+            return Err(HdrError::invalid(
+                "scene linear resize",
+                "destination pixel has no source coverage",
+            ));
+        }
+        for (sample, accumulated) in destination.iter_mut().zip(accumulator) {
+            let value = accumulated / coverage;
+            if !value.is_finite() {
+                return Err(HdrError::invalid(
+                    "scene linear resize",
+                    "resized sample is non-finite",
+                ));
+            }
+            *sample = value as f32;
+        }
+    }
+    Ok(())
 }
 
 struct AreaWindow {
@@ -739,6 +829,53 @@ mod tests {
                 0xdeb90984, 0x600ac723, 0x5f8ac723, 0xe00ac723,
             ]
         );
+    }
+
+    #[test]
+    fn streamed_rgba_resize_matches_rgb_bits_and_rejects_malformed_rasters() {
+        use std::io::Cursor;
+
+        let levels = [-0.0_f32, -1e20, 1.0, 1e20, f32::MIN_POSITIVE, 1.5];
+        for (width, height, edge) in [(5, 3, 3), (2, 2, 8), (1, 1, 2), (19, 17, 6)] {
+            let image = SceneLinearRgb {
+                width,
+                height,
+                samples: (0..width * height * 3)
+                    .map(|i| levels[(i * 89 + i / 7) % levels.len()])
+                    .collect(),
+            };
+            let mut rgba = Vec::new();
+            for pixel in image.samples.as_chunks::<3>().0 {
+                for component in [pixel[0], pixel[1], pixel[2], f32::NAN] {
+                    rgba.extend_from_slice(&component.to_le_bytes());
+                }
+            }
+            let expected = area_resize_linear_rgb(&image, edge).unwrap();
+            let actual =
+                area_resize_linear_rgba_le(Cursor::new(&rgba), width, height, edge).unwrap();
+            assert_eq!(
+                (actual.width, actual.height),
+                (expected.width, expected.height)
+            );
+            assert!(actual
+                .samples
+                .iter()
+                .zip(expected.samples)
+                .all(|(a, b)| a.to_bits() == b.to_bits()));
+
+            assert!(area_resize_linear_rgba_le(
+                Cursor::new(&rgba[..rgba.len() - 1]),
+                width,
+                height,
+                edge
+            )
+            .is_err());
+            rgba.push(0);
+            assert!(area_resize_linear_rgba_le(Cursor::new(&rgba), width, height, edge).is_err());
+            rgba.pop();
+            rgba[0..4].copy_from_slice(&f32::INFINITY.to_le_bytes());
+            assert!(area_resize_linear_rgba_le(Cursor::new(&rgba), width, height, edge).is_err());
+        }
     }
 
     #[test]

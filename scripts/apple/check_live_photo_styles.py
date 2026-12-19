@@ -96,42 +96,48 @@ def compile_probe(temp):
     return probe
 
 
-def convert(options, temp, env, name, target, styled):
-    extension = ".pvt" if target == "apple-pvt" else ".heic"
+def dev_cli_for(cli):
+    candidate = Path(cli).with_name("xdremux-dev")
+    return candidate if candidate.is_file() else Path(cli)
+
+
+def convert(options, temp, env, name, fmt, styled):
+    extension = ".pvt" if fmt == "pvt" else ".heic"
     output = temp / (name + extension)
-    flags = ["--apple-styles"] if styled else []
-    run(options.cli, "convert", "--input", FIXTURE, "--motion-target", target, "--output", output, *flags, env=env)
+    flags = ["--apple", "styles"] if styled else []
+    run(options.cli, "convert", FIXTURE, "--motion-format", fmt, "-o", output, *flags, env=env)
     cover = output / (name + ".heic") if extension == ".pvt" else output
-    report = json.loads(run(options.cli, "validate", "--json", cover, env=env))
-    require(report["valid"] and report["kind"] == "live-photo", f"{target} did not validate as a Live Photo")
+    report = json.loads(run(dev_cli_for(options.cli), "validate", "--json", cover, env=env))
+    require(report["valid"] and report["kind"] == "live-photo", f"{fmt} did not validate as a Live Photo")
     return cover, cover.with_suffix(".mov")
 
 
-def batch_styled(options, temp, env, target):
-    args = (options.cli, "batch", "--input", FIXTURE, "--output-dir", temp / f"batch-{target}",
-            "--motion-target", target, "--json")
+def batch_styled(options, temp, env, fmt):
+    dev_cli = dev_cli_for(options.cli)
+    args = (options.cli, "convert", FIXTURE, "-o", temp / f"batch-{fmt}",
+            "--motion-format", fmt, "--json")
     plain = json.loads(run(*args, env=env))["successes"][0]
-    styled = json.loads(run(*args, "--apple-styles", "--resume", env=env))["successes"][0]
+    styled = json.loads(run(*args, "--apple", "styles", "--resume", env=env))["successes"][0]
     plain_paths = [Path(path).resolve(strict=True) for path in plain["outputs"]]
     styled_paths = [Path(path).resolve(strict=True) for path in styled["outputs"]]
     require(styled["status"] == "converted" and styled_paths != plain_paths,
             "plain Live Photo provenance authorized a batch Styles request")
-    resumed = json.loads(run(*args, "--apple-styles", "--resume", env=env))["successes"][0]
+    resumed = json.loads(run(*args, "--apple", "styles", "--resume", env=env))["successes"][0]
     resumed_paths = [Path(path).resolve(strict=True) for path in resumed["outputs"]]
     require(resumed["status"] == "skipped-existing" and resumed_paths == styled_paths,
             "batch Styles resume did not reuse its own validated output")
 
     output = Path(styled["outputs"][0])
-    cover = output / (output.stem + ".heic") if target == "apple-pvt" else output
-    report = json.loads(run(options.cli, "validate", "--json", output, env=env))
+    cover = output / (output.stem + ".heic") if fmt == "pvt" else output
+    report = json.loads(run(dev_cli, "validate", "--json", output, env=env))
     require(report["valid"] and report["kind"] == "live-photo", "batch returned invalid Styles output")
-    if target == "apple-pvt":
+    if fmt == "pvt":
         child = output / "unwanted"
-        rejected = subprocess.run([options.cli, "hdr-look", cover, "--output-dir", child],
+        rejected = subprocess.run([options.cli, "hdr-look", cover, "-o", child],
                                   env=env, capture_output=True, timeout=30)
         require(rejected.returncode != 0 and not child.exists(),
                 "HDR Look allowed an output directory inside an existing PVT")
-        after = json.loads(run(options.cli, "validate", "--json", output, env=env))
+        after = json.loads(run(dev_cli, "validate", "--json", output, env=env))
         require(after["valid"], "HDR Look changed the existing package")
     return cover, cover.with_suffix(".mov")
 
@@ -139,10 +145,10 @@ def batch_styled(options, temp, env, target):
 def check(options, temp):
     probe = compile_probe(temp)
     env = dict(os.environ, XDREMUX_APPLE_ADAPTER=str(options.adapter))
-    _, unstyled_path = convert(options, temp, env, "base", "apple-pair", False)
-    cover, movie_path = convert(options, temp, env, "styled", "apple-pvt", True)
-    _, pair_path = convert(options, temp, env, "pair", "apple-pair", True)
-    batch_results = [batch_styled(options, temp, env, target) for target in ("apple-pair", "apple-pvt")]
+    _, unstyled_path = convert(options, temp, env, "base", "pair", False)
+    cover, movie_path = convert(options, temp, env, "styled", "pvt", True)
+    _, pair_path = convert(options, temp, env, "pair", "pair", True)
+    batch_results = [batch_styled(options, temp, env, fmt) for fmt in ("pair", "pvt")]
     base = probe_movie(options.ffprobe, unstyled_path)
     movie = probe_movie(options.ffprobe, movie_path)
     pair = probe_movie(options.ffprobe, pair_path)

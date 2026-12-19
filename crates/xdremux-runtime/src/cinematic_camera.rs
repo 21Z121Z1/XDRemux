@@ -1,27 +1,23 @@
 //! Process and file boundary for Rust-owned Cinematic camera selection.
 
+use crate::tool_process::{run_tool, MAX_JSON};
 use crate::{CinematicFocalLength, Result, RuntimeError};
 use std::fs::File;
 use std::io::Read;
-use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 use xdremux_engine::{
-    resolve_recorded_cinematic_focal_length, CinematicCameraEstimate, CinematicCameraEstimator,
-    CinematicCameraIntrinsics, CinematicCameraSample, CinematicCameraSummary,
+    resolve_recorded_cinematic_focal_length, CinematicCameraEstimate, CinematicCameraSummary,
 };
-
-const MAX_JSON: usize = 1_048_576;
-const MAX_DIAGNOSTICS: usize = 65_536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CinematicFocalLengthSource {
     Explicit,
     RecordedMetadata,
     GeoCalib,
-    DepthPro2,
     CameraEstimate,
 }
 
@@ -31,7 +27,6 @@ impl CinematicFocalLengthSource {
             Self::Explicit => "explicit",
             Self::RecordedMetadata => "recorded-metadata",
             Self::GeoCalib => "geocalib",
-            Self::DepthPro2 => "depthpro2",
             Self::CameraEstimate => "camera-estimate",
         }
     }
@@ -85,141 +80,18 @@ pub(crate) fn resolve(
                 });
             }
             let estimate = staging.join("camera.json");
-            if std::env::var_os("XDREMUX_DEPTHPRO2").is_some() {
-                run_tool(
-                    Command::new(tool_path(adapter, "XDREMUX_DEPTHPRO2", "xdremux-depthpro2"))
-                        .arg("--input")
-                        .arg(input)
-                        .arg("--output")
-                        .arg(&estimate),
-                    "Cinematic Depth Pro 2 FOV",
-                    Duration::from_secs(600),
-                )?;
-                return read_estimate(
-                    &estimate,
-                    source_hash,
-                    CinematicFocalLengthSource::DepthPro2,
-                );
-            }
-            let geocalib = tool_path(adapter, "XDREMUX_GEOCALIB", "xdremux-geocalib");
-            let estimate_geocalib = || {
-                run_tool(
-                    Command::new(&geocalib)
-                        .arg("--input")
-                        .arg(input)
-                        .arg("--output")
-                        .arg(&estimate),
-                    "Cinematic GeoCalib (install xdremux-geocalib beside xdremux or set XDREMUX_GEOCALIB)",
-                    Duration::from_secs(600),
-                )?;
-                read_estimate(&estimate, source_hash, CinematicFocalLengthSource::GeoCalib)
-            };
-            if std::env::var_os("XDREMUX_GEOCALIB").is_some()
-                || geocalib.is_file()
-                || std::env::var_os("PATH").is_some_and(|path| {
-                    std::env::split_paths(&path).any(|directory| {
-                        directory.join(&geocalib).metadata().is_ok_and(|metadata| {
-                            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-                        })
-                    })
-                })
-            {
-                return estimate_geocalib();
-            }
-            if sibling_exists(adapter, "xdremux-depthpro2") {
-                run_tool(
-                    Command::new(tool_path(adapter, "XDREMUX_DEPTHPRO2", "xdremux-depthpro2"))
-                        .arg("--input")
-                        .arg(input)
-                        .arg("--output")
-                        .arg(&estimate),
-                    "Cinematic Depth Pro 2 FOV",
-                    Duration::from_secs(600),
-                )?;
-                return read_estimate(
-                    &estimate,
-                    source_hash,
-                    CinematicFocalLengthSource::DepthPro2,
-                );
-            }
-            if depthpro2_fov_model_installed() {
-                let facts = crate::apple_adapter::AppleAdapterClient::new(adapter.to_path_buf())
-                    .depthpro2_camera_estimate(input, Some(5))?;
-                let camera_estimate = CinematicCameraEstimate {
-                    schema_version: 1,
-                    source_sha256: source_hash.to_owned(),
-                    estimator: CinematicCameraEstimator {
-                        name: facts.estimator_name,
-                        revision: facts.revision,
-                        weights_sha256: facts.weights_sha256,
-                    },
-                    samples: facts
-                        .samples
-                        .into_iter()
-                        .map(|sample| CinematicCameraSample {
-                            time_seconds: sample.time_seconds,
-                            intrinsics: CinematicCameraIntrinsics {
-                                image_size: sample.image_size,
-                                focal_length_pixels: sample.focal_length_pixels,
-                                principal_point_pixels: sample.principal_point_pixels,
-                                focal_uncertainty_pixels: sample.focal_uncertainty_pixels,
-                            },
-                        })
-                        .collect(),
-                    shared_intrinsics: facts.shared_intrinsics.map(|shared| {
-                        CinematicCameraIntrinsics {
-                            image_size: shared.image_size,
-                            focal_length_pixels: shared.focal_length_pixels,
-                            principal_point_pixels: shared.principal_point_pixels,
-                            focal_uncertainty_pixels: shared.focal_uncertainty_pixels,
-                        }
-                    }),
-                };
-                let encoded = serde_json::to_vec(&camera_estimate).map_err(|error| {
-                    RuntimeError::external("Cinematic Depth Pro 2 FOV encoding", error)
-                })?;
-                std::fs::write(&estimate, encoded).map_err(|error| {
-                    RuntimeError::external("Cinematic Depth Pro 2 FOV staging", error)
-                })?;
-                return read_estimate(
-                    &estimate,
-                    source_hash,
-                    CinematicFocalLengthSource::DepthPro2,
-                );
-            }
-            estimate_geocalib()
+            run_tool(
+                Command::new(tool_path(adapter, "XDREMUX_GEOCALIB", "xdremux-geocalib"))
+                    .arg("--input")
+                    .arg(input)
+                    .arg("--output")
+                    .arg(&estimate),
+                "Cinematic GeoCalib (install xdremux-geocalib beside xdremux or set XDREMUX_GEOCALIB)",
+                Duration::from_secs(600),
+            )?;
+            read_estimate(&estimate, source_hash, CinematicFocalLengthSource::GeoCalib)
         }
     }
-}
-
-fn sibling_exists(adapter: &Path, name: &str) -> bool {
-    adapter
-        .parent()
-        .is_some_and(|parent| parent.join(name).exists())
-}
-
-fn depthpro2_fov_model_installed() -> bool {
-    let models_dir = if let Some(override_dir) = std::env::var_os("XDREMUX_MODEL_DIR") {
-        PathBuf::from(override_dir)
-    } else if let Some(home) = std::env::var_os("HOME") {
-        PathBuf::from(home)
-            .join("Library")
-            .join("Application Support")
-            .join("XDRemux")
-            .join("Models")
-    } else {
-        return false;
-    };
-    let licensed = std::env::var_os("XDREMUX_ACCEPT_APPLE_AMLR_LICENSE")
-        .is_some_and(|value| value == "1")
-        || models_dir
-            .join(".apple-amlr-license-accepted.json")
-            .is_file();
-    licensed
-        && models_dir
-            .join("depthpro2-fov_512x896.mlpackage")
-            .join("Manifest.json")
-            .is_file()
 }
 
 fn tool_path(adapter: &Path, variable: &str, name: &str) -> PathBuf {
@@ -354,94 +226,6 @@ fn read_estimate(
         estimate: Some(summary),
         source,
     })
-}
-
-struct ToolProcess(Child);
-
-impl Drop for ToolProcess {
-    fn drop(&mut self) {
-        // Also stop FFmpeg or any other descendants holding the pipes open.
-        if let Some(pid) = rustix::process::Pid::from_raw(self.0.id() as i32) {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn read_pipe(
-    pipe: impl Read + Send + 'static,
-    limit: usize,
-) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = pipe
-            .take(limit as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes);
-        let _ = sender.send(result);
-    });
-    receiver
-}
-
-fn run_tool(command: &mut Command, context: &'static str, timeout: Duration) -> Result<Vec<u8>> {
-    let mut child = ToolProcess(
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()
-            .map_err(|error| RuntimeError::external(context, error))?,
-    );
-    let stdout = read_pipe(child.0.stdout.take().expect("piped stdout"), MAX_JSON);
-    let stderr = read_pipe(
-        child.0.stderr.take().expect("piped stderr"),
-        MAX_DIAGNOSTICS,
-    );
-    let started = Instant::now();
-    let mut output = None;
-    let mut diagnostics = None;
-    let mut status = None;
-    loop {
-        for (receiver, destination, limit) in [
-            (&stdout, &mut output, MAX_JSON),
-            (&stderr, &mut diagnostics, MAX_DIAGNOSTICS),
-        ] {
-            if destination.is_none() {
-                if let Ok(result) = receiver.try_recv() {
-                    let bytes = result.map_err(|error| RuntimeError::external(context, error))?;
-                    if bytes.len() > limit {
-                        return Err(RuntimeError::new(
-                            context,
-                            "helper output exceeded its byte limit",
-                        ));
-                    }
-                    *destination = Some(bytes);
-                }
-            }
-        }
-        if status.is_none() {
-            status = child
-                .0
-                .try_wait()
-                .map_err(|error| RuntimeError::external(context, error))?;
-        }
-        if let (Some(status), Some(output), Some(diagnostics)) = (&status, &output, &diagnostics) {
-            if !status.success() {
-                return Err(RuntimeError::new(
-                    context,
-                    format!("helper {status}: {}", String::from_utf8_lossy(diagnostics)),
-                ));
-            }
-            return Ok(output.clone());
-        }
-        if started.elapsed() >= timeout {
-            return Err(RuntimeError::new(context, "helper timed out"));
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
 }
 
 #[cfg(test)]

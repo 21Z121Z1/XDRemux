@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -29,6 +30,7 @@ private struct AdapterRequest: Decodable {
     let makerAppleIntegerDictionaries: [String: [String: Int64]]?
     let edgePreserveUpsample: EdgePreserveUpsampleRequest?
     let renderL8: RenderL8Request?
+    let portraitCarrierPath: String?
     let metadataSourcePath: String?
     let lossyQuality: Double?
     let primaryMetadataXMPPath: String?
@@ -36,7 +38,6 @@ private struct AdapterRequest: Decodable {
     let cinematicEnvelope: CinematicEnvelopeRequest?
     let texture: TexturePrimitiveRequest?
     let systemHeifHdr: SystemHeifHdrRequest?
-    let depthPro2Disparity: DepthPro2DisparityRequest?
     let depthPro2Camera: DepthPro2CameraRequest?
 
     enum CodingKeys: String, CodingKey {
@@ -50,6 +51,7 @@ private struct AdapterRequest: Decodable {
         case makerAppleIntegerDictionaries = "maker_apple_integer_dictionaries"
         case edgePreserveUpsample = "edge_preserve_upsample"
         case renderL8 = "render_l8"
+        case portraitCarrierPath = "portrait_carrier_path"
         case metadataSourcePath = "metadata_source_path"
         case lossyQuality = "lossy_quality"
         case primaryMetadataXMPPath = "primary_metadata_xmp_path"
@@ -57,7 +59,6 @@ private struct AdapterRequest: Decodable {
         case cinematicEnvelope = "cinematic_envelope"
         case texture
         case systemHeifHdr = "system_heif_hdr"
-        case depthPro2Disparity = "depthpro2_disparity"
         case depthPro2Camera = "depthpro2_camera"
     }
 }
@@ -270,7 +271,6 @@ private struct AdapterResponse: Encodable {
     let sceneClassification: VisionSceneClassificationFacts?
     let cinematicEnvelope: CinematicEnvelopeFacts?
     let systemHeifHdr: SystemHeifHdrFacts?
-    let depthPro2Disparity: DepthPro2DisparityFacts?
     let depthPro2Camera: DepthPro2CameraEstimateFacts?
 
     init(
@@ -286,7 +286,6 @@ private struct AdapterResponse: Encodable {
         sceneClassification: VisionSceneClassificationFacts? = nil,
         cinematicEnvelope: CinematicEnvelopeFacts? = nil,
         systemHeifHdr: SystemHeifHdrFacts? = nil,
-        depthPro2Disparity: DepthPro2DisparityFacts? = nil,
         depthPro2Camera: DepthPro2CameraEstimateFacts? = nil
     ) {
         self.schemaVersion = schemaVersion
@@ -301,7 +300,6 @@ private struct AdapterResponse: Encodable {
         self.sceneClassification = sceneClassification
         self.cinematicEnvelope = cinematicEnvelope
         self.systemHeifHdr = systemHeifHdr
-        self.depthPro2Disparity = depthPro2Disparity
         self.depthPro2Camera = depthPro2Camera
     }
 
@@ -318,7 +316,6 @@ private struct AdapterResponse: Encodable {
         case sceneClassification = "scene_classification"
         case cinematicEnvelope = "cinematic_envelope"
         case systemHeifHdr = "system_heif_hdr"
-        case depthPro2Disparity = "depthpro2_disparity"
         case depthPro2Camera = "depthpro2_camera"
     }
 }
@@ -580,7 +577,8 @@ private func imageIOWriteAuxiliary(
     inputPath: String,
     outputPath: String,
     payloads: [AuxiliaryPayloadRequest],
-    makerAppleIntegerDictionaries: [String: [String: Int64]]
+    makerAppleIntegerDictionaries: [String: [String: Int64]],
+    heicQuality: Double?
 ) throws {
     guard !payloads.isEmpty else {
         fail("imageio-write-auxiliary requires at least one auxiliary payload")
@@ -591,7 +589,7 @@ private func imageIOWriteAuxiliary(
           let sourceType = CGImageSourceGetType(source),
           let destination = CGImageDestinationCreateWithURL(
               outputURL as CFURL,
-              sourceType,
+              heicQuality == nil ? sourceType : UTType.heic.identifier as CFString,
               1,
               nil
           ) else {
@@ -599,8 +597,19 @@ private func imageIOWriteAuxiliary(
     }
 
     var imageOptions: [CFString: Any] = [
-        kCGImageDestinationPreserveGainMap: true,
+        kCGImageDestinationPreserveGainMap: heicQuality == nil,
     ]
+    if let quality = heicQuality {
+        guard (0.0...1.0).contains(quality) else { fail("invalid HEIC quality") }
+        imageOptions[kCGImageDestinationLossyCompressionQuality] = quality
+        // The JPEG ICC describes the wide-gamut pixels even when Exif also claims sRGB.
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        imageOptions[kCGImagePropertyOrientation] = properties?[kCGImagePropertyOrientation]
+        imageOptions[kCGImagePropertyTIFFDictionary] = properties?[kCGImagePropertyTIFFDictionary]
+        var exif = properties?[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
+        exif[kCGImagePropertyExifColorSpace] = 65535
+        imageOptions[kCGImagePropertyExifDictionary] = exif
+    }
     if !makerAppleIntegerDictionaries.isEmpty {
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
         var maker: [String: Any] = [:]
@@ -657,7 +666,7 @@ private func imageIOEncodeSourceImage(
     inputPath: String,
     outputPath: String,
     lossyQuality: Double
-) throws {
+) {
     guard lossyQuality.isFinite, (0.0...1.0).contains(lossyQuality) else {
         fail("imageio-encode-source-image requires lossy_quality from 0 through 1")
     }
@@ -777,7 +786,8 @@ private func encodedResponse(for input: Data) throws -> Data {
         fail("XDRemux Apple adapter requires arm64 and macOS 27 or newer", status: 1)
     }
 
-    if ["styles-decode-reverse", "styles-decode-deltm", "styles-encode-linear", "styles-readback", "styles-decode-matte", "styles-decode-linear-thumbnail", "live-styles-decode", "live-hlg-readback"].contains(request.operation) {
+    if ["styles-decode-reverse", "styles-decode-deltm", "styles-encode-linear", "styles-readback", "styles-decode-matte", "styles-decode-linear-thumbnail", "live-styles-decode", "live-hlg-readback",
+        "styles-raw9", "styles-learn", "styles-delta", "styles-thumbnail-codes"].contains(request.operation) {
         let object = try JSONSerialization.jsonObject(with: input) as! [String: Any]
         var nativeError: NSError?
         guard let result = XDStylesPerform(object, &nativeError) else {
@@ -958,6 +968,24 @@ private func encodedResponse(for input: Data) throws -> Data {
               let roles = request.roles, !roles.isEmpty else {
             fail("vision-semantic-mattes requires input_path, output_path, and roles")
         }
+        let carrierWork = DispatchGroup()
+        if let carrierPath = request.portraitCarrierPath {
+            guard !carrierPath.isEmpty, let quality = request.lossyQuality else {
+                fail("portrait_carrier_path requires an output path and lossy_quality")
+            }
+            // The source JPEG is immutable. ImageIO creates its own source
+            // and destination while Vision reads the same photo.
+            DispatchQueue.global(qos: .userInitiated).async(group: carrierWork) {
+                autoreleasepool {
+                    imageIOEncodeSourceImage(
+                        inputPath: inputPath,
+                        outputPath: carrierPath,
+                        lossyQuality: quality
+                    )
+                }
+            }
+        }
+        defer { carrierWork.wait() }
         response = AdapterResponse(
             schemaVersion: schemaVersion,
             capabilities: nil,
@@ -1043,7 +1071,8 @@ private func encodedResponse(for input: Data) throws -> Data {
             inputPath: inputPath,
             outputPath: outputPath,
             payloads: payloads,
-            makerAppleIntegerDictionaries: request.makerAppleIntegerDictionaries ?? [:]
+            makerAppleIntegerDictionaries: request.makerAppleIntegerDictionaries ?? [:],
+            heicQuality: request.lossyQuality
         )
         response = AdapterResponse(
             schemaVersion: schemaVersion,
@@ -1059,7 +1088,7 @@ private func encodedResponse(for input: Data) throws -> Data {
               let lossyQuality = request.lossyQuality else {
             fail("imageio-encode-source-image requires input_path, output_path, and lossy_quality")
         }
-        try imageIOEncodeSourceImage(
+        imageIOEncodeSourceImage(
             inputPath: inputPath,
             outputPath: outputPath,
             lossyQuality: lossyQuality
@@ -1170,28 +1199,9 @@ private func encodedResponse(for input: Data) throws -> Data {
             imageProperties: nil,
             semanticMasks: nil
         )
-    case "depthpro2-disparity":
-        guard let inputPath = request.inputPath, !inputPath.isEmpty,
-              let outputPath = request.outputPath, !outputPath.isEmpty,
-              let configuration = request.depthPro2Disparity else {
-            fail("depthpro2-disparity requires input_path, output_path, and depthpro2_disparity")
-        }
-        response = AdapterResponse(
-            schemaVersion: schemaVersion,
-            capabilities: nil,
-            auxiliary: nil,
-            gainMap: nil,
-            imageProperties: nil,
-            semanticMasks: nil,
-            depthPro2Disparity: try runDepthPro2Disparity(
-                inputPath: inputPath,
-                outputPath: outputPath,
-                configuration: configuration
-            )
-        )
-    case "depthpro2-camera-estimate":
+    case "depthpro2-fov-observations":
         guard let inputPath = request.inputPath, !inputPath.isEmpty else {
-            fail("depthpro2-camera-estimate requires input_path")
+            fail("depthpro2-fov-observations requires input_path")
         }
         response = AdapterResponse(
             schemaVersion: schemaVersion,

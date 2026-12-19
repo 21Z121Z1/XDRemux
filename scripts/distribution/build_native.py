@@ -2,26 +2,18 @@
 """Build pinned macOS HEVC dependencies. This is build tooling, not product policy."""
 from __future__ import annotations
 import argparse
-import hashlib
-import json
 import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
-import tarfile
-from urllib.parse import urlsplit
 
 if __package__:
+    from .common import MANIFEST, download_and_extract_sources, run_logged as run, verify_heif_cmake_invariants
     from .macos import MINIMUM_MACOS, PRODUCT_ARCH, require_native_host
 else:
+    from common import MANIFEST, download_and_extract_sources, run_logged as run, verify_heif_cmake_invariants
     from macos import MINIMUM_MACOS, PRODUCT_ARCH, require_native_host
 
-MANIFEST = Path(__file__).with_name("native-dependencies.json")
-
-def run(*args: object, **kwargs: object) -> None:
-    print("+", " ".join(str(arg) for arg in args), flush=True)
-    subprocess.run([str(arg) for arg in args], check=True, **kwargs)
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -33,40 +25,8 @@ def main() -> None:
     except ValueError as error:
         parser.error(str(error))
     work = args.work.resolve()
-    if work.exists():
-        raise SystemExit(f"Refusing to reuse a possibly contaminated native build: {work}")
-    work.mkdir(parents=True)
+    download_and_extract_sources(work)
     prefix = work / "prefix"
-    sources = work / "sources"
-    sources.mkdir()
-    packages = json.loads(MANIFEST.read_text())["packages"]
-    for name, package in packages.items():
-        archive = sources / Path(urlsplit(package["url"]).path).name
-        run("curl", "--fail", "--location", "--retry", 3, "--proto", "=https", "--tlsv1.2", package["url"], "--output", archive)
-        if hashlib.sha256(archive.read_bytes()).hexdigest() != package["sha256"]:
-            raise SystemExit(f"Source checksum mismatch: {name}")
-        extracted = work / "src" / name
-        extracted.mkdir(parents=True)
-        # Verify even pinned archives before stripping their release directory.
-        with tarfile.open(archive) as tar:
-            for member in tar.getmembers():
-                path = Path(member.name)
-                if path.is_absolute() or ".." in path.parts or member.issym() or member.islnk():
-                    raise SystemExit(f"Unsafe source archive member: {member.name}")
-                if len(path.parts) < 2:
-                    continue
-                destination = extracted.joinpath(*path.parts[1:])
-                if member.isdir():
-                    destination.mkdir(parents=True, exist_ok=True)
-                elif member.isfile():
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    stream = tar.extractfile(member)
-                    assert stream is not None
-                    with stream, destination.open("wb") as output:
-                        shutil.copyfileobj(stream, output)
-                    destination.chmod(member.mode & 0o777)
-                else:
-                    raise SystemExit(f"Unsupported source archive member: {member.name}")
     common = [
         "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_INSTALL_PREFIX={prefix}",
         "-DCMAKE_INSTALL_LIBDIR=lib", f"-DCMAKE_OSX_ARCHITECTURES={args.arch}",
@@ -117,10 +77,7 @@ def main() -> None:
         "-DBUILD_DOCUMENTATION=OFF", "-DBUILD_DEVELOPMENT_TOOLS=OFF",
     ])
     run("cmake", "--install", heif_build)
-    cache = (heif_build / "CMakeCache.txt").read_text()
-    for required in ("ENABLE_PLUGIN_LOADING:BOOL=OFF", "WITH_LIBDE265:BOOL=ON", "WITH_X265:BOOL=ON", "WITH_LIBSHARPYUV:BOOL=ON", "WITH_LIBDE265_PLUGIN:BOOL=OFF", "WITH_X265_PLUGIN:BOOL=OFF"):
-        if required not in cache:
-            raise SystemExit(f"Missing codec build invariant: {required}")
+    verify_heif_cmake_invariants(heif_build / "CMakeCache.txt")
     shutil.copy2(MANIFEST, work / "native-dependencies.json")
     print(f"native-prefix={prefix}", flush=True)
 

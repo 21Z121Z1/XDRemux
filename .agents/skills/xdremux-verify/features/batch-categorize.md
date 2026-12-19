@@ -12,11 +12,11 @@ Check the behavior changed by the task:
 
 ## Use the public entry points
 
-For batch conversion, use `xdremux batch --input INPUT --output-dir NEW_DIRECTORY --jobs 1 --json`.
+For multi-file or directory conversion, use `xdremux convert INPUT -o NEW_DIRECTORY -j 1 --json`.
 
-For a classification plan, use `xdremux categorize --input INPUT --output-dir NEW_DIRECTORY --dry-run --json`.
+For a classification plan, use `xdremux categorize INPUT -o NEW_DIRECTORY --dry-run --json`.
 
-The options `--input-dir`, `--recursive`, `--resume`, and `--skip-existing` select distinct behavior. Exercise the options affected by the change.
+The options `-r/--recursive`, `--resume`, and `--categorize` select distinct behavior. Exercise the options affected by the change.
 
 ## Run the checks
 

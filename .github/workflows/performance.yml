@@ -125,7 +125,7 @@ jobs:
       - name: Build optimized Rust product
         shell: bash
         run: |
-          targets=(-p xdremux-cli --bin xdremux --example performance_numeric --example performance_measure)
+          targets=(-p xdremux-cli --bin xdremux --bin xdremux-dev --example performance_numeric --example performance_measure)
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             targets=(--workspace --all-targets)
           fi

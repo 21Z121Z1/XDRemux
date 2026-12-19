@@ -4,6 +4,7 @@ set -euo pipefail
 fixture_root="${1:-fixtures}"
 output_root="${2:-artifacts/live-photo-device-validation}"
 cli="${XDREMUX_CLI:-target/debug/xdremux}"
+dev_cli="${XDREMUX_DEV_CLI:-$(dirname "$cli")/xdremux-dev}"
 
 if [[ -e "$output_root" ]] && [[ -n "$(find "$output_root" -mindepth 1 -print -quit 2>/dev/null)" ]]; then
   echo "refusing to overwrite a non-empty device-validation directory: $output_root" >&2
@@ -11,7 +12,7 @@ if [[ -e "$output_root" ]] && [[ -n "$(find "$output_root" -mindepth 1 -print -q
 fi
 mkdir -p "$output_root"
 
-if [[ ! -x "$cli" ]]; then
+if [[ ! -x "$cli" || ! -x "$dev_cli" ]]; then
   cargo build --locked -q -p xdremux-cli
 fi
 if [[ ! -x "$cli" ]]; then
@@ -52,9 +53,9 @@ for entry in "${cases[@]}"; do
   output_mov="$case_dir/$stem.mov"
   before_sha="$(shasum -a 256 "$source" | awk '{print $1}')"
 
-  "$cli" convert --input "$source" --output "$output_heic" >"$case_dir/conversion.log" 2>&1
-  "$cli" validate "$output_heic" >"$case_dir/still-validation.txt"
-  "$cli" validate "$output_mov" >"$case_dir/movie-validation.txt"
+  "$cli" convert "$source" -o "$output_heic" >"$case_dir/conversion.log" 2>&1
+  "$dev_cli" validate "$output_heic" >"$case_dir/still-validation.txt"
+  "$dev_cli" validate "$output_mov" >"$case_dir/movie-validation.txt"
   after_sha="$(shasum -a 256 "$source" | awk '{print $1}')"
   if [[ "$before_sha" != "$after_sha" ]]; then
     echo "Rust conversion modified its source fixture: $source" >&2

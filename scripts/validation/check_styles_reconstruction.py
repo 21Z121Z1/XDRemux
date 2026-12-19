@@ -118,7 +118,10 @@ def main():
     sources = json.loads(args.inputs_json.read_text())
     before = {path:digest(path) for path in sources}
     env = dict(os.environ, XDREMUX_APPLE_ADAPTER=str(args.adapter.resolve()))
-    cmd = [str(args.cli.resolve()),'reconstruct-styles','--output-dir',str(args.output_dir/'photos'),'--max-edge','1024']
+    dev_cli = args.cli.resolve()
+    if dev_cli.name == 'xdremux' and dev_cli.with_name('xdremux-dev').is_file():
+        dev_cli = dev_cli.with_name('xdremux-dev')
+    cmd = [str(dev_cli),'reconstruct-styles','--output-dir',str(args.output_dir/'photos'),'--max-edge','1024']
     for source in sources: cmd += ['--input',source]
     result = invoke(cmd,env=env,timeout=900)
     assert result['failures']==0 and len(result['results'])==len(sources)
@@ -139,11 +142,11 @@ def main():
     assert {1,3,6}.issubset(orientations),orientations
     # No-overwrite check through the public command, including the manifest.
     first = sources[0]; bundle = bundles[Path(first).stem]; saved = digest(bundle/'report.json')
-    again = subprocess.run([str(args.cli),'reconstruct-styles','--input',first,'--output-dir',str(args.output_dir/'photos'),'--max-edge','1024'],env=env,capture_output=True,text=True,timeout=30)
+    again = subprocess.run([str(dev_cli),'reconstruct-styles','--input',first,'--output-dir',str(args.output_dir/'photos'),'--max-edge','1024'],env=env,capture_output=True,text=True,timeout=30)
     assert again.returncode==1 and digest(bundle/'report.json')==saved
     # Missing resources must fail without publishing a bundle.
     invalid = args.output_dir/'invalid.heic'; invalid.write_bytes(b'not a HEIF')
-    bad = subprocess.run([str(args.cli),'reconstruct-styles','--input',str(invalid),'--output-dir',str(args.output_dir/'rejected')],env=env,capture_output=True,text=True,timeout=30)
+    bad = subprocess.run([str(dev_cli),'reconstruct-styles','--input',str(invalid),'--output-dir',str(args.output_dir/'rejected')],env=env,capture_output=True,text=True,timeout=30)
     assert bad.returncode==1 and not (args.output_dir/'rejected/invalid.reconstructed').exists()
     # Reject unknown metadata BEFORE calling native reverse selectors or opening aux images.
     d = args.output_dir/'unknown-version';d.mkdir()

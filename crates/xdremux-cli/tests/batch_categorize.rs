@@ -58,13 +58,12 @@ fn batch_categorize_projects_final_outputs_before_conversion() {
     fs::copy(motion_photo_fixture(), input.join("live.jpg")).unwrap();
 
     let arguments = vec![
-        OsString::from("batch"),
-        OsString::from("--input-dir"),
+        OsString::from("convert"),
         input.as_os_str().to_owned(),
-        OsString::from("--output-dir"),
+        OsString::from("-o"),
         output.as_os_str().to_owned(),
         OsString::from("--categorize"),
-        OsString::from("--jobs"),
+        OsString::from("-j"),
         OsString::from("2"),
         OsString::from("--json"),
     ];

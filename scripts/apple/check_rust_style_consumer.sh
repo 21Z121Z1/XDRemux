@@ -15,7 +15,9 @@ test -x "$adapter"
 
 cargo build --locked -p xdremux-cli
 cli="$repo_root/target/debug/xdremux"
+dev_cli="$repo_root/target/debug/xdremux-dev"
 test -x "$cli"
+test -x "$dev_cli"
 
 test_root="$(mktemp -d "${TMPDIR:-/tmp}/xdremux-rust-style-consumer.XXXXXX")"
 trap 'rm -rf "$test_root"' EXIT
@@ -87,20 +89,20 @@ batch_output_dir="$test_root/batch"
 batch_output="$batch_output_dir/uhdr-portrait-01.xdremux.heic"
 
 XDREMUX_APPLE_ADAPTER="$adapter" \
-  "$cli" convert --input "$fixture" --output "$output" --apple-styles
+  "$cli" convert "$fixture" -o "$output" --apple styles
 test -s "$output"
 
 mkdir -p "$batch_output_dir"
 XDREMUX_APPLE_ADAPTER="$adapter" \
-  "$cli" batch --input "$fixture" --output-dir "$batch_output_dir" \
-  --apple-styles --jobs 2 --json > "$test_root/batch.json"
+  "$cli" convert "$fixture" -o "$batch_output_dir" \
+  --apple styles -j 2 --json > "$test_root/batch.json"
 test -s "$batch_output"
 
 # The canonical Rust validator checks the ISO Gain Map graph and publication
 # shape. It is intentionally kept separate from the Apple consumer facts
 # below.
-"$cli" validate "$output" >/dev/null
-"$cli" validate "$batch_output" >/dev/null
+"$dev_cli" validate "$output" >/dev/null
+"$dev_cli" validate "$batch_output" >/dev/null
 
 python3 - "$adapter" "$output" "$batch_output" <<'PY'
 import json
@@ -246,9 +248,9 @@ if [[ -n "${XDREMUX_STYLES_ACCEPTANCE_DIR:-}" ]]; then
   target="$acceptance/uhdr-master-v2-01-apple-styles-v15.heic"
   test ! -e "$target"
   XDREMUX_APPLE_ADAPTER="$adapter" \
-    "$cli" convert --input "$master" --output "$target" --apple-styles
+    "$cli" convert "$master" -o "$target" --apple styles
   test -s "$target"
-  XDREMUX_APPLE_ADAPTER="$adapter" "$cli" validate "$target" --apple-styles >/dev/null
+  XDREMUX_APPLE_ADAPTER="$adapter" "$dev_cli" validate "$target" --apple-styles >/dev/null
 
   inspection="$test_root/master-inspect.json"
   python3 scripts/diagnostics/inspect_oppo_heif.py "$target" --json > "$inspection"

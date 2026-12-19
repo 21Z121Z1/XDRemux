@@ -744,11 +744,12 @@ def main():
         motion = work / 'synthetic-motion.jpg'
         motion.write_bytes(wrap_motion_photo((work / 'synthetic.jpg').read_bytes(), (work / 'synthetic.mp4').read_bytes()))
         report['synthetic_input_sha256'] = sha(motion)
-        run('cli-inspect', [args.cli, 'inspect', motion, '--json'])
+        dev_cli = args.cli.resolve().with_name('xdremux-dev')
+        run('cli-inspect', [dev_cli, 'inspect', motion, '--json'])
         package = work / 'capture.pvt'
-        run('cli-convert-pvt', [args.cli, 'convert', '--input', motion, '--output', package, '--live-photo-output', 'pvt'], timeout=120)
+        run('cli-convert-pvt', [args.cli, 'convert', motion, '-o', package, '--motion-format', 'pvt'], timeout=120)
         report['package_sha256_before_import'] = {path.name: sha(path) for path in package.iterdir()}
-        validation = json.loads(run('cli-validate-pvt', [args.cli, 'validate', package, '--json']).stdout)
+        validation = json.loads(run('cli-validate-pvt', [dev_cli, 'validate', package, '--json']).stdout)
         if not validation.get('valid') or validation.get('kind') != 'live-photo':
             raise Blocked('current CLI PVT validation failed')
         pair = validation['details']['value']
@@ -886,7 +887,7 @@ def main():
         checked.mkdir()
         shutil.copy2(work / 'readback' / photo['exported_name'], checked / 'capture.heic')
         shutil.copy2(work / 'readback' / video['exported_name'], checked / 'capture.mov')
-        run('cli-validate-exported-pair', [args.cli, 'validate', checked / 'capture.heic', '--json'])
+        run('cli-validate-exported-pair', [dev_cli, 'validate', checked / 'capture.heic', '--json'])
         if not report['native_facts']['original_resource_bytes_match']:
             raise Blocked('native admission and pairing verified, but original resource byte preservation failed')
         stages.record('readback', 'completed', 'exported_resources_validated_and_bytes_preserved')

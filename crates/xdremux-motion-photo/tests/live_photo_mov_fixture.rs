@@ -73,4 +73,16 @@ fn real_coloros_motion_video_rewrap_preserves_compressed_media() {
     }
     validate_live_photo_movie(&output, "01234567-89AB-CDEF-0123-456789ABCDEF", still_time).unwrap();
     assert_eq!(media_mdat_payloads(&output).unwrap(), media_before);
+    // This VFR companion ends between movie ticks. Keep the exact coded
+    // endpoint when preparing derived tracks, without patching the source.
+    let timing = xdremux_motion_photo::live_hlg_timeline(&output).unwrap();
+    assert_eq!((timing.track_id, timing.timescale), (2, 90_000));
+    assert_eq!(timing.boundaries.len(), 90);
+    assert_eq!(&timing.boundaries[88..], &[269985, 272990]);
+    assert!(timing.boundaries.windows(2).all(|t| t[0] < t[1]));
+    let mut wrong = output;
+    let tag = b"colrnclx\x00\x09\x00\x12\x00\x09";
+    let color = wrong.windows(tag.len()).position(|w| w == tag).unwrap();
+    wrong[color + 11] = 1;
+    assert!(xdremux_motion_photo::live_hlg_timeline(&wrong).is_err());
 }

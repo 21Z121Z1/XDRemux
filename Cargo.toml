@@ -10,12 +10,14 @@ members = [
     "crates/xdremux-source",
     "crates/xdremux-engine",
     "crates/xdremux-codec",
+    "crates/xdremux-infer",
     "crates/xdremux-runtime",
     "crates/xdremux-cli",
 ]
 resolver = "2"
 
 [workspace.package]
+version = "1.5.0"
 edition = "2021"
 license = "GPL-3.0-only"
 

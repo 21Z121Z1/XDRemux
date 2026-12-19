@@ -12,10 +12,10 @@ pub(super) struct HdrLookArgs {
     #[arg(required = true, value_name = "INPUT")]
     inputs: Vec<PathBuf>,
     /// Output directory. Defaults to a new HDR-Look folder beside the first input.
-    #[arg(long, value_name = "DIR")]
-    output_dir: Option<PathBuf>,
+    #[arg(short = 'o', long, value_name = "DIR")]
+    output: Option<PathBuf>,
     /// Search subdirectories and skip symlinks, PVT packages, and generated outputs.
-    #[arg(long)]
+    #[arg(short = 'r', long)]
     recursive: bool,
     /// Remove local tone mapping using the original Photographic Styles data (default).
     #[arg(long, conflicts_with = "no_de_ltm")]
@@ -31,10 +31,7 @@ pub(super) struct HdrLookArgs {
     no_hdr_upconvert: bool,
     /// Output a Live Photo as a HEIC/MOV pair (default) or a PVT package.
     #[arg(long, default_value = "pair", value_name = "pair|pvt")]
-    live_photo_output: LivePhotoOutput,
-    /// Limit the De-LTM Gain Map long edge. Zero uses half the source long edge.
-    #[arg(long, default_value_t = 0, value_name = "PIXELS")]
-    max_edge: u32,
+    motion_format: LivePhotoOutput,
     /// List planned inputs and outputs without writing files or calling the native adapter.
     #[arg(long)]
     dry_run: bool,
@@ -51,12 +48,12 @@ pub(super) fn run(
 ) -> CliOutcome {
     let plan = match xdremux_runtime::plan_hdr_look_with_live_output(
         &args.inputs,
-        args.output_dir.as_deref(),
+        args.output.as_deref(),
         args.recursive,
         args.de_ltm || !args.no_de_ltm,
         args.hdr_upconvert || !args.no_hdr_upconvert,
-        args.max_edge,
-        args.live_photo_output,
+        0,
+        args.motion_format,
     ) {
         Ok(plan) => plan,
         Err(e) => {
@@ -126,7 +123,7 @@ mod tests {
         let base = [
             "hdr-look",
             input.to_str().unwrap(),
-            "--output-dir",
+            "-o",
             output.to_str().unwrap(),
             "--dry-run",
             "--json",
@@ -156,6 +153,7 @@ mod tests {
             ["--de-ltm", "--no-de-ltm"],
             ["--hdr-upconvert", "--no-hdr-upconvert"],
             ["--headroom", "8"],
+            ["--max-edge", "1024"],
         ] {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             assert_eq!(
@@ -180,10 +178,10 @@ mod tests {
                 [
                     "hdr-look",
                     input.to_str().unwrap(),
-                    "--output-dir",
+                    "-o",
                     output.to_str().unwrap(),
                     "--dry-run",
-                    "--live-photo-output",
+                    "--motion-format",
                     format,
                     "--json",
                 ],

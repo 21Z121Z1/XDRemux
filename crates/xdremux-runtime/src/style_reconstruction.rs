@@ -3,13 +3,13 @@ use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use xdremux_codec::{GainMapTileEncodeRequest, LibHeifProvider, Raster8, RasterPixelFormat};
 use xdremux_engine::{
     plan_style_display, plan_style_reconstruction, GainMapCodecLayout, GainMapTileEncoder,
     STYLE_RECONSTRUCTION_METADATA_VERSIONS,
 };
 use xdremux_format::ChromaSampling;
+use xdremux_format::Sha256;
 use xdremux_hdr::{
     display_p3_luminance, linear_display_p3_to_bt2020, make_scene_gain_map,
     reconstruct_relative_scene, DisplayFamily, DisplayFamilyPolicy, DisplayMethods, LinearPixel,

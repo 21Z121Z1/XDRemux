@@ -1,4 +1,5 @@
 use std::sync::{Mutex, OnceLock};
+use std::thread;
 
 use libheif_rs::{
     Channel, ColorPrimaries, ColorSpace, CompressionFormat, DecodingOptions, EncoderParameterValue,
@@ -209,46 +210,86 @@ impl LibHeifProvider {
         Ok(CapabilityInventory::new(operations))
     }
 
-    fn encode_tiles(&self, request: &GainMapTileEncodeRequest) -> Result<EncodedGainMapTiles> {
+    /// Allow one extra tile encoder for a pipeline with a larger memory budget.
+    /// Concurrent conversions share the same single extra worker slot.
+    pub fn encode_gain_map_tiles_with_extra_worker(
+        &self,
+        request: &GainMapTileEncodeRequest,
+    ) -> Result<EncodedGainMapTiles> {
+        self.encode_tiles(request, true)
+    }
+
+    fn encode_tiles(
+        &self,
+        request: &GainMapTileEncodeRequest,
+        allow_extra_worker: bool,
+    ) -> Result<EncodedGainMapTiles> {
         validate_encode_request(request)?;
         let columns = ceil_div(request.raster.width, request.tile_size)?;
         let rows = ceil_div(request.raster.height, request.tile_size)?;
-        let count = usize::try_from(
-            rows.checked_mul(columns)
-                .ok_or_else(|| CodecError::invalid("tile count overflows u32"))?,
-        )
-        .map_err(|_| CodecError::invalid("tile count exceeds usize"))?;
+        let tile_count = rows
+            .checked_mul(columns)
+            .ok_or_else(|| CodecError::invalid("tile count overflows u32"))?;
+        let count = usize::try_from(tile_count)
+            .map_err(|_| CodecError::invalid("tile count exceeds usize"))?;
         let mut tiles = Vec::with_capacity(count);
         let mut common_hvcc: Option<Vec<u8>> = None;
 
-        for row in 0..rows {
-            for column in 0..columns {
-                let origin_x = column
-                    .checked_mul(request.tile_size)
-                    .ok_or_else(|| CodecError::invalid("tile x offset overflows"))?;
-                let origin_y = row
-                    .checked_mul(request.tile_size)
-                    .ok_or_else(|| CodecError::invalid("tile y offset overflows"))?;
-                let encoded = encode_tile_container(request, origin_x, origin_y)?;
-                let item = extract_primary_hevc_item(&encoded)?;
-                validate_encoded_profile(&item.hvcc, request.target.layout)?;
-
-                if let Some(expected) = &common_hvcc {
-                    if expected != &item.hvcc {
-                        return Err(CodecError::InconsistentEncoderConfiguration(
-                            "libheif emitted different hvcC records for fixed-size tiles"
-                                .to_owned(),
-                        ));
-                    }
-                } else {
-                    common_hvcc = Some(item.hvcc.clone());
+        let encode = |index: u32| {
+            let origin_x = (index % columns)
+                .checked_mul(request.tile_size)
+                .ok_or_else(|| CodecError::invalid("tile x offset overflows"))?;
+            let origin_y = (index / columns)
+                .checked_mul(request.tile_size)
+                .ok_or_else(|| CodecError::invalid("tile y offset overflows"))?;
+            let encoded = encode_tile_container(request, origin_x, origin_y)?;
+            extract_primary_hevc_item(&encoded)
+        };
+        let mut append = |item: Result<HevcItem>| {
+            let item = item?;
+            validate_encoded_profile(&item.hvcc, request.target.layout)?;
+            if let Some(expected) = &common_hvcc {
+                if expected != &item.hvcc {
+                    return Err(CodecError::InconsistentEncoderConfiguration(
+                        "libheif emitted different hvcC records for fixed-size tiles".to_owned(),
+                    ));
                 }
-                tiles.push(EncodedHevcTile {
-                    payload: item.payload,
-                    width: request.tile_size,
-                    height: request.tile_size,
-                });
+            } else {
+                common_hvcc = Some(item.hvcc);
             }
+            tiles.push(EncodedHevcTile {
+                payload: item.payload,
+                width: request.tile_size,
+                height: request.tile_size,
+            });
+            Ok(())
+        };
+
+        static EXTRA_GAIN_MAP_WORKER: Mutex<()> = Mutex::new(());
+        if let Some(_slot) = (allow_extra_worker && tile_count >= 4)
+            .then(|| EXTRA_GAIN_MAP_WORKER.try_lock().ok())
+            .flatten()
+        {
+            thread::scope(|scope| {
+                let split = tile_count / 2;
+                let worker = thread::Builder::new().spawn_scoped(scope, move || {
+                    (split..tile_count).map(encode).collect::<Vec<_>>()
+                });
+                let Ok(worker) = worker else {
+                    return (0..tile_count).map(encode).try_for_each(&mut append);
+                };
+                // Assemble and validate in raster order, regardless of when
+                // the independent encoders finish.
+                let first = (0..split).map(encode).try_for_each(&mut append);
+                let second = worker.join();
+                first?;
+                second
+                    .map_err(|_| CodecError::libheif("tile encoder worker panicked"))?
+                    .into_iter()
+                    .try_for_each(&mut append)
+            })?;
+        } else {
+            (0..tile_count).map(encode).try_for_each(append)?;
         }
 
         Ok(EncodedGainMapTiles {
@@ -465,7 +506,7 @@ impl GainMapTileEncoder for LibHeifProvider {
         &self,
         request: &Self::Request,
     ) -> std::result::Result<Self::Output, Self::Error> {
-        self.encode_tiles(request)
+        self.encode_tiles(request, false)
     }
 }
 
@@ -1237,6 +1278,10 @@ mod tests {
         let encoded = LibHeifProvider::new()
             .encode_gain_map_tiles(&request)
             .unwrap();
+        let parallel = LibHeifProvider::new()
+            .encode_gain_map_tiles_with_extra_worker(&request)
+            .unwrap();
+        assert_eq!(parallel, encoded);
         assert_eq!(
             (encoded.gain_map_width, encoded.gain_map_height),
             (257, 257)

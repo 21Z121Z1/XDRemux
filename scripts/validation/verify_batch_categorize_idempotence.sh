@@ -38,7 +38,7 @@ EXPECTED="$#"
 OUTPUT="$WORK/output"
 
 echo "== run 1 =="
-FIRST="$("$CLI" categorize --input "$WORK" --output-dir "$OUTPUT" 2>&1)"
+FIRST="$("$CLI" categorize "$WORK" -o "$OUTPUT" 2>&1)"
 echo "$FIRST"
 if ! grep -q "categorize: $EXPECTED resources, $EXPECTED copied, 0 duplicates, 0 dry-run, 0 failed" <<<"$FIRST"; then
   echo "run 1 did not categorize all $EXPECTED inputs cleanly" >&2
@@ -46,7 +46,7 @@ if ! grep -q "categorize: $EXPECTED resources, $EXPECTED copied, 0 duplicates, 0
 fi
 
 echo "== run 2 =="
-SECOND="$("$CLI" categorize --input "$WORK" --output-dir "$OUTPUT" 2>&1)"
+SECOND="$("$CLI" categorize "$WORK" -o "$OUTPUT" 2>&1)"
 echo "$SECOND"
 if ! grep -q "categorize: $EXPECTED resources, 0 copied, $EXPECTED duplicates, 0 dry-run, 0 failed" <<<"$SECOND"; then
   echo "run 2 must report the $EXPECTED existing outputs as duplicates" >&2

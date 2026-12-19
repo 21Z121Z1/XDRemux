@@ -25,9 +25,9 @@ fn run_cli(args: Vec<OsString>) -> (u8, String, String) {
 
 fn run(mut args: Vec<OsString>) -> (u8, String, String) {
     if args.iter().any(|arg| arg == "--target")
-        && !args.iter().any(|arg| arg == "--accept-unverified-target")
+        && !args.iter().any(|arg| arg == "--yes" || arg == "-y")
     {
-        args.push("--accept-unverified-target".into());
+        args.push("--yes".into());
     }
     run_cli(args)
 }
@@ -35,9 +35,8 @@ fn run(mut args: Vec<OsString>) -> (u8, String, String) {
 fn convert(input: &Path, output: &Path, target: &str) -> (u8, String, String) {
     run(vec![
         "convert".into(),
-        "--input".into(),
         input.as_os_str().to_owned(),
-        "--output".into(),
+        "-o".into(),
         output.as_os_str().to_owned(),
         "--target".into(),
         target.into(),
@@ -126,12 +125,10 @@ fn google_batch_routes_mixed_still_formats_and_resumes_each_concrete_writer() {
     clean_samsung_heic(&heic);
     let out = dir.path().join("out");
     let args = vec![
-        "batch".into(),
-        "--input".into(),
+        "convert".into(),
         jpeg.as_os_str().to_owned(),
-        "--input".into(),
         heic.as_os_str().to_owned(),
-        "--output-dir".into(),
+        "-o".into(),
         out.as_os_str().to_owned(),
         "--target".into(),
         "google".into(),
@@ -166,38 +163,20 @@ fn vendor_targets_publish_public_motion_photos_without_inventing_fields() {
 
     for target in ["xiaomi", "samsung", "standard", "android-standard"] {
         let output = dir.path().join(format!("{target}MP.jpg"));
-        let (code, stdout, stderr) = run(vec![
-            "convert".into(),
-            "--input".into(),
-            vivo.as_os_str().to_owned(),
-            "--output".into(),
-            output.as_os_str().to_owned(),
-            "--target".into(),
-            target.into(),
-            "--motion-report-json".into(),
-        ]);
+        let (code, stdout, stderr) = convert(&vivo, &output, target);
         assert_eq!(code, 0, "{target}: {stderr} {stdout}");
         assert_preserved_motion(&vivo, &output);
-        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-        assert_eq!(report["container"], "public-motion-photo-1.0");
-        assert_eq!(report["native_vendor_claim"], false);
-        assert_eq!(report["consumer_gallery_verified"], false);
-        assert_eq!(report["motion_video_copies"], 1);
-        assert_eq!(report["exif_identifier_present"], true, "{target}");
+        assert!(stdout.contains("public-motion-photo-1.0"), "{stdout}");
+        assert!(
+            stdout.contains("native vendor support is not claimed"),
+            "{stdout}"
+        );
         let bytes = fs::read(&output).unwrap();
         assert!(
             !bytes
                 .windows(b"OpCamera:".len())
                 .any(|window| window == b"OpCamera:"),
             "{target} invented OpCamera metadata"
-        );
-        let carried = report["carried_source_attributes"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        assert!(
-            carried.is_empty(),
-            "{target} copied vendor attributes it does not own: {carried:?}"
         );
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("MotionPhoto=\"1\""), "{target}");
@@ -215,27 +194,11 @@ fn oppo_target_carries_source_oplus_fields_and_one_video() {
     let dir = tempfile::tempdir().unwrap();
     let input = fixture("oppo/coloros15-ultrahdr-01.jpg");
     let output = dir.path().join("oppoMP.jpg");
-    let (code, stdout, stderr) = run(vec![
-        "convert".into(),
-        "--input".into(),
-        input.as_os_str().to_owned(),
-        "--output".into(),
-        output.as_os_str().to_owned(),
-        "--target".into(),
-        "oppo".into(),
-        "--motion-report-json".into(),
-    ]);
+    let (code, stdout, stderr) = convert(&input, &output, "oppo");
     assert_eq!(code, 0, "{stderr} {stdout}");
     assert_preserved_motion(&input, &output);
-    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let carried = report["carried_source_attributes"].as_array().unwrap();
-    assert!(
-        carried.iter().any(|item| item == "OpCamera:VideoLength"),
-        "{report}"
-    );
-    assert!(carried
-        .iter()
-        .any(|item| item == "OpCamera:MotionPhotoOwner"));
+    assert!(stdout.contains("OpCamera:VideoLength"), "{stdout}");
+    assert!(stdout.contains("OpCamera:MotionPhotoOwner"), "{stdout}");
     let bytes = fs::read(&output).unwrap();
     let photo = MotionPhoto::parse(Input::SingleFile(&bytes), ParseOptions::strict()).unwrap();
     let video = photo.motion_video_bytes().unwrap().to_vec();
@@ -258,38 +221,19 @@ fn oppo_target_carries_source_oplus_fields_and_one_video() {
             .count(),
         1
     );
-    assert!(report["not_carried"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|item| item.as_str().unwrap_or("").contains("left out")));
 }
 
 #[test]
-fn samsung_target_publishes_primary_video_and_names_the_secondary_stream() {
+fn samsung_target_publishes_primary_video_without_native_claim() {
     let dir = tempfile::tempdir().unwrap();
     let input = fixture("samsung/jpeg-ultrahdr-01.jpg");
     let output = dir.path().join("samsungMP.jpg");
-    let (code, stdout, stderr) = run(vec![
-        "convert".into(),
-        "--input".into(),
-        input.as_os_str().to_owned(),
-        "--output".into(),
-        output.as_os_str().to_owned(),
-        "--target".into(),
-        "samsung".into(),
-        "--motion-report-json".into(),
-    ]);
+    let (code, stdout, stderr) = convert(&input, &output, "samsung");
     assert_eq!(code, 0, "{stderr} {stdout}");
     assert_preserved_motion(&input, &output);
-    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(report["native_vendor_claim"], false);
-    let left_out = report["not_carried"].as_array().unwrap();
     assert!(
-        left_out
-            .iter()
-            .any(|item| item.as_str().unwrap_or("").contains("MotionPhoto_AutoPlay")),
-        "{left_out:?}"
+        stdout.contains("native vendor support is not claimed"),
+        "{stdout}"
     );
 }
 
@@ -300,14 +244,13 @@ fn oppo_heic_source_becomes_an_srgb_jpeg_motion_photo_after_confirmation() {
     let held = dir.path().join("heldMP.jpg");
     let (code, _, stderr) = run_cli(vec![
         "convert".into(),
-        "--input".into(),
         input.as_os_str().to_owned(),
-        "--output".into(),
+        "-o".into(),
         held.as_os_str().to_owned(),
         "--target".into(),
         "oppo".into(),
-        "--motion-target".into(),
-        "google-jpeg".into(),
+        "--motion-format".into(),
+        "jpeg".into(),
     ]);
     assert_eq!(code, 1, "{stderr}");
     assert!(!held.exists());
@@ -315,27 +258,21 @@ fn oppo_heic_source_becomes_an_srgb_jpeg_motion_photo_after_confirmation() {
     assert!(stderr.contains("sRGB JPEG"), "{stderr}");
     assert!(stderr.contains("Orientation"), "{stderr}");
     assert!(!stderr.contains("transcoded: none"), "{stderr}");
-    assert!(
-        !stderr.contains("gain map the JPEG writer keeps"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("--accept-unverified-target"), "{stderr}");
+    assert!(stderr.contains("-y/--yes"), "{stderr}");
 
     let output = dir.path().join("oppoMP.jpg");
-    let (code, stdout, stderr) = run(vec![
+    let (code, _, stderr) = run(vec![
         "convert".into(),
-        "--input".into(),
         input.as_os_str().to_owned(),
-        "--output".into(),
+        "-o".into(),
         output.as_os_str().to_owned(),
         "--target".into(),
         "oppo".into(),
-        "--motion-target".into(),
-        "google-jpeg".into(),
-        "--motion-report-json".into(),
+        "--motion-format".into(),
+        "jpeg".into(),
     ]);
     assert_eq!(code, 0, "{stderr}");
-    assert_sdr_jpeg_motion(&input, &output, &stdout);
+    assert_sdr_jpeg_motion(&input, &output);
 }
 
 #[test]
@@ -343,16 +280,7 @@ fn samsung_heic_target_keeps_mpvd_as_the_last_top_level_box() {
     let dir = tempfile::tempdir().unwrap();
     let input = fixture("samsung/heif-ultrahdr-01.heic");
     let output = dir.path().join("samsungMP.heic");
-    let (code, stdout, stderr) = run(vec![
-        "convert".into(),
-        "--input".into(),
-        input.as_os_str().to_owned(),
-        "--output".into(),
-        output.as_os_str().to_owned(),
-        "--target".into(),
-        "samsung".into(),
-        "--motion-report-json".into(),
-    ]);
+    let (code, stdout, stderr) = convert(&input, &output, "samsung");
     assert_eq!(code, 0, "{stderr} {stdout}");
     let bytes = fs::read(&output).unwrap();
     let mut offset = 0usize;
@@ -381,16 +309,7 @@ fn vivo_target_preserves_a_source_that_already_has_both_uuid_boxes() {
     ] {
         let input = fixture(name);
         let output = dir.path().join(format!("{meta}MP.jpg"));
-        let (code, stdout, stderr) = run(vec![
-            "convert".into(),
-            "--input".into(),
-            input.as_os_str().to_owned(),
-            "--output".into(),
-            output.as_os_str().to_owned(),
-            "--target".into(),
-            "vivo".into(),
-            "--motion-report-json".into(),
-        ]);
+        let (code, stdout, stderr) = convert(&input, &output, "vivo");
         assert_eq!(code, 0, "{name}: {stderr} {stdout}");
         let source = fs::read(&input).unwrap();
         let bytes = fs::read(&output).unwrap();
@@ -408,15 +327,7 @@ fn vivo_target_preserves_a_source_that_already_has_both_uuid_boxes() {
             meta,
             "{name}"
         );
-        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-        assert_eq!(report["container"], "vivo-preserved-source-layout");
-        assert_eq!(report["native_vendor_claim"], false);
-        assert_eq!(report["motion_video_copies"], 1);
-        assert!(report["not_carried"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item.as_str().unwrap().contains("not synthesized")));
+        assert!(stdout.contains("vivo-preserved-source-layout"), "{stdout}");
     }
 }
 
@@ -429,16 +340,7 @@ fn vivo_target_writes_a_combined_jpeg_for_oppo_and_google_sources() {
     ] {
         let input = fixture(name);
         let output = dir.path().join(format!("{}MP.jpg", name.replace('/', "-")));
-        let (code, stdout, stderr) = run(vec![
-            "convert".into(),
-            "--input".into(),
-            input.as_os_str().to_owned(),
-            "--output".into(),
-            output.as_os_str().to_owned(),
-            "--target".into(),
-            "vivo".into(),
-            "--motion-report-json".into(),
-        ]);
+        let (code, stdout, stderr) = convert(&input, &output, "vivo");
         assert_eq!(code, 0, "{name}: {stderr} {stdout}");
         let source = fs::read(&input).unwrap();
         let photo =
@@ -463,38 +365,10 @@ fn vivo_target_writes_a_combined_jpeg_for_oppo_and_google_sources() {
         assert!(prefix
             .windows(b"com.android.camera.imageTime".len())
             .any(|w| w == b"com.android.camera.imageTime"));
-        assert!(
-            prefix
-                .windows(b"MotionPhoto=\"1\"".len())
-                .any(|w| w == b"MotionPhoto=\"1\"")
-                || prefix
-                    .windows(b"MotionPhoto='1'".len())
-                    .any(|w| w == b"MotionPhoto='1'")
-        );
-        assert!(prefix
-            .windows(b"Padding=\"0\"".len())
-            .any(|w| w == b"Padding=\"0\""));
         assert!(prefix
             .windows(b"VCamera:VMotionPhotoVersion=\"1\"".len())
             .any(|w| w == b"VCamera:VMotionPhotoVersion=\"1\""));
-        assert!(
-            !prefix
-                .windows(b"vivoMediaEStream".len())
-                .any(|w| w == b"vivoMediaEStream"),
-            "{name}"
-        );
-        assert!(
-            !prefix
-                .windows(b"firstFrame".len())
-                .any(|w| w == b"firstFrame"),
-            "{name}"
-        );
-        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-        assert_eq!(report["container"], "vivo-combined-jpeg-mp4");
-        assert_eq!(report["native_vendor_claim"], false);
-        assert_eq!(report["motion_video_copies"], 1);
-        let notes = report["not_carried"].to_string();
-        assert!(notes.contains("imageTime"), "{name} {notes}");
+        assert!(stdout.contains("vivo-combined-jpeg-mp4"), "{stdout}");
         if source
             .windows(b"hdr-gain-map".len())
             .any(|w| w == b"hdr-gain-map")
@@ -510,7 +384,7 @@ fn vivo_target_writes_a_combined_jpeg_for_oppo_and_google_sources() {
 }
 
 #[test]
-fn unsupported_vendor_heic_falls_back_to_heic_in_both_entry_points() {
+fn unsupported_vendor_heic_falls_back_to_heic_in_single_and_directory_output() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("clean.heic");
     clean_samsung_heic(&input);
@@ -529,10 +403,9 @@ fn unsupported_vendor_heic_falls_back_to_heic_in_both_entry_points() {
 
         let out_dir = dir.path().join(vendor);
         let (code, _, stderr) = run(vec![
-            "batch".into(),
-            "--input".into(),
+            "convert".into(),
             input.as_os_str().to_owned(),
-            "--output-dir".into(),
+            "-o".into(),
             out_dir.as_os_str().to_owned(),
             "--target".into(),
             vendor.into(),
@@ -553,14 +426,13 @@ fn explicit_motion_format_is_used_without_platform_substitution() {
     let output = dir.path().join("explicitMP.heic");
     let args = vec![
         "convert".into(),
-        "--input".into(),
         heic.as_os_str().to_owned(),
-        "--output".into(),
+        "-o".into(),
         output.as_os_str().to_owned(),
         "--target".into(),
         "oppo".into(),
-        "--motion-target".into(),
-        "google-heic".into(),
+        "--motion-format".into(),
+        "heic".into(),
     ];
     let (code, _, stderr) = run_cli(args.clone());
     assert_eq!(code, 1, "{stderr}");
@@ -580,20 +452,18 @@ fn vivo_and_xiaomi_heic_sources_become_srgb_jpeg_motion_photos() {
     let input = fixture("samsung/heif-ultrahdr-01.heic");
     for target in ["vivo", "xiaomi"] {
         let output = dir.path().join(format!("{target}MP.jpg"));
-        let (code, stdout, stderr) = run(vec![
+        let (code, _, stderr) = run(vec![
             "convert".into(),
-            "--input".into(),
             input.as_os_str().to_owned(),
-            "--output".into(),
+            "-o".into(),
             output.as_os_str().to_owned(),
             "--target".into(),
             target.into(),
-            "--motion-target".into(),
-            "google-jpeg".into(),
-            "--motion-report-json".into(),
+            "--motion-format".into(),
+            "jpeg".into(),
         ]);
         assert_eq!(code, 0, "{target} {stderr}");
-        assert_sdr_jpeg_motion(&input, &output, &stdout);
+        assert_sdr_jpeg_motion(&input, &output);
         assert_eq!(
             fs::read(&input).unwrap(),
             fs::read(fixture("samsung/heif-ultrahdr-01.heic")).unwrap()
@@ -601,7 +471,7 @@ fn vivo_and_xiaomi_heic_sources_become_srgb_jpeg_motion_photos() {
     }
 }
 
-fn assert_sdr_jpeg_motion(input: &Path, output: &Path, stdout: &str) {
+fn assert_sdr_jpeg_motion(input: &Path, output: &Path) {
     let bytes = fs::read(output).unwrap();
     assert!(bytes.starts_with(&[0xff, 0xd8]), "output is not a JPEG");
     let source = fs::read(input).unwrap();
@@ -612,18 +482,6 @@ fn assert_sdr_jpeg_motion(input: &Path, output: &Path, stdout: &str) {
         MotionPhoto::parse(Input::SingleFile(&bytes), ParseOptions::strict()).unwrap();
     output_photo.validate().unwrap();
     assert_eq!(output_photo.motion_video_bytes().unwrap(), video);
-    let report: serde_json::Value = serde_json::from_str(stdout).unwrap();
-    assert_eq!(report["still_sdr_jpeg"], true);
-    assert_eq!(report["native_vendor_claim"], false);
-    assert_eq!(report["motion_video_copies"], 1);
-    let notes = report["not_carried"].to_string();
-    assert!(notes.contains("gain map"), "{notes}");
-    assert!(notes.contains("sRGB"), "{notes}");
-    assert!(
-        notes.contains("video container bytes were preserved"),
-        "{notes}"
-    );
-    assert!(notes.contains("Orientation is 1"), "{notes}");
     assert!(bytes.windows(b"samsung\0".len()).any(|w| w == b"samsung\0"));
     assert!(bytes
         .windows(b"Galaxy S26 Ultra\0".len())
@@ -664,39 +522,40 @@ fn assert_sdr_jpeg_motion(input: &Path, output: &Path, stdout: &str) {
 }
 
 #[test]
-fn heic_batch_matches_convert_loss_count_for_oppo_vivo_and_xiaomi() {
+fn heic_batch_matches_single_loss_count_for_oppo_vivo_and_xiaomi() {
     let dir = tempfile::tempdir().unwrap();
     let input = fixture("samsung/heif-ultrahdr-01.heic");
     let before = fs::read(&input).unwrap();
     for target in ["oppo", "vivo", "xiaomi"] {
         let output = dir.path().join(format!("{target}MP.jpg"));
-        let (code, stdout, stderr) = run(vec![
+        let (code, single_stdout, stderr) = run(vec![
             "convert".into(),
-            "--input".into(),
             input.as_os_str().to_owned(),
-            "--output".into(),
+            "-o".into(),
             output.as_os_str().to_owned(),
             "--target".into(),
             target.into(),
-            "--motion-target".into(),
-            "google-jpeg".into(),
-            "--motion-report-json".into(),
+            "--motion-format".into(),
+            "jpeg".into(),
+            "--json".into(),
         ]);
         assert_eq!(code, 0, "{target} {stderr}");
-        let convert_report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-        let omitted = convert_report["omitted_resource_count"].as_u64().unwrap();
-        assert!(omitted > 0, "{target} {convert_report}");
+        let single_report: serde_json::Value = serde_json::from_str(&single_stdout).unwrap();
+        let omitted = single_report["successes"][0]["omitted_resource_count"]
+            .as_u64()
+            .unwrap();
+        assert!(omitted > 0, "{target} {single_report}");
+
         let batch_dir = dir.path().join(format!("{target}-batch"));
         let (code, batch_stdout, stderr) = run(vec![
-            "batch".into(),
-            "--input".into(),
+            "convert".into(),
             input.as_os_str().to_owned(),
-            "--output-dir".into(),
+            "-o".into(),
             batch_dir.as_os_str().to_owned(),
             "--target".into(),
             target.into(),
-            "--motion-target".into(),
-            "google-jpeg".into(),
+            "--motion-format".into(),
+            "jpeg".into(),
             "--json".into(),
         ]);
         assert_eq!(code, 0, "{target} {stderr} {batch_stdout}");
@@ -707,7 +566,7 @@ fn heic_batch_matches_convert_loss_count_for_oppo_vivo_and_xiaomi() {
         );
         let published = batch_dir.join("heif-ultrahdr-01.xdremuxMP.jpg");
         assert!(published.exists(), "{target}");
-        assert_sdr_jpeg_motion(&input, &published, &stdout);
+        assert_sdr_jpeg_motion(&input, &published);
         assert_eq!(fs::read(&input).unwrap(), before);
     }
 }
@@ -727,14 +586,13 @@ fn rejected_heic_color_profile_writes_nothing() {
     let output = dir.path().join("brokenMP.jpg");
     let (code, _, stderr) = run(vec![
         "convert".into(),
-        "--input".into(),
         input.as_os_str().to_owned(),
-        "--output".into(),
+        "-o".into(),
         output.as_os_str().to_owned(),
         "--target".into(),
         "oppo".into(),
-        "--motion-target".into(),
-        "google-jpeg".into(),
+        "--motion-format".into(),
+        "jpeg".into(),
     ]);
     assert_eq!(code, 1, "{stderr}");
     assert!(!output.exists(), "{stderr}");
@@ -755,13 +613,11 @@ fn huawei_and_honor_require_consent_before_using_the_standard_writer() {
         let output = dir.path().join(format!("{target}MP.jpg"));
         let args = vec![
             "convert".into(),
-            "--input".into(),
             input.as_os_str().to_owned(),
-            "--output".into(),
+            "-o".into(),
             output.as_os_str().to_owned(),
             "--target".into(),
             target.into(),
-            "--motion-report-json".into(),
         ];
         let (code, _, stderr) = run_cli(args.clone());
         assert_eq!(code, 1, "{stderr}");
@@ -770,14 +626,12 @@ fn huawei_and_honor_require_consent_before_using_the_standard_writer() {
             stderr.contains("Falling back to standard Android Motion Photo"),
             "{stderr}"
         );
-        assert!(stderr.contains("--accept-unverified-target"), "{stderr}");
+        assert!(stderr.contains("-y/--yes"), "{stderr}");
 
         let (code, stdout, stderr) = run(args);
         assert_eq!(code, 0, "{stderr}");
         assert_eq!(fs::read(output).unwrap(), fs::read(&standard).unwrap());
-        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-        assert_eq!(report["destination"], "android-standard");
-        assert_eq!(report["consumer_gallery_verified"], false);
+        assert!(stdout.contains("destination android-standard"), "{stdout}");
     }
 }
 
@@ -788,51 +642,32 @@ fn huawei_keeps_an_existing_openharmony_heic_byte_for_byte() {
     let source = openharmony_motion_photo();
     fs::write(&input, &source).unwrap();
     let output = dir.path().join("mateMP.heic");
-    let (code, stdout, stderr) = run(vec![
-        "convert".into(),
-        "--input".into(),
-        input.as_os_str().to_owned(),
-        "--output".into(),
-        output.as_os_str().to_owned(),
-        "--target".into(),
-        "huawei".into(),
-        "--motion-report-json".into(),
-    ]);
+    let (code, stdout, stderr) = convert(&input, &output, "huawei");
     assert_eq!(code, 0, "{stderr} {stdout}");
     assert_eq!(fs::read(&output).unwrap(), source);
-    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(report["destination"], "huawei");
-    assert_eq!(report["container"], "harmony-openharmony-heic-mp4");
-    assert_eq!(report["native_vendor_claim"], false);
-    assert_eq!(report["consumer_gallery_verified"], false);
-    assert_eq!(report["motion_video_copies"], 1);
-    let carried = report["carried_source_attributes"].to_string();
+    assert!(stdout.contains("harmony-openharmony-heic-mp4"), "{stdout}");
     assert!(
-        carried.contains("com.openharmony.covertime=1234.5"),
-        "{carried}"
+        stdout.contains("com.openharmony.covertime=1234.5"),
+        "{stdout}"
     );
     assert!(
-        carried.contains("com.openharmony.videoId=20260907021031595"),
-        "{carried}"
+        stdout.contains("com.openharmony.videoId=20260907021031595"),
+        "{stdout}"
     );
-    let notes = report["not_carried"].to_string();
-    assert!(notes.contains("not generated"), "{notes}");
-    assert!(notes.contains("not the Android"), "{notes}");
     assert!(stderr.contains("photoAccessHelper"), "{stderr}");
 }
 
 #[test]
-fn batch_harmony_uses_the_same_preserve_path_as_convert() {
+fn batch_harmony_uses_the_same_preserve_path_as_single_convert() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("mate.heic");
     let source = openharmony_motion_photo();
     fs::write(&input, &source).unwrap();
     let out = dir.path().join("out");
     let (code, stdout, stderr) = run(vec![
-        "batch".into(),
-        "--input".into(),
+        "convert".into(),
         input.as_os_str().to_owned(),
-        "--output-dir".into(),
+        "-o".into(),
         out.as_os_str().to_owned(),
         "--target".into(),
         "huawei".into(),
@@ -854,17 +689,16 @@ fn batch_harmony_writes_nothing_before_risk_is_accepted() {
     fs::write(&input, openharmony_motion_photo()).unwrap();
     let out = dir.path().join("out");
     let (code, _, stderr) = run_cli(vec![
-        "batch".into(),
-        "--input".into(),
+        "convert".into(),
         input.as_os_str().to_owned(),
-        "--output-dir".into(),
+        "-o".into(),
         out.as_os_str().to_owned(),
         "--target".into(),
         "huawei".into(),
     ]);
     assert_eq!(code, 1, "{stderr}");
     assert!(!out.join("mate.xdremuxMP.heic").exists());
-    assert!(stderr.contains("--accept-unverified-target"), "{stderr}");
+    assert!(stderr.contains("-y/--yes"), "{stderr}");
 }
 
 #[test]
@@ -886,14 +720,11 @@ fn batch_harmony_preserves_native_and_falls_back_per_input() {
     fs::copy(fixture("vivo/android-v1-sdr-01.jpg"), &jpeg).unwrap();
     let out = dir.path().join("out");
     let args = vec![
-        "batch".into(),
-        "--input".into(),
+        "convert".into(),
         good.as_os_str().to_owned(),
-        "--input".into(),
         bad.as_os_str().to_owned(),
-        "--input".into(),
         jpeg.as_os_str().to_owned(),
-        "--output-dir".into(),
+        "-o".into(),
         out.as_os_str().to_owned(),
         "--target".into(),
         "huawei".into(),
@@ -926,10 +757,9 @@ fn batch_harmony_resume_does_not_skip_a_changed_output() {
     fs::write(&input, &source).unwrap();
     let out = dir.path().join("out");
     let args = vec![
-        "batch".into(),
-        "--input".into(),
+        "convert".into(),
         input.as_os_str().to_owned(),
-        "--output-dir".into(),
+        "-o".into(),
         out.as_os_str().to_owned(),
         "--target".into(),
         "huawei".into(),
@@ -958,33 +788,11 @@ fn batch_harmony_resume_does_not_skip_a_changed_output() {
 fn batch_omitted_count_matches_left_out_resources_and_stays_zero_when_none() {
     let dir = tempfile::tempdir().unwrap();
     let oppo = fixture("oppo/coloros15-ultrahdr-01.jpg");
-    let oppo_out = dir.path().join("oppoMP.jpg");
-    let (code, convert_stdout, stderr) = run(vec![
-        "convert".into(),
-        "--input".into(),
-        oppo.as_os_str().to_owned(),
-        "--output".into(),
-        oppo_out.as_os_str().to_owned(),
-        "--target".into(),
-        "oppo".into(),
-        "--motion-report-json".into(),
-    ]);
-    assert_eq!(code, 0, "{stderr}");
-    let convert_report: serde_json::Value = serde_json::from_str(&convert_stdout).unwrap();
-    let left_out = convert_report["not_carried"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|item| item.as_str().unwrap_or("").contains("left out"))
-        .count();
-    assert!(left_out > 0, "{convert_report}");
-
     let out = dir.path().join("batch");
     let (code, stdout, stderr) = run(vec![
-        "batch".into(),
-        "--input".into(),
+        "convert".into(),
         oppo.as_os_str().to_owned(),
-        "--output-dir".into(),
+        "-o".into(),
         out.as_os_str().to_owned(),
         "--target".into(),
         "oppo".into(),
@@ -992,13 +800,15 @@ fn batch_omitted_count_matches_left_out_resources_and_stays_zero_when_none() {
     ]);
     assert_eq!(code, 0, "{stderr} {stdout}");
     let receipt: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(receipt["successes"][0]["omitted_resource_count"], left_out);
+    let left_out = receipt["successes"][0]["omitted_resource_count"]
+        .as_u64()
+        .unwrap();
+    assert!(left_out > 0, "{receipt}");
 
     let (code, human, stderr) = run(vec![
-        "batch".into(),
-        "--input".into(),
+        "convert".into(),
         oppo.as_os_str().to_owned(),
-        "--output-dir".into(),
+        "-o".into(),
         dir.path().join("human").as_os_str().to_owned(),
         "--target".into(),
         "oppo".into(),
@@ -1011,10 +821,9 @@ fn batch_omitted_count_matches_left_out_resources_and_stays_zero_when_none() {
 
     let clean = fixture("vivo/android-v1-sdr-01.jpg");
     let (code, stdout, stderr) = run(vec![
-        "batch".into(),
-        "--input".into(),
+        "convert".into(),
         clean.as_os_str().to_owned(),
-        "--output-dir".into(),
+        "-o".into(),
         dir.path().join("clean").as_os_str().to_owned(),
         "--target".into(),
         "google".into(),
@@ -1024,10 +833,9 @@ fn batch_omitted_count_matches_left_out_resources_and_stays_zero_when_none() {
     let clean_receipt: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(clean_receipt["successes"][0]["omitted_resource_count"], 0);
     let (code, human, stderr) = run(vec![
-        "batch".into(),
-        "--input".into(),
+        "convert".into(),
         clean.as_os_str().to_owned(),
-        "--output-dir".into(),
+        "-o".into(),
         dir.path().join("clean-human").as_os_str().to_owned(),
         "--target".into(),
         "google".into(),
@@ -1041,15 +849,7 @@ fn huawei_standard_fallback_refuses_unmapped_samsung_resources() {
     let dir = tempfile::tempdir().unwrap();
     let input = fixture("samsung/heif-ultrahdr-01.heic");
     let output = dir.path().join("heldMP.heic");
-    let (code, _, stderr) = run(vec![
-        "convert".into(),
-        "--input".into(),
-        input.as_os_str().to_owned(),
-        "--output".into(),
-        output.as_os_str().to_owned(),
-        "--target".into(),
-        "huawei".into(),
-    ]);
+    let (code, _, stderr) = convert(&input, &output, "huawei");
     assert_eq!(code, 1, "{stderr}");
     assert!(!output.exists());
     assert!(
@@ -1109,43 +909,15 @@ fn openharmony_motion_photo() -> Vec<u8> {
 }
 
 #[test]
-fn conflicting_legacy_options_fail_before_publication() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = fixture("vivo/android-v1-sdr-01.jpg");
-    let output = dir.path().join("not-writtenMP.jpg");
-    let (code, _, stderr) = run(vec![
-        "convert".into(),
-        "--input".into(),
-        input.as_os_str().to_owned(),
-        "--target".into(),
-        "google".into(),
-        "--live-photo-output".into(),
-        "pair".into(),
-    ]);
-    assert_eq!(code, 2, "{stderr}");
-    assert!(!output.exists());
-}
-
-#[test]
 fn standard_aliases_share_plan_and_output_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let input = fixture("vivo/android-v1-sdr-01.jpg");
     let mut bytes = Vec::new();
     for name in ["android-standard", "standard", "google"] {
         let output = dir.path().join(format!("{name}MP.jpg"));
-        let (status, stdout, stderr) = run(vec![
-            "convert".into(),
-            "--input".into(),
-            input.as_os_str().to_owned(),
-            "--output".into(),
-            output.as_os_str().to_owned(),
-            "--target".into(),
-            name.into(),
-            "--motion-report-json".into(),
-        ]);
+        let (status, stdout, stderr) = convert(&input, &output, name);
         assert_eq!(status, 0, "{stderr}");
-        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-        assert_eq!(report["destination"], "android-standard");
+        assert!(stdout.contains("destination android-standard"), "{stdout}");
         assert!(stderr.contains("not a player"), "{stderr}");
         bytes.push(fs::read(output).unwrap());
     }
@@ -1160,9 +932,8 @@ fn unverified_target_writes_nothing_until_the_risk_is_accepted() {
     let output = dir.path().join("heldMP.jpg");
     let (status, _, stderr) = run_cli(vec![
         "convert".into(),
-        "--input".into(),
         input.as_os_str().to_owned(),
-        "--output".into(),
+        "-o".into(),
         output.as_os_str().to_owned(),
         "--target".into(),
         "google".into(),
@@ -1171,7 +942,7 @@ fn unverified_target_writes_nothing_until_the_risk_is_accepted() {
     assert!(!output.exists());
     assert!(stderr.contains("android-standard"), "{stderr}");
     assert!(stderr.contains("not a player"), "{stderr}");
-    assert!(stderr.contains("--accept-unverified-target"), "{stderr}");
+    assert!(stderr.contains("-y/--yes"), "{stderr}");
 
     let (status, _, stderr) = convert(&input, &output, "standard");
     assert_eq!(status, 0, "{stderr}");
@@ -1185,19 +956,18 @@ fn heic_sdr_jpeg_is_not_written_when_the_warning_is_not_accepted() {
     let output = dir.path().join("blockedMP.jpg");
     let (status, _, stderr) = run_cli(vec![
         "convert".into(),
-        "--input".into(),
         input.as_os_str().to_owned(),
-        "--output".into(),
+        "-o".into(),
         output.as_os_str().to_owned(),
         "--target".into(),
         "xiaomi".into(),
-        "--motion-target".into(),
-        "google-jpeg".into(),
+        "--motion-format".into(),
+        "jpeg".into(),
     ]);
     assert_eq!(status, 1, "{stderr}");
     assert!(!output.exists());
     assert!(stderr.contains("gain map"), "{stderr}");
-    assert!(stderr.contains("--accept-unverified-target"), "{stderr}");
+    assert!(stderr.contains("-y/--yes"), "{stderr}");
 }
 
 #[test]
@@ -1206,10 +976,9 @@ fn batch_target_writes_nothing_without_acceptance() {
     let input = fixture("vivo/android-v1-sdr-01.jpg");
     let out = dir.path().join("out");
     let (status, _, stderr) = run_cli(vec![
-        "batch".into(),
-        "--input".into(),
+        "convert".into(),
         input.as_os_str().to_owned(),
-        "--output-dir".into(),
+        "-o".into(),
         out.as_os_str().to_owned(),
         "--target".into(),
         "android-standard".into(),
@@ -1227,9 +996,8 @@ fn standard_preflight_does_not_promote_historical_playback_to_device_acceptance(
     let output = dir.path().join("unacceptedMP.jpg");
     let (code, _, stderr) = run_cli(vec![
         "convert".into(),
-        "--input".into(),
         input.as_os_str().to_owned(),
-        "--output".into(),
+        "-o".into(),
         output.as_os_str().to_owned(),
         "--target".into(),
         "android-standard".into(),

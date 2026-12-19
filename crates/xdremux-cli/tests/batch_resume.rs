@@ -30,10 +30,9 @@ fn path_arg(path: &Path) -> OsString {
 fn run(output: &Path, resume: bool) -> Value {
     let input = fixture();
     let mut arguments = vec![
-        OsString::from("batch"),
-        OsString::from("--input"),
+        OsString::from("convert"),
         path_arg(&input),
-        OsString::from("--output-dir"),
+        OsString::from("-o"),
         path_arg(output),
         OsString::from("--json"),
     ];
@@ -125,21 +124,18 @@ fn checkpoint_cannot_append_to_a_source_hard_link() {
     )
     .unwrap();
     fs::write(&source, &original).unwrap();
-    let checkpoint = root.path().join("journal");
-    let actual = root.path().join("journal.motion-photo.v4");
-    fs::hard_link(&source, actual).unwrap();
     let output = root.path().join("output");
+    fs::create_dir_all(&output).unwrap();
+    let actual = output.join(format!("{DEFAULT_MOTION_PHOTO_CHECKPOINT_NAME}.v4"));
+    fs::hard_link(&source, actual).unwrap();
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let code = xdremux_cli::run_from(
         [
-            OsString::from("batch"),
-            OsString::from("--input"),
+            OsString::from("convert"),
             path_arg(&source),
-            OsString::from("--output-dir"),
+            OsString::from("-o"),
             path_arg(&output),
-            OsString::from("--checkpoint"),
-            path_arg(&checkpoint),
             OsString::from("--json"),
         ],
         &mut stdout,
@@ -152,7 +148,7 @@ fn checkpoint_cannot_append_to_a_source_hard_link() {
     );
     assert_ne!(code, 0);
     assert!(
-        !output.exists(),
+        !output.join("source.xdremux.heic").exists(),
         "invalid checkpoint must fail before publication"
     );
 }

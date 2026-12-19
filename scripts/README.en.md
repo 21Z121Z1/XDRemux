@@ -13,7 +13,7 @@ Scripts in this directory build, measure, or validate the Rust product. They do 
 | `apple/` | Apple framework and device acceptance on the required platform. |
 | `diagnostics/` | Read-only media inspection and comparison. |
 | `performance/` | Measurements and budget checks. Baselines are in `../benchmarks/`. |
-| `distribution/` | Pinned native builds, arm64/macOS 27 packaging, relocation, archives, and isolated package checks. |
+| `distribution/` | Pinned native builds, macOS `arm64` / Linux `x86_64` / Windows `x86_64` packaging, linkage audits, archives, isolated smoke checks, and release validation. |
 
 Start with the applicable command:
 
@@ -25,9 +25,9 @@ python3 -m unittest tests.validation.test_repository_layout -v
 
 ## Understand package checks
 
-The `rust-cli-core.yml` workflow tests the portable Rust core on Linux, Windows, and macOS. Its product package job uses `xcode-27`, arm64, and a macOS 27 deployment target.
+The `rust-cli-core.yml` workflow tests the portable Rust core and builds relocatable packages for macOS (`xcode-27`, `arm64`, macOS 27 deployment target), Linux (`x86_64`), and Windows (`x86_64`). `release.yml` uses the same scripts to create verified Draft Releases.
 
-Packaging checks each bundled Mach-O file's architecture and deployment target. It then runs real conversions outside the checkout with only system paths. Feature-specific native checks and app acceptance remain separate requirements.
+Packaging checks each bundled Mach-O, ELF, or PE file's architecture and dynamic-linkage closure, then runs real conversions outside the checkout with a clean system-only environment. Feature-specific native checks remain separate requirements.
 
 ## Keep tools with their owner
 

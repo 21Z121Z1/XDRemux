@@ -2,6 +2,7 @@
 
 mod apple_portrait;
 mod error;
+mod exif_probe;
 mod hdr;
 mod icc;
 mod registered_hdr;
@@ -24,6 +25,7 @@ pub mod ultrahdr_jpeg;
 
 pub use apple_portrait::make_apple_portrait_focus_xmp;
 pub use error::{MetadataError, Result};
+pub use exif_probe::{probe_exif_camera_facts, ExifCameraFacts, ExifSubjectArea};
 pub use icc::{
     identify_sdr_color_space, iso_alternate_colour_primaries, sdr_icc_rgb8_to_srgb8,
     sdr_nclx_rgb8_to_srgb8, validate_iso_alternate_icc, SdrColorSpace,

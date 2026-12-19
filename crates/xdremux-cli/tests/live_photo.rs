@@ -38,9 +38,8 @@ fn exercise(relative: &str, expect_gain_map: bool) {
     let movie = dir.join("capture.mov");
     let args = vec![
         OsString::from("convert"),
-        OsString::from("--input"),
         arg(&input),
-        OsString::from("--output"),
+        OsString::from("-o"),
         arg(&image),
     ];
     let mut stdout = Vec::new();

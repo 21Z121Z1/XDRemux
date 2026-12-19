@@ -32,7 +32,7 @@ for fixture in "${fixtures[@]}"; do
   stem="$(basename "$fixture" .heic)"
   output="$XDREMUX_KEY1_STYLES_DIR/${stem}-standard-styles.heic"
   echo "convert $fixture -> $output"
-  "$cli" --lang en convert --input "$fixture" --output "$output" --apple-styles
+  "$cli" --lang en convert "$fixture" -o "$output" --apple styles
   test -s "$output"
 done
 

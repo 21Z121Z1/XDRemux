@@ -345,6 +345,211 @@ static NSDictionary *Readback(NSDictionary *request) {
     return @{@"schema_version":@2,@"sdr":sdr,@"hdr":expanded,@"hdr_content_headroom":@(contentHeadroom)};
 }
 
+@interface NSObject (XDDngStylesSPI)
++ (id)semanticStyleImageSettingsForScale:(XDNUSize)scale aspectRatio:(XDNUSize)ratio;
++ (id)styleTuningParametersForCast:(NSString *)cast;
++ (NSData *)stylePriorDataForCast:(NSString *)cast tone:(float)tone color:(float)color intensity:(float)intensity priorStrength:(float)strength;
+- (CGSize)thumbnailSize;
++ (id)workingColorSpace;
++ (CIImage *)learnStyleFromInputThumbnail:(CIImage *)source targetThumbnail:(CIImage *)target colorSpace:(id)space configuration:(id)config tuningParameters:(id)tuning error:(NSError **)error;
++ (CGSize)hardwareStyleEngineCoefficientPixelBufferSizeForUseCase:(NSUInteger)useCase;
+- (id)initWithOptionalMetalCommandQueue:(id<MTLCommandQueue>)queue useCase:(NSUInteger)useCase processingType:(NSUInteger)type optionalExternalMemoryResource:(id)memory;
+- (OSType)coefficientsPixelBufferPixelFormat;
+- (int)computeDeltaMapForSourcePixelBuffer:(CVPixelBufferRef)target targetPixelBuffer:(CVPixelBufferRef)source coefficients:(CVPixelBufferRef)coeff outputDeltaMapPixelBuffer:(CVPixelBufferRef)delta;
+- (int)computeOriginalUnstyledPixelBufferFrom:(CVPixelBufferRef)source inputDeltaMapPixelBuffer:(CVPixelBufferRef)delta inputCoefficientsPixelBuffer:(CVPixelBufferRef)coeff outputUnstyledPixelBuffer:(CVPixelBufferRef)out;
+@end
+
+static NSDictionary *Raw9(NSDictionary *request) {
+    Require(MTLCreateSystemDefaultDevice()!=nil,@"Metal is unavailable for RAW 9 rendering");
+    CIRAWFilter *f=[CIRAWFilter filterWithImageURL:[NSURL fileURLWithPath:request[@"input_path"]]];
+    Require([f.supportedDecoderVersions containsObject:CIRAWDecoderVersion9DNG],@"RAW9 DNG is unavailable for this file");
+    f.orientation=kCGImagePropertyOrientationUp;
+    f.scaleFactor=1;
+    f.decoderVersion=CIRAWDecoderVersion9DNG;
+    f.boostAmount=f.boostShadowAmount=f.shadowBias=f.localToneMapAmount=0;
+    f.gamutMappingEnabled=f.lensCorrectionEnabled=f.highlightRecoveryEnabled=NO;
+    f.contrastAmount=f.sharpnessAmount=f.detailAmount=f.despeckleAmount=0;
+    f.luminanceNoiseReductionAmount=f.colorNoiseReductionAmount=f.moireReductionAmount=0;
+    f.exposure=f.baselineExposure=0;
+    f.extendedDynamicRangeAmount=2;
+    CIImage *raw=f.outputImage;
+    Require(raw && [f.decoderVersion isEqual:CIRAWDecoderVersion9DNG] && f.scaleFactor==1,@"Cannot render full-size linear RAW9");
+    CGRect area=raw.extent;
+    size_t w=[request[@"width"] unsignedIntValue],h=[request[@"height"] unsignedIntValue];
+    Require(w && h && w<=1024 && h<=1024 && !CGRectIsEmpty(area) && !CGRectIsInfinite(area),@"Invalid RAW9 extent");
+    raw=[raw imageByApplyingTransform:CGAffineTransformMakeTranslation(-area.origin.x,-area.origin.y)];
+    double sy=h/area.size.height;
+    raw=[raw imageByApplyingFilter:@"CILanczosScaleTransform" withInputParameters:@{@"inputScale":@(sy),@"inputAspectRatio":@(w/area.size.width/sy)}];
+    CGColorSpaceRef linear=CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearDisplayP3);
+    @try {
+        NSDictionary *facts=Render([raw imageByCroppingToRect:CGRectMake(0,0,w,h)],Context(linear),linear,request[@"output_path"]);
+        return @{@"schema_version":@2,@"raster":facts,@"temperature":@(f.neutralTemperature),
+                 @"raw_width":@(area.size.width),@"raw_height":@(area.size.height)};
+    } @finally { CGColorSpaceRelease(linear); }
+}
+
+static NSDictionary *FindSetting(id settings,NSString *name,NSString *marker) {
+    if ([settings isKindOfClass:NSDictionary.class]) {
+        id candidate=settings[name];
+        if ([candidate isKindOfClass:NSDictionary.class] && candidate[marker]) return candidate;
+        settings=[settings allValues];
+    }
+    if ([settings isKindOfClass:NSArray.class]) for(id item in settings) {
+        NSDictionary *match=FindSetting(item,name,marker);
+        if(match) return match;
+    }
+    return nil;
+}
+
+static void LoadStyleFrameworks(void) {
+    for (NSString *name in @[@"NeutrinoCore",@"PhotoImaging",@"CMImaging"]) {
+        NSString *path=[NSString stringWithFormat:@"/System/Library/PrivateFrameworks/%@.framework/%@",name,name];
+        Require(dlopen(path.UTF8String,RTLD_NOW|RTLD_LOCAL)!=NULL, [@"Unavailable framework " stringByAppendingString:name]);
+    }
+}
+
+static NSData *StyleInput(NSString *dir,NSString *name,NSUInteger bytes) {
+    NSData *data=[NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:name]];
+    Require(data.length==bytes, [@"Invalid Styles input " stringByAppendingString:name]);
+    return data;
+}
+
+static NSDictionary *Learn(NSDictionary *request) {
+    LoadStyleFrameworks();
+    Class node=NSClassFromString(@"NUStyleTransferNode"),filter=NSClassFromString(@"PISemanticStyleFilter");
+    Class cfg=NSClassFromString(@"_NUStyleEngineConfiguration"),space=NSClassFromString(@"NUColorSpace");
+    Class thumb=NSClassFromString(@"_NUStyleTransferThumbnailProcessor"),learner=NSClassFromString(@"_NUStyleTransferLearnProcessor");
+    Check(node,YES,@selector(semanticStyleImageSettingsForScale:aspectRatio:),"@",@[@"{XDNUSize=qq}",@"{XDNUSize=qq}"]);
+    Check(filter,YES,@selector(styleTuningParametersForCast:),"@",@[@"@"]);
+    Check(filter,YES,@selector(stylePriorDataForCast:tone:color:intensity:priorStrength:),"@",@[@"@",@"f",@"f",@"f",@"f"]);
+    Check(cfg,NO,@selector(initWithConfigurationDictionary:),"@",@[@"@"]);
+    Check(cfg,NO,@selector(thumbnailSize),"{CGSize=dd}",@[]);
+    Check(space,YES,@selector(workingColorSpace),"@",@[]);
+    Check(thumb,YES,@selector(generateThumbnailForImage:targetSize:colorSpace:configuration:tuningParameters:error:),"@",@[@"@",@"{XDNUSize=qq}",@"@",@"@",@"@",@"^@"]);
+    Check(learner,YES,@selector(learnStyleFromInputThumbnail:targetThumbnail:colorSpace:configuration:tuningParameters:error:),"@",@[@"@",@"@",@"@",@"@",@"@",@"^@"]);
+    NSString *dir=request[@"input_path"];
+    id settings=[node semanticStyleImageSettingsForScale:(XDNUSize){1,1} aspectRatio:(XDNUSize){256,192}];
+    NSMutableDictionary *config=[FindSetting(settings,@"configuration",@"spotlightCountX") mutableCopy];
+    NSMutableDictionary *tuning=[FindSetting(settings,@"tuningParameters",@"LearningModulationStrength") mutableCopy];
+    Require(config && tuning,@"Missing native Learn settings");
+    [tuning addEntriesFromDictionary:[filter styleTuningParametersForCast:@"Standard"]];
+    NSData *prior=[filter stylePriorDataForCast:@"Standard" tone:0 color:0 intensity:1 priorStrength:[tuning[@"StylePriorStrength"] floatValue]];
+    Require(prior.length>0,@"Missing native Standard prior");
+    config[@"priorMatrix"]=prior;
+    config[@"useFloat16"]=@YES;
+    config[@"applyDithering"]=@NO;
+    config[@"applySyntheticNoise"]=@NO;
+    id wrapper=[[cfg alloc] initWithConfigurationDictionary:config];
+    CGSize size=[wrapper thumbnailSize];
+    Require(size.width>0 && size.height>0 && size.width<=1024 && size.height<=1024,@"Invalid native Learn size");
+    XDNUSize ts={llround(size.width),llround(size.height)};
+    id color=[space workingColorSpace];
+    CIContext *context=Context(NULL);
+    NSError *error=nil;
+    NSMutableArray *pair=[NSMutableArray array];
+    CGColorSpaceRef linear=CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearDisplayP3);
+    @try {
+        for (NSString *name in @[@"source.f32",@"target.f32"]) {
+            NSData *data=StyleInput(dir,name,256*192*16);
+            CIImage *input=[CIImage imageWithBitmapData:data bytesPerRow:256*16 size:CGSizeMake(256,192) format:kCIFormatRGBAf colorSpace:linear];
+            CIImage *guide=[thumb generateThumbnailForImage:input targetSize:ts colorSpace:color configuration:config tuningParameters:tuning error:&error];
+            Require(guide!=nil,error.description ?: @"Native Learn thumbnail failed");
+            [pair addObject:guide];
+        }
+    } @finally { CGColorSpaceRelease(linear); }
+    CIImage *key=[learner learnStyleFromInputThumbnail:pair[0] targetThumbnail:pair[1] colorSpace:color configuration:config tuningParameters:tuning error:&error];
+    Require(key && key.extent.size.width==160 && key.extent.size.height==162,error.description ?: @"Unsupported Learn coefficient geometry");
+    NSMutableData *bytes=[NSMutableData dataWithLength:160*162*2];
+    [context render:key toBitmap:bytes.mutableBytes rowBytes:320 bounds:key.extent format:kCIFormatRh colorSpace:NULL];
+    Require([bytes writeToFile:request[@"output_path"] atomically:YES],@"Cannot save learned coefficients");
+    return @{@"schema_version":@2,@"coefficient_bytes":@(bytes.length)};
+}
+
+static CVPixelBufferRef StyleBuffer(size_t w,size_t h,OSType fmt) {
+    CVPixelBufferRef buffer=NULL;
+    NSDictionary *attrs=@{(__bridge id)kCVPixelBufferIOSurfacePropertiesKey:@{},(__bridge id)kCVPixelBufferMetalCompatibilityKey:@YES};
+    Require(CVPixelBufferCreate(NULL,w,h,fmt,(__bridge CFDictionaryRef)attrs,&buffer)==kCVReturnSuccess,@"Cannot allocate Styles pixel buffer");
+    return buffer;
+}
+
+static void LoadBuffer(CVPixelBufferRef buffer,NSData *input) {
+    OSType fmt=CVPixelBufferGetPixelFormatType(buffer);
+    size_t width=CVPixelBufferGetWidth(buffer)*(fmt==kCVPixelFormatType_64RGBAHalf?4:1),height=CVPixelBufferGetHeight(buffer);
+    Require(input.length==width*height*2,@"Invalid half buffer");
+    Require(CVPixelBufferLockBaseAddress(buffer,0)==kCVReturnSuccess,@"Cannot map Styles input");
+    const __fp16 *src=input.bytes;
+    uint8_t *base=CVPixelBufferGetBaseAddress(buffer);
+    for(size_t y=0;y<height;y++) {
+        uint8_t *row=base+y*CVPixelBufferGetBytesPerRow(buffer);
+        if(fmt==kCVPixelFormatType_OneComponent32Float) {
+            for(size_t x=0;x<width;x++) ((float *)row)[x]=src[y*width+x];
+        } else memcpy(row,src+y*width,width*2);
+    }
+    CVPixelBufferUnlockBaseAddress(buffer,0);
+}
+
+static void SaveBuffer(CVPixelBufferRef buffer,NSString *path) {
+    size_t width=CVPixelBufferGetWidth(buffer)*4,height=CVPixelBufferGetHeight(buffer);
+    NSMutableData *data=[NSMutableData dataWithLength:width*height*4];
+    Require(CVPixelBufferLockBaseAddress(buffer,kCVPixelBufferLock_ReadOnly)==kCVReturnSuccess,@"Cannot map Styles output");
+    const uint8_t *base=CVPixelBufferGetBaseAddress(buffer);
+    float *out=data.mutableBytes;
+    for(size_t y=0;y<height;y++) {
+        const __fp16 *row=(const __fp16 *)(base+y*CVPixelBufferGetBytesPerRow(buffer));
+        for(size_t x=0;x<width;x++) out[y*width+x]=row[x];
+    }
+    CVPixelBufferUnlockBaseAddress(buffer,kCVPixelBufferLock_ReadOnly);
+    Require([data writeToFile:path atomically:YES],@"Cannot save Styles output");
+}
+
+static void FinishQueue(id<MTLCommandQueue> queue) {
+    id<MTLCommandBuffer> command=[queue commandBuffer];
+    [command commit];
+    [command waitUntilCompleted];
+    Require(command.status==MTLCommandBufferStatusCompleted,command.error.description ?: @"Styles compute failed");
+}
+
+static NSDictionary *Delta(NSDictionary *request) {
+    LoadStyleFrameworks();
+    Class cls=NSClassFromString(@"CMISmartStyleUtilitiesV1");
+    Check(cls,YES,@selector(hardwareStyleEngineCoefficientPixelBufferSizeForUseCase:),"{CGSize=dd}",@[@"Q"]);
+    Check(cls,NO,@selector(initWithOptionalMetalCommandQueue:useCase:processingType:optionalExternalMemoryResource:),"@",@[@"@",@"Q",@"Q",@"@"]);
+    Check(cls,NO,@selector(coefficientsPixelBufferPixelFormat),"I",@[]);
+    NSArray *buffers=@[@"^{__CVBuffer=}",@"^{__CVBuffer=}",@"^{__CVBuffer=}",@"^{__CVBuffer=}"];
+    Check(cls,NO,@selector(computeDeltaMapForSourcePixelBuffer:targetPixelBuffer:coefficients:outputDeltaMapPixelBuffer:),"i",buffers);
+    Check(cls,NO,@selector(computeOriginalUnstyledPixelBufferFrom:inputDeltaMapPixelBuffer:inputCoefficientsPixelBuffer:outputUnstyledPixelBuffer:),"i",buffers);
+    CGSize size=[cls hardwareStyleEngineCoefficientPixelBufferSizeForUseCase:1];
+    Require(size.width==160 && size.height==162,@"Unsupported native coefficient layout");
+    id<MTLCommandQueue> queue=[MTLCreateSystemDefaultDevice() newCommandQueue];
+    Require(queue!=nil,@"Metal unavailable for native Delta");
+    id ops=[[cls alloc] initWithOptionalMetalCommandQueue:queue useCase:1 processingType:0 optionalExternalMemoryResource:nil];
+    OSType fmt=[ops coefficientsPixelBufferPixelFormat];
+    Require(fmt==kCVPixelFormatType_OneComponent16Half || fmt==kCVPixelFormatType_OneComponent32Float,@"Unsupported native coefficient format");
+    CVPixelBufferRef src=NULL,aim=NULL,coeff=NULL,delta=NULL,replay=NULL;
+    NSString *dir=request[@"input_path"],*out=request[@"output_path"];
+    @try {
+        src=StyleBuffer(256,192,kCVPixelFormatType_64RGBAHalf);
+        aim=StyleBuffer(256,192,kCVPixelFormatType_64RGBAHalf);
+        delta=StyleBuffer(256,192,kCVPixelFormatType_64RGBAHalf);
+        replay=StyleBuffer(256,192,kCVPixelFormatType_64RGBAHalf);
+        coeff=StyleBuffer(size.width,size.height,fmt);
+        LoadBuffer(src,StyleInput(dir,@"source.f16",256*192*8));
+        LoadBuffer(aim,StyleInput(dir,@"target.f16",256*192*8));
+        LoadBuffer(coeff,StyleInput(dir,@"key.f16",51840));
+        // CMI orders these arguments as unstyled reference, then styled input.
+        Require([ops computeDeltaMapForSourcePixelBuffer:aim targetPixelBuffer:src coefficients:coeff outputDeltaMapPixelBuffer:delta]==0,@"Native Delta failed");
+        FinishQueue(queue);
+        Require([ops computeOriginalUnstyledPixelBufferFrom:src inputDeltaMapPixelBuffer:delta inputCoefficientsPixelBuffer:coeff outputUnstyledPixelBuffer:replay]==0,@"Native Delta replay failed");
+        FinishQueue(queue);
+        SaveBuffer(delta,[out stringByAppendingPathComponent:@"delta.f32"]);
+        SaveBuffer(replay,[out stringByAppendingPathComponent:@"replay.f32"]);
+    } @finally {
+        CVPixelBufferRelease(src); CVPixelBufferRelease(aim); CVPixelBufferRelease(coeff);
+        CVPixelBufferRelease(delta); CVPixelBufferRelease(replay);
+    }
+    return @{@"schema_version":@2};
+}
+
 NSDictionary *XDStylesPerform(NSDictionary *request, NSError **error) {
     NSDictionary *result=nil;
     NSError *failure=nil;
@@ -357,7 +562,13 @@ NSDictionary *XDStylesPerform(NSDictionary *request, NSError **error) {
         else if([request[@"operation"] isEqualToString:@"live-styles-decode"]) result=XDLivePhotoVideo(request, NO);
         else if([request[@"operation"] isEqualToString:@"live-hlg-readback"]) result=XDLivePhotoVideo(request, YES);
         else if([request[@"operation"] isEqualToString:@"styles-decode-matte"]) result=DecodeMatte(request);
-        else result=Encode(request);
+        else if([request[@"operation"] isEqualToString:@"styles-raw9"]) result=Raw9(request);
+        else if([request[@"operation"] isEqualToString:@"styles-learn"]) result=Learn(request);
+        else if([request[@"operation"] isEqualToString:@"styles-delta"]) result=Delta(request);
+        else if([request[@"operation"] isEqualToString:@"styles-thumbnail-codes"]) {
+            NSDictionary *raster=Render(RawImage(request[@"input_path"]),Context(NULL),NULL,request[@"output_path"]);
+            result=@{@"schema_version":@2,@"raster":raster};
+        } else result=Encode(request);
     } @catch(NSException *exception) {
         failure=[NSError errorWithDomain:@"XDStylesNative" code:1 userInfo:@{NSLocalizedDescriptionKey:exception.reason ?: exception.name}];
     }

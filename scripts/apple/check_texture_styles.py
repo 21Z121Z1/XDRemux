@@ -169,6 +169,7 @@ def main():
             run(['cargo','build',*rust_profile,'--locked','-p','xdremux-cli'],out/'rust-build.log')
         adapter=Path(subprocess.check_output(['swift','build',*swift_profile,'--show-bin-path'],cwd=ROOT,text=True).strip())/'xdremux-apple-adapter'
         cli=ROOT/('target/release/xdremux' if args.release else 'target/debug/xdremux')
+        dev_cli=ROOT/('target/release/xdremux-dev' if args.release else 'target/debug/xdremux-dev')
         summary['build_configuration']='release' if args.release else 'debug'
         observer=out/'observe-adapter.py';observer.write_text(WRAPPER);observer.chmod(0o755)
         observations=out/'native';observations.mkdir(exist_ok=True)
@@ -180,19 +181,19 @@ def main():
             assert digest(fixture)==manifest[str(fixture.relative_to(ROOT/'fixtures'))]
             case=out/(fixture.parent.name+'__'+fixture.stem);case.mkdir()
             baseline=case/'standard-hdr.heic';styled=case/'styles-texture.heic'
-            run([cli,'convert','--input',fixture,'--output',baseline],case/'baseline.log',env)
-            run([cli,'convert','--input',fixture,'--output',styled,'--apple-styles'],case/'convert.log',env)
-            run([cli,'validate',styled,'--apple-styles'],case/'validate.log',env)
-            run([cli,'validate',baseline,'--apple-styles'],case/'baseline-feature-validation.log',env,success=False)
+            run([cli,'convert',fixture,'-o',baseline],case/'baseline.log',env)
+            run([cli,'convert',fixture,'-o',styled,'--apple','styles'],case/'convert.log',env)
+            run([dev_cli,'validate',styled,'--apple-styles'],case/'validate.log',env)
+            run([dev_cli,'validate',baseline,'--apple-styles'],case/'baseline-feature-validation.log',env,success=False)
             facts=check(styled,baseline,adapter,case);facts['fixture']=str(fixture.relative_to(ROOT));summary['cases'].append(facts)
             if index==0:
                 batch=case/'batch';batch.mkdir()
-                run([cli,'batch','--input',fixture,'--output-dir',batch,'--apple-styles','--jobs','2','--json'],case/'batch.log',env)
+                run([cli,'convert',fixture,'-o',batch,'--apple','styles','-j','2','--json'],case/'batch.log',env)
                 paths=list(batch.glob('*.heic'));assert len(paths)==1
                 facts=check(paths[0],baseline,adapter,case);facts['entry_point']='batch';summary['cases'].append(facts)
                 sentinel=case/'existing.heic';sentinel.write_bytes(b'previous published output')
                 failing={**env,'XDREMUX_TEXTURE_INJECT_FAILURE':'texture-infer'}
-                run([cli,'convert','--input',fixture,'--output',sentinel,'--apple-styles'],case/'expected-failure.log',failing,success=False)
+                run([cli,'convert',fixture,'-o',sentinel,'--apple','styles'],case/'expected-failure.log',failing,success=False)
                 assert sentinel.read_bytes()==b'previous published output','native failure damaged published output'
                 summary['atomic_failure_preserves_existing_output']=True
         assert any(c['people']>0 for c in summary['cases']), 'fixture run did not exercise measured person statistics'

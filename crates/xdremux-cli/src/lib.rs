@@ -3,6 +3,7 @@
 mod categorize;
 mod hdr_look;
 mod i18n;
+mod models;
 mod reconstruct_styles;
 mod validate;
 
@@ -12,19 +13,20 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use clap::{error::ErrorKind, ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{error::ErrorKind, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use i18n::{message, Language};
 use serde_json::json;
 use xdremux_engine::{
     explicit_jpeg_preflight, target_preflight, AppleFeatureRequest, ConversionRequest,
-    ConversionTarget, HdrExportProfile, LivePhotoOutput, MotionOutputTarget,
-    MotionVideoCompatibility, TargetAssetKind, TargetPreflight,
+    ConversionTarget, InferenceBackendPreference, LivePhotoOutput, MotionOutputTarget,
+    MotionVideoCompatibility, PortableModelProfile, TargetAssetKind, TargetPreflight,
 };
 use xdremux_runtime::{
     is_harmony_motion_photo, motion_photo_checkpoint_path, plan_batch_items,
-    resolve_motion_output_target, AndroidMotionPhotoFileReceipt, AndroidMotionPhotoPairSource,
-    ApplePortraitSemanticProfile, BatchAssetKind, BatchExecutionOptions, BatchPlanOptions,
-    BatchSuccessDisposition, PortableRuntime, VendorMetadataCarry,
+    resolve_motion_output_target, AndroidMotionPhotoFileReceipt, ApplePortraitSemanticProfile,
+    BatchAssetKind, BatchExecutionOptions, BatchPlanOptions, BatchSuccessDisposition,
+    PortableInferConfig, PortablePortraitOptions, PortableRuntime, PortableStylesOptions,
+    VendorMetadataCarry,
 };
 use xdremux_source::{
     inspect_path, motion_still_encoding, probe_bytes, MotionStillEncoding, SourceAsset,
@@ -60,7 +62,7 @@ impl CliOutcome {
 #[command(
     name = "xdremux",
     version,
-    about = "Convert and inspect ProXDR and Motion Photo assets with the canonical Rust runtime.",
+    about = "Convert, organize, and render HDR look for ProXDR, Motion Photo, and Styles assets.",
     disable_help_subcommand = true
 )]
 struct Cli {
@@ -73,27 +75,44 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum RootCommand {
+    /// Convert one or more supported files or directories.
+    Convert(ConvertArgs),
     /// Render HDR stills and Live Photos with De-LTM or the original look.
     HdrLook(hdr_look::HdrLookArgs),
-    /// Reconstruct relative scene HDR using a photo's embedded Photographic Styles resources (macOS).
-    ReconstructStyles(reconstruct_styles::ReconstructStylesArgs),
-    /// Inspect one input without converting it.
-    Inspect(InspectArgs),
-    /// Convert one supported source with the unified Rust engine/runtime.
-    Convert(ConvertArgs),
-    /// Convert a deterministic batch of supported assets.
-    Batch(BatchArgs),
     /// Classify photo assets and publish them into deterministic folders.
     Categorize(categorize::CategorizeArgs),
+    /// List or verify local portable ONNX models for cross-platform Portrait and Styles inference.
+    Models(models::ModelsArgs),
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "xdremux-dev",
+    version,
+    about = "Internal development, validation, and research diagnostics for XDRemux.",
+    disable_help_subcommand = true
+)]
+struct DevCli {
+    /// Human-readable language (en or zh-CN); JSON is never translated.
+    #[arg(long, global = true, value_name = "LANG", value_parser = Language::parse)]
+    lang: Option<Language>,
+    #[command(subcommand)]
+    command: DevCommand,
+}
+
+#[derive(Debug, Subcommand)]
+enum DevCommand {
+    /// Inspect one input without converting it.
+    Inspect(InspectArgs),
     /// Validate one canonical output without converting it.
     Validate(validate::ValidateArgs),
+    /// Reconstruct relative scene HDR using a photo's embedded Photographic Styles resources (macOS).
+    ReconstructStyles(reconstruct_styles::ReconstructStylesArgs),
 }
 
 #[derive(Debug)]
 struct CinematicEnvelopeArgs {
-    /// Ordinary input video; it is never replaced.
     input: PathBuf,
-    /// New MOV output path; existing files are never replaced.
     output: PathBuf,
     options: xdremux_runtime::CinematicEnvelopeOptions,
 }
@@ -108,48 +127,133 @@ struct InspectArgs {
     json: bool,
 }
 
-#[derive(Debug, Args, Default)]
-struct ProductConversionArgs {
-    /// Explicit HDR alternate encoding for ProXDR stills; compatible retains the default layout.
-    #[arg(long, default_value = "compatible", value_name = "compatible|bt2020-pq|bt2020-hlg", conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_portrait_oppo", "apple_styles", "apple_cinematic"])]
-    hdr_profile: HdrExportProfile,
-    /// Live Photo container: pair (default) or pvt directory; other assets keep their format.
-    #[arg(long, default_value = "pair", value_name = "pair|pvt")]
-    live_photo_output: LivePhotoOutput,
-    /// Write the registered APP8 declaration into a two-image JPEG.
-    ///
-    /// The reduced-view offset is not yet confirmed by an independent producer
-    /// sample, so this stays opt-in.
-    #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_portrait_oppo", "apple_styles", "apple_cinematic"])]
-    jpeg_registered_metadata: bool,
-    /// Preserve compatibility with OPPO Gallery when converting ProXDR still images.
-    #[arg(long, conflicts_with_all = ["apple_portrait", "apple_portrait_oppo", "apple_styles", "apple_cinematic"])]
-    oppo_compatible: bool,
-    /// Preserve the complete Apple Portrait editing resource set using Vision semantics.
-    #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait_oppo", "apple_styles", "apple_cinematic"])]
-    apple_portrait: bool,
-    /// Use OPPO depth and available masks without Vision; reduced portrait effects (macOS).
-    #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_styles", "apple_cinematic"])]
-    apple_portrait_oppo: bool,
-    /// Generate Photographic Styles and Texture Styles for supported stills and Live Photos (macOS 27).
-    #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_portrait_oppo", "apple_cinematic"])]
-    apple_styles: bool,
-    /// Infer pending Cinematic editing metadata for ordinary video (macOS 27).
-    #[arg(long, conflicts_with_all = ["oppo_compatible", "apple_portrait", "apple_portrait_oppo", "apple_styles"])]
-    apple_cinematic: bool,
-    /// Override recorded/automatically estimated Cinematic 35mm-equivalent focal length.
-    #[arg(long, value_name = "MM", requires = "apple_cinematic")]
-    focal_length_35mm: Option<f32>,
-    /// Assumed capture aperture for Cinematic rendering metadata.
-    #[arg(long, value_name = "F", requires = "apple_cinematic")]
-    aperture: Option<f32>,
+fn parse_inference_backend(raw: &str) -> Result<InferenceBackendPreference, String> {
+    raw.parse::<InferenceBackendPreference>()
+        .map_err(|msg| format!("{msg} (got '{raw}')"))
 }
 
-impl ProductConversionArgs {
-    fn request(&self) -> ConversionRequest {
-        let mut request = if self.oppo_compatible {
-            ConversionRequest::oppo_gallery_compatible()
-        } else if self.apple_portrait || self.apple_portrait_oppo {
+fn parse_focus_point(raw: &str) -> Result<(f64, f64), String> {
+    let mut parts = raw.split(',');
+    let x_str = parts
+        .next()
+        .ok_or_else(|| "expected X,Y normalized coordinates (e.g. 0.5,0.4)".to_owned())?;
+    let y_str = parts
+        .next()
+        .ok_or_else(|| "expected X,Y normalized coordinates (e.g. 0.5,0.4)".to_owned())?;
+    if parts.next().is_some() {
+        return Err("expected exactly two comma-separated coordinates X,Y".to_owned());
+    }
+    let x: f64 = x_str
+        .trim()
+        .parse()
+        .map_err(|e| format!("invalid focus-point X '{x_str}': {e}"))?;
+    let y: f64 = y_str
+        .trim()
+        .parse()
+        .map_err(|e| format!("invalid focus-point Y '{y_str}': {e}"))?;
+    if !x.is_finite() || !y.is_finite() || !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        return Err("focus-point coordinates must be finite and within [0.0, 1.0]".to_owned());
+    }
+    Ok((x, y))
+}
+
+fn parse_portrait_aperture(raw: &str) -> Result<f64, String> {
+    let value: f64 = raw
+        .trim()
+        .parse()
+        .map_err(|e| format!("invalid --portrait-aperture '{raw}': {e}"))?;
+    if !value.is_finite() || !(1.0..=32.0).contains(&value) {
+        return Err("--portrait-aperture must be finite and between 1.0 and 32.0".to_owned());
+    }
+    Ok(value)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
+pub(crate) enum MotionFormat {
+    /// Apple Live Photo HEIC + MOV file pair.
+    Pair,
+    /// Apple Live Photo PVT directory bundle.
+    Pvt,
+    /// Single-file Google Motion Photo JPEG.
+    Jpeg,
+    /// Single-file Google Motion Photo HEIC.
+    Heic,
+}
+
+impl MotionFormat {
+    const fn to_motion_target(self) -> MotionOutputTarget {
+        match self {
+            Self::Pair => MotionOutputTarget::ApplePair,
+            Self::Pvt => MotionOutputTarget::ApplePvt,
+            Self::Jpeg => MotionOutputTarget::GoogleJpeg,
+            Self::Heic => MotionOutputTarget::GoogleHeic,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
+pub(crate) enum AppleFeature {
+    /// Generate or preserve the complete Apple Portrait editing resource set (cross-platform).
+    Portrait,
+    /// Use captured OPPO depth and masks without Vision (single files with portable).
+    PortraitOppo,
+    /// Generate Photographic Styles and Texture Styles for HDR stills (cross-platform), DNGs, and Live Photos (macOS 27).
+    Styles,
+    /// Create a pending Cinematic MOV (portable center AF or macOS 27).
+    Cinematic,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct AppleSelection {
+    portrait: bool,
+    portrait_oppo: bool,
+    styles: bool,
+    cinematic: bool,
+}
+
+impl AppleSelection {
+    fn from_features(features: &[AppleFeature]) -> Result<Self, &'static str> {
+        let unique = features.iter().copied().collect::<BTreeSet<_>>();
+        if unique.len() > 1 {
+            if unique.contains(&AppleFeature::Portrait)
+                && unique.contains(&AppleFeature::PortraitOppo)
+            {
+                return Err("cannot combine portrait and portrait-oppo");
+            }
+            return Err(
+                "combining multiple Apple editing features in one conversion is not yet supported",
+            );
+        }
+        let mut selection = Self::default();
+        if let Some(feature) = unique.into_iter().next() {
+            match feature {
+                AppleFeature::Portrait => selection.portrait = true,
+                AppleFeature::PortraitOppo => selection.portrait_oppo = true,
+                AppleFeature::Styles => selection.styles = true,
+                AppleFeature::Cinematic => selection.cinematic = true,
+            }
+        }
+        Ok(selection)
+    }
+
+    const fn any(self) -> bool {
+        self.portrait || self.portrait_oppo || self.styles || self.cinematic
+    }
+
+    const fn portrait_any(self) -> bool {
+        self.portrait || self.portrait_oppo
+    }
+
+    const fn portrait_profile(self) -> ApplePortraitSemanticProfile {
+        if self.portrait_oppo {
+            ApplePortraitSemanticProfile::OppoNative
+        } else {
+            ApplePortraitSemanticProfile::Complete
+        }
+    }
+
+    fn request(self, live_photo_output: LivePhotoOutput) -> ConversionRequest {
+        let mut request = if self.portrait_any() {
             ConversionRequest {
                 apple_features: AppleFeatureRequest {
                     portrait: true,
@@ -157,7 +261,7 @@ impl ProductConversionArgs {
                 },
                 ..ConversionRequest::default()
             }
-        } else if self.apple_cinematic {
+        } else if self.cinematic {
             ConversionRequest {
                 apple_features: AppleFeatureRequest {
                     cinematic: true,
@@ -165,7 +269,7 @@ impl ProductConversionArgs {
                 },
                 ..ConversionRequest::default()
             }
-        } else if self.apple_styles {
+        } else if self.styles {
             ConversionRequest {
                 apple_features: AppleFeatureRequest {
                     photographic_styles: true,
@@ -176,85 +280,8 @@ impl ProductConversionArgs {
         } else {
             ConversionRequest::default()
         };
-        request.live_photo_output = self.live_photo_output;
-        request.hdr_profile = self.hdr_profile;
-        request.registered_jpeg_metadata = self.jpeg_registered_metadata;
+        request.live_photo_output = live_photo_output;
         request
-    }
-
-    fn cinematic_options(&self) -> xdremux_runtime::CinematicEnvelopeOptions {
-        xdremux_runtime::CinematicEnvelopeOptions {
-            focal_length: self.focal_length_35mm.map_or(
-                xdremux_runtime::CinematicFocalLength::Automatic,
-                xdremux_runtime::CinematicFocalLength::Assumed,
-            ),
-            aperture: self.aperture.unwrap_or(2.8),
-        }
-    }
-
-    fn portrait_profile(&self) -> ApplePortraitSemanticProfile {
-        if self.apple_portrait_oppo {
-            ApplePortraitSemanticProfile::OppoNative
-        } else {
-            ApplePortraitSemanticProfile::Complete
-        }
-    }
-}
-
-#[derive(Debug, Args)]
-#[command(group(ArgGroup::new("motion_destination").multiple(true)))]
-struct ConvertArgs {
-    /// Input ProXDR, Motion Photo, or ordinary video with --apple-cinematic.
-    #[arg(long, value_name = "INPUT")]
-    input: PathBuf,
-    /// Output HEIC, MOV, or Google Motion Photo JPEG; Cinematic uses .xdremux.mov.
-    #[arg(long, value_name = "OUTPUT")]
-    output: Option<PathBuf>,
-    /// Destination. `standard` and `google` are aliases of `android-standard`. Vendor targets publish a real file.
-    #[arg(
-        long,
-        value_name = "TARGET",
-        group = "motion_destination",
-        conflicts_with_all = ["live_photo_output", "oppo_compatible"]
-    )]
-    target: Option<ConversionTarget>,
-    /// Motion Photo destination; Google targets produce one file without transcoding.
-    #[arg(
-        long,
-        value_name = "apple-pair|apple-pvt|google-jpeg|google-heic",
-        group = "motion_destination",
-        conflicts_with = "live_photo_output"
-    )]
-    motion_target: Option<MotionOutputTarget>,
-    /// Companion Apple Live Photo MOV (requires a Google HEIC-capable destination).
-    #[arg(long, value_name = "MOV", requires = "motion_destination")]
-    motion_video: Option<PathBuf>,
-    /// Preserve all video container bytes (the only supported mode).
-    #[arg(long, value_name = "preserve", requires = "motion_destination")]
-    motion_video_compat: Option<MotionVideoCompatibility>,
-    /// Write a complete Google Motion Photo resource audit as JSON to stdout.
-    #[arg(long, requires = "motion_destination")]
-    motion_report_json: bool,
-    /// Continue after the unverified-target warning. Does not enable a missing encoder.
-    #[arg(long, requires = "target")]
-    accept_unverified_target: bool,
-    /// Use a source-bound fixed-view camera estimate; explicit --focal-length-35mm takes priority.
-    #[arg(long, value_name = "JSON", requires = "apple_cinematic")]
-    cinematic_camera_estimate: Option<PathBuf>,
-    #[command(flatten)]
-    product: ProductConversionArgs,
-}
-
-impl ConvertArgs {
-    fn cinematic_options(&self) -> xdremux_runtime::CinematicEnvelopeOptions {
-        let mut options = self.product.cinematic_options();
-        if self.product.focal_length_35mm.is_none() {
-            if let Some(path) = &self.cinematic_camera_estimate {
-                options.focal_length =
-                    xdremux_runtime::CinematicFocalLength::CameraEstimate(path.clone());
-            }
-        }
-        options
     }
 }
 
@@ -276,71 +303,175 @@ fn parse_batch_jobs(raw: &str) -> Result<usize, String> {
 }
 
 #[derive(Debug, Args)]
-#[command(group(ArgGroup::new("motion_destination").multiple(true)))]
-struct BatchArgs {
-    /// Explicit input file. Repeat to add multiple files.
-    #[arg(long = "input", value_name = "FILE")]
+struct ConvertArgs {
+    /// Input files or directories.
+    #[arg(required = true, value_name = "INPUT")]
     inputs: Vec<PathBuf>,
-    /// Discover image inputs, or video inputs with --apple-cinematic. Repeatable.
-    #[arg(long = "input-dir", value_name = "DIR")]
-    input_dirs: Vec<PathBuf>,
-    /// Recurse below each input directory. Symlinks are never followed.
-    #[arg(long)]
+    /// Output file (single input) or output directory.
+    ///
+    /// When omitted, each output is written beside its source without overwriting it.
+    #[arg(short = 'o', long, value_name = "PATH", conflicts_with = "in_place")]
+    output: Option<PathBuf>,
+    /// Replace ProXDR still inputs in place (stills only).
+    #[arg(long, conflicts_with_all = ["output", "categorize", "resume"])]
+    in_place: bool,
+    /// Recurse into input directories. Symlinks are never followed.
+    #[arg(short = 'r', long)]
     recursive: bool,
-    /// Place generated HEIC or Cinematic MOV outputs in this directory.
-    ///
-    /// When omitted, each output is written beside its source with an .xdremux suffix.
-    #[arg(long, value_name = "DIR")]
-    output_dir: Option<PathBuf>,
-    /// Destination for every item. `standard` and `google` are aliases of `android-standard`.
-    #[arg(
-        long,
-        value_name = "TARGET",
-        group = "motion_destination",
-        conflicts_with_all = ["live_photo_output", "oppo_compatible"]
-    )]
+    /// Destination platform or vendor preset (default: apple).
+    #[arg(long, value_name = "TARGET")]
     target: Option<ConversionTarget>,
-    /// Motion Photo destination: Apple pair/PVT or one Google JPEG/HEIC file.
+    /// Explicit Motion Photo package or container override: pair, pvt, jpeg, or heic.
+    #[arg(long, value_enum, value_name = "FORMAT")]
+    motion_format: Option<MotionFormat>,
+    /// Apple editing features (comma-separated: portrait, portrait-oppo, styles, cinematic).
+    #[arg(long, value_enum, value_delimiter = ',', value_name = "FEATURES")]
+    apple: Vec<AppleFeature>,
+    /// Inference backend for Portrait/Styles: auto (default), portable (ONNX), or apple (macOS).
     #[arg(
         long,
-        value_name = "apple-pair|apple-pvt|google-jpeg|google-heic",
-        group = "motion_destination",
-        conflicts_with = "live_photo_output"
+        default_value = "auto",
+        value_name = "auto|portable|apple",
+        value_parser = parse_inference_backend
     )]
-    motion_target: Option<MotionOutputTarget>,
-    /// Preserve all video container bytes (the only supported mode).
-    #[arg(long, value_name = "preserve", requires = "motion_destination")]
-    motion_video_compat: Option<MotionVideoCompatibility>,
-    /// Continue after the unverified-target warning. Does not enable a missing encoder.
-    #[arg(long, requires = "target")]
-    accept_unverified_target: bool,
-    /// Reuse a completed Live Photo pair only when durable source provenance matches.
+    inference_backend: InferenceBackendPreference,
+    /// Directory containing models.json and ONNX weights for portable inference.
+    #[arg(long, value_name = "DIR")]
+    models_dir: Option<PathBuf>,
+    /// Portable ONNX model profile: standard (default) or high-quality.
+    #[arg(
+        long,
+        default_value = "standard",
+        value_name = "standard|high-quality",
+        value_parser = models::parse_profile
+    )]
+    model_profile: PortableModelProfile,
+    /// Explicitly allow user-supplied research-only model weights (such as Depth Pro 2).
     #[arg(long)]
-    skip_existing: bool,
-    /// Resume completed Live Photo work from the durable checkpoint and retry remaining items.
-    #[arg(long)]
-    resume: bool,
-    /// Durable Motion Photo checkpoint base path.
-    ///
-    /// The v4 journal is stored at this path with `.motion-photo.v4` appended.
-    #[arg(long, value_name = "FILE")]
-    checkpoint: Option<PathBuf>,
-    /// File converted assets by asset type and primary capture mode.
-    #[arg(long)]
-    categorize: bool,
-    #[command(flatten)]
-    product: ProductConversionArgs,
+    allow_research_models: bool,
+    /// Explicit normalized focus point X,Y in [0,1] for portable Portrait conversion.
+    #[arg(long, value_name = "X,Y", value_parser = parse_focus_point)]
+    focus_point: Option<(f64, f64)>,
+    /// Simulated Portrait aperture f-number in [1.0, 32.0] for portable Portrait conversion.
+    #[arg(long, value_name = "F", value_parser = parse_portrait_aperture)]
+    portrait_aperture: Option<f64>,
+    /// Override recorded/automatically estimated Cinematic 35mm-equivalent focal length.
+    #[arg(long, value_name = "MM")]
+    focal_length_35mm: Option<f32>,
+    /// Assumed capture aperture for Cinematic rendering metadata.
+    #[arg(long, value_name = "F")]
+    aperture: Option<f32>,
     /// Maximum number of concurrent conversions; must be greater than zero.
     #[arg(
+        short = 'j',
         long,
         default_value_t = default_batch_jobs(),
         value_name = "N",
         value_parser = parse_batch_jobs
     )]
     jobs: usize,
+    /// Resume completed Motion Photo work from the output directory checkpoint and retry remaining items.
+    #[arg(long)]
+    resume: bool,
+    /// File converted assets by asset type and primary capture mode.
+    #[arg(long)]
+    categorize: bool,
+    /// Confirm unverified target warnings in non-interactive runs.
+    #[arg(short = 'y', long)]
+    yes: bool,
     /// Emit one machine-readable JSON receipt instead of human progress.
     #[arg(long)]
     json: bool,
+}
+
+impl ConvertArgs {
+    fn cinematic_options(&self) -> xdremux_runtime::CinematicEnvelopeOptions {
+        xdremux_runtime::CinematicEnvelopeOptions {
+            focal_length: self.focal_length_35mm.map_or(
+                xdremux_runtime::CinematicFocalLength::Automatic,
+                xdremux_runtime::CinematicFocalLength::Assumed,
+            ),
+            aperture: self.aperture.unwrap_or(2.8),
+        }
+    }
+
+    fn explicit_motion_target(&self) -> Option<MotionOutputTarget> {
+        self.motion_format.map(MotionFormat::to_motion_target)
+    }
+
+    fn selected_motion_target(&self) -> Option<MotionOutputTarget> {
+        self.explicit_motion_target()
+            .or_else(|| self.target.and_then(|target| target.capabilities().motion))
+    }
+
+    fn live_photo_output(&self) -> LivePhotoOutput {
+        match self.motion_format {
+            Some(MotionFormat::Pvt) => LivePhotoOutput::Pvt,
+            _ => LivePhotoOutput::Pair,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn has_portable_override(&self) -> bool {
+        self.models_dir.is_some()
+            || self.allow_research_models
+            || self.focus_point.is_some()
+            || self.portrait_aperture.is_some()
+            || self.model_profile != PortableModelProfile::Standard
+    }
+
+    fn uses_portable_dng_texture(&self) -> bool {
+        match self.inference_backend {
+            InferenceBackendPreference::Portable => true,
+            InferenceBackendPreference::Apple => false,
+            InferenceBackendPreference::Auto => {
+                self.models_dir.is_some()
+                    || self.allow_research_models
+                    || self.model_profile != PortableModelProfile::Standard
+            }
+        }
+    }
+
+    fn should_use_portable_for_proxdr(&self, apple: AppleSelection) -> Result<bool, String> {
+        if apple.portrait_oppo {
+            #[cfg(target_os = "macos")]
+            return Ok(false);
+            #[cfg(not(target_os = "macos"))]
+            return Err("--apple portrait-oppo requires macOS ImageIO/Core Image".to_owned());
+        }
+        match self.inference_backend {
+            InferenceBackendPreference::Portable => Ok(true),
+            InferenceBackendPreference::Apple => {
+                #[cfg(target_os = "macos")]
+                {
+                    Ok(false)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    Err(
+                        "--inference-backend apple requires macOS; use auto or portable on this platform"
+                            .to_owned(),
+                    )
+                }
+            }
+            InferenceBackendPreference::Auto => {
+                #[cfg(target_os = "macos")]
+                {
+                    Ok(self.has_portable_override() || resolve_apple_adapter_executable().is_err())
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    Ok(true)
+                }
+            }
+        }
+    }
+}
+
+fn is_dng_input(path: &Path) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("dng"))
 }
 
 fn write_clap_error(
@@ -358,8 +489,6 @@ fn write_clap_error(
     let rendered = if language == Language::ZhCn
         && !matches!(kind, ErrorKind::DisplayHelp | ErrorKind::DisplayVersion)
     {
-        // Keep clap's exact argument/value diagnostics intact. Its underlying
-        // formatter is English; this CLI-owned context and help are localized.
         format!(
             "{}\n{error}",
             language.text(
@@ -381,10 +510,6 @@ fn write_clap_error(
     outcome
 }
 
-/// Describe the HDR metadata the conversion carried from the source.
-///
-/// Values are reported as preserved source facts. Dynamic metadata is retained
-/// with syntax checks only; its display mapping is a separate capability.
 fn hdr_metadata_report(
     language: Language,
     metadata: &xdremux_engine::HdrMetadataPlan,
@@ -422,13 +547,31 @@ fn parse_cli_language(
     Cli::from_arg_matches(&matches)
 }
 
+fn parse_dev_cli_language(
+    args: impl IntoIterator<Item = OsString>,
+    language: Language,
+) -> Result<DevCli, clap::Error> {
+    let matches = i18n::command(DevCli::command(), language)
+        .try_get_matches_from(std::iter::once(OsString::from("xdremux-dev")).chain(args))?;
+    DevCli::from_arg_matches(&matches)
+}
+
 #[cfg(test)]
 fn parse_cli(args: impl IntoIterator<Item = OsString>) -> Result<Cli, clap::Error> {
     parse_cli_language(args, Language::En)
 }
 
-fn write_root_help(language: Language, stdout: &mut impl Write) -> CliOutcome {
-    let mut command = i18n::command(Cli::command(), language);
+#[cfg(test)]
+fn parse_dev_cli(args: impl IntoIterator<Item = OsString>) -> Result<DevCli, clap::Error> {
+    parse_dev_cli_language(args, Language::En)
+}
+
+fn write_command_help(
+    command: clap::Command,
+    language: Language,
+    stdout: &mut impl Write,
+) -> CliOutcome {
+    let mut command = i18n::command(command, language);
     match command
         .write_long_help(&mut *stdout)
         .and_then(|()| writeln!(stdout))
@@ -438,7 +581,7 @@ fn write_root_help(language: Language, stdout: &mut impl Write) -> CliOutcome {
     }
 }
 
-fn write_human(
+fn write_human_inspection(
     language: Language,
     inspection: &SourceInspection,
     output: &mut impl Write,
@@ -607,7 +750,7 @@ fn run_inspect(
             .map_err(io::Error::other)
             .and_then(|()| writeln!(stdout))
     } else {
-        write_human(language, &inspection, stdout)
+        write_human_inspection(language, &inspection, stdout)
     };
     if let Err(error) = result {
         let _ = writeln!(
@@ -624,81 +767,87 @@ fn run_inspect(
     CliOutcome::Success
 }
 
-/// Convert a standalone ISO dual-layer HEIF through the standard graph path.
-fn convert_iso_heif(
-    language: Language,
-    source: &[u8],
+const CONVERT_RECEIPT_SCHEMA_VERSION: u32 = 1;
+
+fn write_single_json_success(
     input: &Path,
-    output: Option<&PathBuf>,
-    request: ConversionRequest,
+    kind: &str,
+    outputs: &[PathBuf],
+    omitted_resource_count: Option<usize>,
+    stdout: &mut impl Write,
+) -> CliOutcome {
+    let document = json!({
+        "schema_version": CONVERT_RECEIPT_SCHEMA_VERSION,
+        "command": "convert",
+        "processed": 1,
+        "succeeded": 1,
+        "skipped_existing": 0,
+        "failed": 0,
+        "successes": [{
+            "input": path_json(input),
+            "kind": kind,
+            "status": "converted",
+            "outputs": outputs.iter().map(|path| path_json(path)).collect::<Vec<_>>(),
+            "omitted_resource_count": omitted_resource_count,
+        }],
+        "failures": [],
+    });
+    CliOutcome::from_success(
+        serde_json::to_writer_pretty(&mut *stdout, &document).is_ok() && writeln!(stdout).is_ok(),
+    )
+}
+
+fn write_single_json_failure(
+    input: &Path,
+    output: Option<&Path>,
+    error: &str,
+    stdout: &mut impl Write,
+) -> CliOutcome {
+    let document = json!({
+        "schema_version": CONVERT_RECEIPT_SCHEMA_VERSION,
+        "command": "convert",
+        "processed": 1,
+        "succeeded": 0,
+        "skipped_existing": 0,
+        "failed": 1,
+        "successes": [],
+        "failures": [{
+            "input": path_json(input),
+            "output": output.map(path_json).unwrap_or_default(),
+            "error": error,
+            "published_outputs": [],
+            "published_unrecorded": false,
+        }],
+    });
+    let _ = serde_json::to_writer_pretty(&mut *stdout, &document)
+        .map_err(io::Error::other)
+        .and_then(|()| writeln!(stdout));
+    CliOutcome::Failure
+}
+
+fn report_single_failure(
+    language: Language,
+    json_output: bool,
+    input: &Path,
+    output: Option<&Path>,
+    error: impl AsRef<str>,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> CliOutcome {
-    let output = output.cloned().unwrap_or_else(|| input.to_path_buf());
-    let request = ConversionRequest {
-        container: container_for_output(&output),
-        ..request
-    };
-    let runtime = PortableRuntime::new();
-    let receipt = match runtime.convert_iso_heif_file(source, &output, request, |_| {}) {
-        Ok(receipt) => receipt,
-        Err(error) => {
-            let _ = writeln!(
-                stderr,
-                "{}",
-                message!(language, "error: {error}", "错误：{error}")
-            );
-            return CliOutcome::Failure;
-        }
-    };
-    let printed = if output == input {
-        writeln!(
-            stdout,
-            "{}",
-            message!(
-                language,
-                "converted: {} (in place)",
-                "已转换：{}（原地替换）",
-                input.display()
-            )
-        )
+    let error = error.as_ref();
+    if json_output {
+        write_single_json_failure(input, output, error, stdout)
     } else {
-        writeln!(
-            stdout,
+        let _ = writeln!(
+            stderr,
             "{}",
-            message!(
-                language,
-                "converted: {} -> {}",
-                "已转换：{} -> {}",
-                input.display(),
-                output.display()
-            )
-        )
-    };
-    if let Some(line) = hdr_metadata_report(language, &receipt.plan.hdr_metadata) {
-        let _ = writeln!(stdout, "{line}");
-    }
-    match printed {
-        Ok(()) => CliOutcome::Success,
-        Err(error) => {
-            let _ = writeln!(
-                stderr,
-                "{}",
-                message!(
-                    language,
-                    "error: could not write output: {error}",
-                    "错误：无法写入输出：{error}"
-                )
-            );
-            CliOutcome::Failure
-        }
+            message!(language, "error: {error}", "错误：{error}")
+        );
+        CliOutcome::Failure
     }
 }
 
 /// Select the output container from the requested file extension.
-///
-/// Every other extension keeps the historical HEIF output, so an existing
-/// command that writes an unusual suffix keeps its behavior.
 fn container_for_output(output: &Path) -> xdremux_engine::OutputContainer {
     match output.extension().and_then(|value| value.to_str()) {
         Some(extension)
@@ -708,6 +857,23 @@ fn container_for_output(output: &Path) -> xdremux_engine::OutputContainer {
         }
         _ => xdremux_engine::OutputContainer::Heif,
     }
+}
+
+fn is_output_directory_hint(path: &Path) -> bool {
+    if path
+        .extension()
+        .is_some_and(|value| value.eq_ignore_ascii_case("pvt"))
+    {
+        return false;
+    }
+    if path.is_dir() {
+        return true;
+    }
+    let raw = path.to_string_lossy();
+    if raw.ends_with('/') || raw.ends_with(std::path::MAIN_SEPARATOR) {
+        return true;
+    }
+    !path.exists() && path.extension().is_none()
 }
 
 fn default_motion_photo_output(input: &Path, format: LivePhotoOutput) -> PathBuf {
@@ -734,7 +900,7 @@ fn default_motion_photo_output(input: &Path, format: LivePhotoOutput) -> PathBuf
     }
 }
 
-fn default_target_still_output(input: &Path) -> PathBuf {
+fn default_still_output(input: &Path) -> PathBuf {
     let stem = input
         .file_stem()
         .and_then(|value| value.to_str())
@@ -834,73 +1000,18 @@ fn resolve_apple_adapter_executable() -> Result<PathBuf, String> {
 fn emit_android_motion_receipt(
     language: Language,
     input: &Path,
-    movie: Option<&Path>,
     receipt: AndroidMotionPhotoFileReceipt,
-    json_report: bool,
+    json_output: bool,
     stdout: &mut impl Write,
 ) -> CliOutcome {
-    if json_report {
-        let resources = receipt
-            .resources
-            .iter()
-            .map(|item| {
-                json!({
-                    "id": item.id,
-                    "source_role": item.source_role,
-                    "mime": item.mime,
-                    "vendor_role": item.vendor_role,
-                    "byte_length": item.byte_length,
-                    "operations": item.operations.iter().map(|operation| json!({
-                        "disposition": operation.disposition,
-                        "reason": operation.reason,
-                    })).collect::<Vec<_>>(),
-                })
-            })
-            .collect::<Vec<_>>();
-        let generated = receipt
-            .conversion_report
-            .resources
-            .iter()
-            .filter(|item| item.resource.is_none())
-            .map(|item| {
-                json!({
-                    "disposition": format!("{:?}", item.disposition),
-                    "reason": item.reason,
-                })
-            })
-            .collect::<Vec<_>>();
-        let document = json!({
-            "input": input.display().to_string(),
-            "companion_movie": movie.map(|path| path.display().to_string()),
-            "output": receipt.output.display().to_string(),
-            "target": format!("{:?}", receipt.conversion_report.target),
-            "video_container_policy": match receipt.video_compatibility {
-                MotionVideoCompatibility::Preserve => "preserve",
-            },
-            "video_brand_changed": receipt.video_brand_changed,
-            "resources": resources,
-            "generated": generated,
-            "evidence": receipt.conversion_report.evidence.iter()
-                .map(|item| format!("{item:?}")).collect::<Vec<_>>(),
-            "pairing": format!("{:?}", receipt.conversion_report.pairing),
-            "consumer_gallery_verified": false,
-            "destination": receipt.vendor_metadata.destination,
-            "container": receipt.vendor_metadata.container,
-            "native_vendor_claim": receipt.vendor_metadata.native_vendor_claim,
-            "carried_source_attributes": receipt.vendor_metadata.carried_attributes,
-            "source_vendor_namespace_absent": receipt.vendor_metadata.namespace_absent,
-            "not_carried": receipt.vendor_metadata.not_carried,
-            "gaps": receipt.vendor_metadata.gaps,
-            "exif_identifier_present": receipt.vendor_metadata.exif_identifier_present,
-            "still_sdr_jpeg": receipt.still_sdr_jpeg,
-            "omitted_resource_count": receipt.omitted_resource_count,
-            "video_byte_length": receipt.vendor_metadata.video_byte_length,
-            "motion_video_copies": 1,
-        });
-        if serde_json::to_writer_pretty(&mut *stdout, &document).is_err() {
-            return CliOutcome::Failure;
-        }
-        return CliOutcome::from_success(writeln!(stdout).is_ok());
+    if json_output {
+        return write_single_json_success(
+            input,
+            "motion-photo",
+            std::slice::from_ref(&receipt.output),
+            Some(receipt.omitted_resource_count),
+            stdout,
+        );
     }
     if writeln!(
         stdout,
@@ -922,24 +1033,21 @@ fn emit_android_motion_receipt(
     } else {
         receipt.vendor_metadata.carried_attributes.join(", ")
     };
-    if writeln!(
-        stdout,
-        "{}",
-        message!(
-            language,
-            "note: destination {0} wrote {1}; carried source attributes: {2}; native vendor support is not claimed; gallery playback is not device-verified",
-            "提示：目标 {0} 写入 {1}；沿用的源字段：{2}；不声称厂商原生支持；相册播放未经真机验收",
-            receipt.vendor_metadata.destination,
-            receipt.vendor_metadata.container,
-            carried,
+    CliOutcome::from_success(
+        writeln!(
+            stdout,
+            "{}",
+            message!(
+                language,
+                "note: destination {0} wrote {1}; carried source attributes: {2}; native vendor support is not claimed; gallery playback is not device-verified",
+                "提示：目标 {0} 写入 {1}；沿用的源字段：{2}；不声称厂商原生支持；相册播放未经真机验收",
+                receipt.vendor_metadata.destination,
+                receipt.vendor_metadata.container,
+                carried,
+            )
         )
+        .is_ok(),
     )
-    .is_ok()
-    {
-        CliOutcome::Success
-    } else {
-        CliOutcome::Failure
-    }
 }
 
 fn print_target_preflight(
@@ -1074,146 +1182,549 @@ fn confirm_target(language: Language, accept: bool, stderr: &mut impl Write) -> 
         "{}",
         message!(
             language,
-            "stopped before writing. Re-run with --accept-unverified-target to accept this risk in a non-interactive session. That option does not enable a missing encoder",
-            "写入前已停止。非交互运行需要 --accept-unverified-target 才接受此风险。该选项不能启用尚不存在的编码器"
+            "stopped before writing. Re-run with -y/--yes to accept this risk in a non-interactive session. That option does not enable a missing encoder",
+            "写入前已停止。非交互运行需要 -y/--yes 才接受此风险。该选项不能启用尚不存在的编码器"
         )
     );
     CliOutcome::Failure
 }
 
-fn run_convert(
+fn convert_iso_heif(
     language: Language,
-    arguments: ConvertArgs,
+    source: &[u8],
+    paths: (&Path, &Path),
+    request: ConversionRequest,
+    json_output: bool,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> CliOutcome {
-    let selected_motion_target = arguments.motion_target.or_else(|| {
-        arguments
-            .target
-            .and_then(|target| target.capabilities().motion)
-    });
-    if arguments.target.is_some_and(|target| !target.is_apple())
-        && (arguments.product.apple_portrait
-            || arguments.product.apple_portrait_oppo
-            || arguments.product.apple_styles
-            || arguments.product.apple_cinematic)
-    {
-        let _ = writeln!(
-            stderr,
-            "{}",
-            message!(
+    let (input, output) = paths;
+    let request = ConversionRequest {
+        container: container_for_output(output),
+        ..request
+    };
+    let runtime = PortableRuntime::new();
+    let receipt = match runtime.convert_iso_heif_file(source, output, request, |_| {}) {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            return report_single_failure(
                 language,
-                "error: Apple editing features require --target apple",
-                "错误：Apple 编辑功能需要 --target apple"
-            )
-        );
-        return CliOutcome::Failure;
-    }
-    if (arguments.motion_video.is_some()
-        && !matches!(
-            selected_motion_target,
-            Some(MotionOutputTarget::GoogleHeic | MotionOutputTarget::GoogleAuto)
-        ))
-        || ((arguments.motion_video_compat.is_some() || arguments.motion_report_json)
-            && !matches!(
-                selected_motion_target,
-                Some(
-                    MotionOutputTarget::GoogleAuto
-                        | MotionOutputTarget::GoogleJpeg
-                        | MotionOutputTarget::GoogleHeic
-                )
-            ))
-    {
-        let _ = writeln!(stderr, "{}", message!(language,
-            "error: --motion-video requires google-heic; video compatibility and JSON reports require a Google target",
-            "错误：--motion-video 必须使用 google-heic；视频兼容策略及 JSON 报告仅支持 Google 输出目标"));
-        return CliOutcome::Failure;
-    }
-    if arguments.product.apple_cinematic && arguments.motion_target.is_some() {
-        let _ = writeln!(
-            stderr,
-            "{}",
-            message!(
-                language,
-                "error: --motion-target applies only to Motion Photo inputs",
-                "错误：--motion-target 仅适用于 Motion Photo 输入"
-            )
-        );
-        return CliOutcome::Failure;
-    }
-    if let Err(error) = reject_package_input(&arguments.input) {
-        let _ = writeln!(
-            stderr,
-            "{}",
-            message!(language, "error: {error}", "错误：{error}")
-        );
-        return CliOutcome::Failure;
-    }
-    if arguments.product.apple_cinematic {
-        let options = arguments.cinematic_options();
-        let output = arguments.output.unwrap_or_else(|| {
-            let mut name = arguments
-                .input
-                .file_stem()
-                .unwrap_or_default()
-                .to_os_string();
-            name.push(".xdremux.mov");
-            arguments.input.with_file_name(name)
-        });
-        return run_cinematic_envelope(
-            language,
-            CinematicEnvelopeArgs {
-                input: arguments.input,
-                output,
-                options,
-            },
+                json_output,
+                input,
+                Some(output),
+                error.to_string(),
+                stdout,
+                stderr,
+            );
+        }
+    };
+    if json_output {
+        return write_single_json_success(
+            input,
+            "pro-xdr",
+            std::slice::from_ref(&output.to_path_buf()),
+            None,
             stdout,
-            stderr,
         );
     }
-    let mut request = arguments.product.request();
-    let apple_portrait = arguments.product.apple_portrait || arguments.product.apple_portrait_oppo;
-    #[cfg(target_os = "macos")]
-    let apple_portrait_profile = arguments.product.portrait_profile();
-    let apple_styles = arguments.product.apple_styles;
-    let motion_target = selected_motion_target;
-    let motion_video = arguments.motion_video;
-    let video_compatibility = arguments.motion_video_compat.unwrap_or_default();
-    let motion_report_json = arguments.motion_report_json;
-    let input = arguments.input;
-    let output = arguments.output;
-    let source = match fs::read(&input) {
-        Ok(value) => value,
+    let printed = if output == input {
+        writeln!(
+            stdout,
+            "{}",
+            message!(
+                language,
+                "converted: {} (in place)",
+                "已转换：{}（原地替换）",
+                input.display()
+            )
+        )
+    } else {
+        writeln!(
+            stdout,
+            "{}",
+            message!(
+                language,
+                "converted: {} -> {}",
+                "已转换：{} -> {}",
+                input.display(),
+                output.display()
+            )
+        )
+    };
+    if let Some(line) = hdr_metadata_report(language, &receipt.plan.hdr_metadata) {
+        let _ = writeln!(stdout, "{line}");
+    }
+    match printed {
+        Ok(()) => CliOutcome::Success,
         Err(error) => {
             let _ = writeln!(
                 stderr,
                 "{}",
                 message!(
                     language,
-                    "error: could not read {}: {error}",
-                    "错误：无法读取 {}：{error}",
-                    input.display()
+                    "error: could not write output: {error}",
+                    "错误：无法写入输出：{error}"
                 )
             );
-            return CliOutcome::Failure;
+            CliOutcome::Failure
+        }
+    }
+}
+
+fn run_dng_styles_convert(
+    language: Language,
+    input: &Path,
+    output: &Path,
+    arguments: &ConvertArgs,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> CliOutcome {
+    #[cfg(target_os = "macos")]
+    let result = {
+        let options = if arguments.uses_portable_dng_texture() {
+            if arguments.allow_research_models {
+                let _ = writeln!(
+                    stderr,
+                    "{}",
+                    message!(
+                        language,
+                        "warning: --allow-research-models enabled; user-supplied research-only weights are for non-commercial research use only",
+                        "警告：已启用 --allow-research-models；用户自备的研究用途模型权重仅供非商业研究使用"
+                    )
+                );
+            }
+            PortableInferConfig::discover(
+                arguments.models_dir.as_deref(),
+                arguments.model_profile,
+                arguments.allow_research_models,
+            )
+            .map(|infer| xdremux_runtime::DngStylesOptions {
+                texture_backend: xdremux_runtime::DngTextureBackend::Portable(infer),
+            })
+            .map_err(|error| error.to_string())
+        } else {
+            Ok(xdremux_runtime::DngStylesOptions {
+                texture_backend: xdremux_runtime::DngTextureBackend::Apple,
+            })
+        };
+        options.and_then(|options| {
+            resolve_apple_adapter_executable().and_then(|executable| {
+                xdremux_runtime::generate_dng_styles_with_options(
+                    &executable,
+                    input,
+                    output,
+                    &options,
+                )
+                .map_err(|error| error.to_string())
+            })
+        })
+    };
+    #[cfg(not(target_os = "macos"))]
+    let result: Result<(), String> = {
+        let _ = (input, output, arguments.uses_portable_dng_texture());
+        Err("DNG Styles requires the macOS Apple adapter".into())
+    };
+    match result {
+        Ok(()) => {
+            if arguments.json {
+                return write_single_json_success(
+                    input,
+                    "dng-styles",
+                    std::slice::from_ref(&output.to_path_buf()),
+                    None,
+                    stdout,
+                );
+            }
+            CliOutcome::from_success(
+                writeln!(
+                    stdout,
+                    "{}",
+                    message!(
+                        language,
+                        "converted: {} -> {}",
+                        "已转换：{} -> {}",
+                        input.display(),
+                        output.display()
+                    )
+                )
+                .is_ok(),
+            )
+        }
+        Err(error) => report_single_failure(
+            language,
+            arguments.json,
+            input,
+            Some(output),
+            error,
+            stdout,
+            stderr,
+        ),
+    }
+}
+
+fn report_model_free_conversion(
+    language: Language,
+    json: bool,
+    paths: (&Path, &Path),
+    kind: &str,
+    result: Result<PathBuf, xdremux_runtime::RuntimeError>,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> CliOutcome {
+    let (input, output) = paths;
+    match result {
+        Ok(path) if json => write_single_json_success(input, kind, &[path], None, stdout),
+        Ok(path) => CliOutcome::from_success(
+            writeln!(
+                stdout,
+                "{}",
+                message!(
+                    language,
+                    "created: {} (backend=portable evidence=portable-structural)",
+                    "已创建：{}（后端=portable 证据=portable-structural）",
+                    path.display()
+                )
+            )
+            .is_ok(),
+        ),
+        Err(e) => report_single_failure(
+            language,
+            json,
+            input,
+            Some(output),
+            e.to_string(),
+            stdout,
+            stderr,
+        ),
+    }
+}
+
+fn run_portable_portrait_convert(
+    language: Language,
+    runtime: &PortableRuntime,
+    source: &[u8],
+    paths: (&Path, &Path),
+    arguments: &ConvertArgs,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> CliOutcome {
+    let (input, output) = paths;
+    if arguments.allow_research_models {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(
+                language,
+                "warning: --allow-research-models enabled; user-supplied research-only weights (such as Depth Pro 2) are for non-commercial research use only",
+                "警告：已启用 --allow-research-models；用户自备的研究用途模型权重（如 Depth Pro 2）仅供非商业研究使用"
+            )
+        );
+    }
+    let infer = match PortableInferConfig::discover(
+        arguments.models_dir.as_deref(),
+        arguments.model_profile,
+        arguments.allow_research_models,
+    ) {
+        Ok(cfg) => cfg,
+        Err(error) => {
+            return report_single_failure(
+                language,
+                arguments.json,
+                input,
+                Some(output),
+                error.to_string(),
+                stdout,
+                stderr,
+            );
+        }
+    };
+    let options = PortablePortraitOptions {
+        infer,
+        focus_point: arguments.focus_point,
+        simulated_aperture: arguments.portrait_aperture,
+    };
+    match runtime.convert_portable_portrait_file(source, output, &options) {
+        Ok(receipt) => {
+            if arguments.json {
+                return write_single_json_success(
+                    input,
+                    "pro-xdr",
+                    std::slice::from_ref(&receipt.output),
+                    None,
+                    stdout,
+                );
+            }
+            let res = if receipt.output == input {
+                writeln!(
+                    stdout,
+                    "{}",
+                    message!(
+                        language,
+                        "converted: {} (in place, backend=portable provider={} evidence={})",
+                        "已转换：{}（原地替换，后端=portable 执行={} 证据={}）",
+                        input.display(),
+                        receipt.execution_provider,
+                        receipt.evidence_class.as_str()
+                    )
+                )
+            } else {
+                writeln!(
+                    stdout,
+                    "{}",
+                    message!(
+                        language,
+                        "converted: {} -> {} (backend=portable provider={} evidence={})",
+                        "已转换：{} -> {}（后端=portable 执行={} 证据={}）",
+                        input.display(),
+                        receipt.output.display(),
+                        receipt.execution_provider,
+                        receipt.evidence_class.as_str()
+                    )
+                )
+            };
+            CliOutcome::from_success(res.is_ok())
+        }
+        Err(error) => report_single_failure(
+            language,
+            arguments.json,
+            input,
+            Some(output),
+            error.to_string(),
+            stdout,
+            stderr,
+        ),
+    }
+}
+
+fn run_portable_styles_convert(
+    language: Language,
+    runtime: &PortableRuntime,
+    source: &[u8],
+    paths: (&Path, &Path),
+    arguments: &ConvertArgs,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> CliOutcome {
+    let (input, output) = paths;
+    if arguments.allow_research_models {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(
+                language,
+                "warning: --allow-research-models enabled; user-supplied research-only weights are for non-commercial research use only",
+                "警告：已启用 --allow-research-models；用户自备的研究用途模型权重仅供非商业研究使用"
+            )
+        );
+    }
+    let infer = match PortableInferConfig::discover(
+        arguments.models_dir.as_deref(),
+        arguments.model_profile,
+        arguments.allow_research_models,
+    ) {
+        Ok(cfg) => cfg,
+        Err(error) => {
+            return report_single_failure(
+                language,
+                arguments.json,
+                input,
+                Some(output),
+                error.to_string(),
+                stdout,
+                stderr,
+            );
+        }
+    };
+    let options = PortableStylesOptions { infer };
+    match runtime.convert_portable_photographic_styles_file(source, output, &options) {
+        Ok(receipt) => {
+            if arguments.json {
+                return write_single_json_success(
+                    input,
+                    "pro-xdr",
+                    std::slice::from_ref(&receipt.output),
+                    None,
+                    stdout,
+                );
+            }
+            let res = if receipt.output == input {
+                writeln!(
+                    stdout,
+                    "{}",
+                    message!(
+                        language,
+                        "converted: {} (in place, backend=portable provider={} people={} evidence={})",
+                        "已转换：{}（原地替换，后端=portable 执行={} 人物={} 证据={}）",
+                        input.display(),
+                        receipt.execution_provider,
+                        receipt.texture_person_count,
+                        receipt.evidence_class.as_str()
+                    )
+                )
+            } else {
+                writeln!(
+                    stdout,
+                    "{}",
+                    message!(
+                        language,
+                        "converted: {} -> {} (backend=portable provider={} people={} evidence={})",
+                        "已转换：{} -> {}（后端=portable 执行={} 人物={} 证据={}）",
+                        input.display(),
+                        receipt.output.display(),
+                        receipt.execution_provider,
+                        receipt.texture_person_count,
+                        receipt.evidence_class.as_str()
+                    )
+                )
+            };
+            CliOutcome::from_success(res.is_ok())
+        }
+        Err(error) => report_single_failure(
+            language,
+            arguments.json,
+            input,
+            Some(output),
+            error.to_string(),
+            stdout,
+            stderr,
+        ),
+    }
+}
+
+fn run_single_convert(
+    language: Language,
+    input: PathBuf,
+    output: Option<PathBuf>,
+    arguments: &ConvertArgs,
+    apple: AppleSelection,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> CliOutcome {
+    if let Err(error) = reject_package_input(&input) {
+        return report_single_failure(
+            language,
+            arguments.json,
+            &input,
+            None,
+            error,
+            stdout,
+            stderr,
+        );
+    }
+    if apple.cinematic {
+        let options = arguments.cinematic_options();
+        let output = output.unwrap_or_else(|| {
+            let mut name = input.file_stem().unwrap_or_default().to_os_string();
+            name.push(".xdremux.mov");
+            input.with_file_name(name)
+        });
+        if arguments.inference_backend == InferenceBackendPreference::Portable {
+            let result =
+                PortableRuntime::new().generate_portable_cinematic_file(&input, &output, &options);
+            return report_model_free_conversion(
+                language,
+                arguments.json,
+                (&input, &output),
+                "cinematic",
+                result,
+                stdout,
+                stderr,
+            );
+        }
+        return run_cinematic_envelope(
+            language,
+            CinematicEnvelopeArgs {
+                input,
+                output,
+                options,
+            },
+            arguments.json,
+            stdout,
+            stderr,
+        );
+    }
+    if apple.styles && is_dng_input(&input) {
+        if arguments.in_place {
+            return report_single_failure(
+                language,
+                arguments.json,
+                &input,
+                None,
+                message!(
+                    language,
+                    "DNG Styles cannot overwrite a DNG in place; omit --in-place or specify a .heic output path",
+                    "DNG 摄影风格无法原地覆盖 DNG 文件；请去掉 --in-place 或指定新的 .heic 输出路径"
+                ),
+                stdout,
+                stderr,
+            );
+        }
+        if arguments.motion_format.is_some() {
+            return report_single_failure(
+                language,
+                arguments.json,
+                &input,
+                output.as_deref(),
+                message!(
+                    language,
+                    "--motion-format applies only to Motion Photo inputs",
+                    "--motion-format 仅适用于 Motion Photo 输入"
+                ),
+                stdout,
+                stderr,
+            );
+        }
+        let output = output.unwrap_or_else(|| default_still_output(&input));
+        return run_dng_styles_convert(language, &input, &output, arguments, stdout, stderr);
+    }
+
+    let mut request = apple.request(arguments.live_photo_output());
+    let explicit_motion_target = arguments.explicit_motion_target();
+    let selected_motion_target = arguments.selected_motion_target();
+    let source = match fs::read(&input) {
+        Ok(value) => value,
+        Err(error) => {
+            let msg = message!(
+                language,
+                "could not read {}: {error}",
+                "无法读取 {}：{error}",
+                input.display()
+            );
+            return report_single_failure(
+                language,
+                arguments.json,
+                &input,
+                output.as_deref(),
+                msg,
+                stdout,
+                stderr,
+            );
         }
     };
 
     let runtime = PortableRuntime::new();
     if arguments.target == Some(ConversionTarget::Huawei)
-        && arguments.motion_target.is_none()
-        && motion_video.is_none()
+        && explicit_motion_target.is_none()
         && is_harmony_motion_photo(&source)
     {
+        if arguments.in_place {
+            return report_single_failure(
+                language,
+                arguments.json,
+                &input,
+                None,
+                "--in-place applies only to ProXDR/ISO still images",
+                stdout,
+                stderr,
+            );
+        }
         print_target_preflight(
             language,
             ConversionTarget::Huawei,
             target_preflight(ConversionTarget::Huawei, true, true),
             stderr,
         );
-        if confirm_target(language, arguments.accept_unverified_target, stderr)
-            != CliOutcome::Success
-        {
+        if confirm_target(language, arguments.yes, stderr) != CliOutcome::Success {
             return CliOutcome::Failure;
         }
         let output = output.unwrap_or_else(|| {
@@ -1222,251 +1733,173 @@ fn run_convert(
         return match runtime.convert_huawei_harmony_file(
             &source,
             &output,
-            video_compatibility,
+            MotionVideoCompatibility::Preserve,
             arguments
                 .target
                 .map(VendorMetadataCarry::from_target)
                 .unwrap_or_else(VendorMetadataCarry::legacy),
         ) {
-            Ok(receipt) => emit_android_motion_receipt(
+            Ok(receipt) => {
+                emit_android_motion_receipt(language, &input, receipt, arguments.json, stdout)
+            }
+            Err(error) => report_single_failure(
                 language,
+                arguments.json,
                 &input,
-                None,
-                receipt,
-                motion_report_json,
+                Some(&output),
+                error.to_string(),
                 stdout,
-            ),
-            Err(error) => {
-                let _ = writeln!(
-                    stderr,
-                    "{}",
-                    message!(language, "error: {error}", "错误：{error}")
-                );
-                CliOutcome::Failure
-            }
-        };
-    }
-    if let Some(movie_path) = motion_video {
-        request = match target_request(arguments.target, TargetAssetKind::MotionPhoto, request) {
-            Ok(request) => request,
-            Err(error) => {
-                let _ = writeln!(
-                    stderr,
-                    "{}",
-                    message!(language, "error: {error}", "错误：{error}")
-                );
-                return CliOutcome::Failure;
-            }
-        };
-        if apple_portrait || apple_styles || request.apple_features.any() {
-            let _ = writeln!(stderr, "{}", message!(language,
-                "error: Apple editing features cannot be combined with an Android Motion Photo output",
-                "错误：Apple 编辑功能不能与 Android Motion Photo 输出组合"));
-            return CliOutcome::Failure;
-        }
-        if let Err(error) = reject_package_input(&movie_path) {
-            let _ = writeln!(stderr, "error: {error}");
-            return CliOutcome::Failure;
-        }
-        if input == movie_path
-            || (fs::canonicalize(&input).is_ok()
-                && fs::canonicalize(&input).ok() == fs::canonicalize(&movie_path).ok())
-        {
-            let _ = writeln!(
                 stderr,
-                "error: Apple still and movie inputs must be distinct files"
-            );
-            return CliOutcome::Failure;
-        }
-        let movie = match fs::read(&movie_path) {
-            Ok(value) => value,
-            Err(error) => {
-                let _ = writeln!(
-                    stderr,
-                    "error: could not read {}: {error}",
-                    movie_path.display()
-                );
-                return CliOutcome::Failure;
-            }
-        };
-        let target = MotionOutputTarget::GoogleHeic;
-        if let Some(destination) = arguments.target {
-            let plan = plan_cli_motion(
-                language,
-                destination,
-                arguments.motion_target,
-                true,
-                false,
-                stderr,
-            );
-            print_target_preflight(language, destination, plan, stderr);
-            if confirm_target(language, arguments.accept_unverified_target, stderr)
-                != CliOutcome::Success
-            {
-                return CliOutcome::Failure;
-            }
-        }
-        let output = output.unwrap_or_else(|| default_google_motion_output(&input, target));
-        return match runtime.convert_android_motion_photo_pair_file_with_carry(
-            AndroidMotionPhotoPairSource {
-                still: &source,
-                movie: &movie,
-                still_path: &input,
-                movie_path: &movie_path,
-            },
-            &output,
-            target,
-            request,
-            video_compatibility,
-            arguments
-                .target
-                .map(|target| {
-                    VendorMetadataCarry::from_target(target.android_motion_destination(true))
-                })
-                .unwrap_or_else(VendorMetadataCarry::legacy),
-        ) {
-            Ok(receipt) => emit_android_motion_receipt(
-                language,
-                &input,
-                Some(&movie_path),
-                receipt,
-                motion_report_json,
-                stdout,
             ),
-            Err(error) => {
-                let _ = writeln!(
-                    stderr,
-                    "{}",
-                    message!(language, "error: {error}", "错误：{error}")
-                );
-                CliOutcome::Failure
-            }
         };
     }
 
     let asset = match probe_bytes(&source) {
         Ok(value) => value,
         Err(error) => {
-            #[cfg(target_os = "macos")]
-            if arguments.product.apple_portrait
-                && !arguments.product.apple_portrait_oppo
-                && xdremux_runtime::analyze_iso_heif(&source).is_ok()
-            {
-                if let Some(path) = &output {
-                    if let Err(err) = xdremux_runtime::validate_still_output_path(path) {
-                        let _ = writeln!(
-                            stderr,
-                            "{}",
-                            message!(language, "error: {err}", "错误：{err}")
-                        );
-                        return CliOutcome::Failure;
-                    }
+            if apple.portrait && !apple.portrait_oppo {
+                if arguments.inference_backend == InferenceBackendPreference::Apple {
+                    return report_single_failure(
+                        language,
+                        arguments.json,
+                        &input,
+                        output.as_deref(),
+                        message!(
+                            language,
+                            "--inference-backend apple only supports OPPO Portrait ProXDR inputs; use --inference-backend auto or portable for ordinary still photos",
+                            "--inference-backend apple 仅支持 OPPO Portrait ProXDR 输入；普通静态照片请使用 --inference-backend auto 或 portable"
+                        ),
+                        stdout,
+                        stderr,
+                    );
                 }
-                let adapter = match resolve_apple_adapter_executable() {
-                    Ok(path) => path,
-                    Err(adapter_error) => {
-                        let _ = writeln!(
-                            stderr,
-                            "{}",
-                            message!(language, "error: {adapter_error}", "错误：{adapter_error}")
-                        );
-                        return CliOutcome::Failure;
-                    }
+                let out_path = if arguments.in_place {
+                    input.clone()
+                } else {
+                    output.unwrap_or_else(|| default_still_output(&input))
                 };
-                let output = output.unwrap_or_else(|| input.clone());
-                return match runtime.convert_apple_portrait_file_with_profile(
-                    &adapter,
-                    &source,
-                    &output,
-                    apple_portrait_profile,
-                ) {
-                    Ok(receipt) if receipt.output == input => CliOutcome::from_success(
-                        writeln!(
-                            stdout,
-                            "{}",
-                            message!(
-                                language,
-                                "converted: {} (in place)",
-                                "已转换：{}（原地替换）",
-                                input.display()
-                            )
-                        )
-                        .is_ok(),
-                    ),
-                    Ok(receipt) => CliOutcome::from_success(
-                        writeln!(
-                            stdout,
-                            "{}",
-                            message!(
-                                language,
-                                "converted: {} -> {}",
-                                "已转换：{} -> {}",
-                                input.display(),
-                                receipt.output.display()
-                            )
-                        )
-                        .is_ok(),
-                    ),
-                    Err(portrait_error) => {
-                        let _ = writeln!(
-                            stderr,
-                            "{}",
-                            message!(
-                                language,
-                                "error: {portrait_error}",
-                                "错误：{portrait_error}"
-                            )
-                        );
-                        CliOutcome::Failure
-                    }
-                };
-            }
-            // A standalone ISO dual-layer HEIF has no vendor extension block,
-            // so vendor detection fails before the standard graph is tried.
-            if xdremux_runtime::analyze_iso_heif(&source).is_ok() {
-                return convert_iso_heif(
+                return run_portable_portrait_convert(
                     language,
+                    &runtime,
                     &source,
-                    &input,
-                    output.as_ref(),
-                    request,
+                    (&input, &out_path),
+                    arguments,
                     stdout,
                     stderr,
                 );
             }
-            let _ = writeln!(
+            if apple.styles {
+                if arguments.inference_backend == InferenceBackendPreference::Apple {
+                    return report_single_failure(
+                        language,
+                        arguments.json,
+                        &input,
+                        output.as_deref(),
+                        message!(
+                            language,
+                            "--inference-backend apple requires a ProXDR still or Motion Photo; use --inference-backend auto or portable for ISO HDR HEIC / Ultra HDR JPEG",
+                            "--inference-backend apple 需要 ProXDR 静态照片或 Motion Photo；ISO HDR HEIC / Ultra HDR JPEG 请使用 --inference-backend auto 或 portable"
+                        ),
+                        stdout,
+                        stderr,
+                    );
+                }
+                let out_path = if arguments.in_place {
+                    input.clone()
+                } else {
+                    output.unwrap_or_else(|| default_still_output(&input))
+                };
+                return run_portable_styles_convert(
+                    language,
+                    &runtime,
+                    &source,
+                    (&input, &out_path),
+                    arguments,
+                    stdout,
+                    stderr,
+                );
+            }
+            if xdremux_runtime::analyze_iso_heif(&source).is_ok() {
+                if arguments.motion_format.is_some() {
+                    return report_single_failure(
+                        language,
+                        arguments.json,
+                        &input,
+                        output.as_deref(),
+                        "--motion-format applies only to Motion Photo inputs",
+                        stdout,
+                        stderr,
+                    );
+                }
+                let output = if arguments.in_place {
+                    input.clone()
+                } else {
+                    output.unwrap_or_else(|| default_still_output(&input))
+                };
+                return convert_iso_heif(
+                    language,
+                    &source,
+                    (&input, &output),
+                    request,
+                    arguments.json,
+                    stdout,
+                    stderr,
+                );
+            }
+            return report_single_failure(
+                language,
+                arguments.json,
+                &input,
+                output.as_deref(),
+                error.to_string(),
+                stdout,
                 stderr,
-                "{}",
-                message!(language, "error: {error}", "错误：{error}")
             );
-            return CliOutcome::Failure;
         }
     };
-    let result = match &asset {
+
+    match &asset {
         SourceAsset::MotionPhoto { .. } => {
+            if arguments.in_place {
+                return report_single_failure(
+                    language,
+                    arguments.json,
+                    &input,
+                    None,
+                    "--in-place applies only to ProXDR/ISO still images",
+                    stdout,
+                    stderr,
+                );
+            }
             request = match target_request(arguments.target, TargetAssetKind::MotionPhoto, request)
             {
                 Ok(request) => request,
                 Err(error) => {
-                    let _ = writeln!(
+                    return report_single_failure(
+                        language,
+                        arguments.json,
+                        &input,
+                        output.as_deref(),
+                        error,
+                        stdout,
                         stderr,
-                        "{}",
-                        message!(language, "error: {error}", "错误：{error}")
                     );
-                    return CliOutcome::Failure;
                 }
             };
-            if apple_portrait {
-                let _ = writeln!(
-                    stderr,
-                    "{}",
+            if apple.portrait_any() {
+                return report_single_failure(
+                    language,
+                    arguments.json,
+                    &input,
+                    output.as_deref(),
                     message!(
                         language,
-                        "error: Apple Portrait requires a ProXDR still",
-                        "错误：Apple Portrait 需要 ProXDR 静态照片"
-                    )
+                        "Apple Portrait requires a ProXDR still",
+                        "Apple Portrait 需要 ProXDR 静态照片"
+                    ),
+                    stdout,
+                    stderr,
                 );
-                return CliOutcome::Failure;
             }
             if let Some(destination) = arguments.target {
                 let heic =
@@ -1474,28 +1907,29 @@ fn run_convert(
                 let plan = plan_cli_motion(
                     language,
                     destination,
-                    arguments.motion_target,
+                    explicit_motion_target,
                     heic,
                     false,
                     stderr,
                 );
                 print_target_preflight(language, destination, plan, stderr);
-                if confirm_target(language, arguments.accept_unverified_target, stderr)
-                    != CliOutcome::Success
-                {
+                if confirm_target(language, arguments.yes, stderr) != CliOutcome::Success {
                     return CliOutcome::Failure;
                 }
             }
-            let resolved_motion_target = match motion_target {
+            let resolved_motion_target = match selected_motion_target {
                 Some(target) => match resolve_motion_output_target(target, &source, &asset) {
                     Ok(target) => Some(target),
                     Err(error) => {
-                        let _ = writeln!(
+                        return report_single_failure(
+                            language,
+                            arguments.json,
+                            &input,
+                            output.as_deref(),
+                            error.to_string(),
+                            stdout,
                             stderr,
-                            "{}",
-                            message!(language, "error: {error}", "错误：{error}")
                         );
-                        return CliOutcome::Failure;
                     }
                 },
                 None => None,
@@ -1512,7 +1946,7 @@ fn run_convert(
                     &output,
                     target,
                     request,
-                    video_compatibility,
+                    MotionVideoCompatibility::Preserve,
                     arguments
                         .target
                         .map(|target| {
@@ -1525,19 +1959,19 @@ fn run_convert(
                     Ok(receipt) => emit_android_motion_receipt(
                         language,
                         &input,
-                        None,
                         receipt,
-                        motion_report_json,
+                        arguments.json,
                         stdout,
                     ),
-                    Err(error) => {
-                        let _ = writeln!(
-                            stderr,
-                            "{}",
-                            message!(language, "error: {error}", "错误：{error}")
-                        );
-                        CliOutcome::Failure
-                    }
+                    Err(error) => report_single_failure(
+                        language,
+                        arguments.json,
+                        &input,
+                        Some(&output),
+                        error.to_string(),
+                        stdout,
+                        stderr,
+                    ),
                 };
             }
             if let Some(target) = resolved_motion_target {
@@ -1549,7 +1983,7 @@ fn run_convert(
             }
             let output = output
                 .unwrap_or_else(|| default_motion_photo_output(&input, request.live_photo_output));
-            let converted = if apple_styles {
+            let converted = if apple.styles {
                 #[cfg(target_os = "macos")]
                 {
                     match resolve_apple_adapter_executable() {
@@ -1557,27 +1991,33 @@ fn run_convert(
                             &adapter, &source, &input, &output, request,
                         ),
                         Err(error) => {
-                            let _ = writeln!(
+                            return report_single_failure(
+                                language,
+                                arguments.json,
+                                &input,
+                                Some(&output),
+                                error,
+                                stdout,
                                 stderr,
-                                "{}",
-                                message!(language, "error: {error}", "错误：{error}")
                             );
-                            return CliOutcome::Failure;
                         }
                     }
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    let _ = writeln!(
-                        stderr,
-                        "{}",
+                    return report_single_failure(
+                        language,
+                        arguments.json,
+                        &input,
+                        Some(&output),
                         message!(
                             language,
-                            "error: Live Photo Styles requires the Apple adapter",
-                            "错误：实况风格需要 Apple 适配器"
-                        )
+                            "Live Photo Styles requires the Apple adapter",
+                            "实况风格需要 Apple 适配器"
+                        ),
+                        stdout,
+                        stderr,
                     );
-                    return CliOutcome::Failure;
                 }
             } else {
                 runtime.convert_motion_photo_file_with_request(&source, &input, &output, request)
@@ -1585,231 +2025,353 @@ fn run_convert(
             match converted {
                 Ok(receipt) => {
                     let omitted = receipt.omitted_resource_count();
-                    if omitted > 0 {
-                        let _ = writeln!(
+                    if arguments.json {
+                        let outputs = if let Some(package) = receipt.package {
+                            vec![package]
+                        } else {
+                            vec![receipt.image, receipt.video]
+                        };
+                        return write_single_json_success(
+                            &input,
+                            "live-photo",
+                            &outputs,
+                            Some(omitted),
                             stdout,
-                            "{}", message!(language, "note: {omitted} source resources remain only in the original input", "提示：{omitted} 项源资源仅保留在原始输入中")
                         );
                     }
-                    if let Some(package) = &receipt.package {
-                        return match writeln!(
+                    if omitted > 0 {
+                        let _ = writeln!(
                             stdout,
                             "{}",
                             message!(
                                 language,
-                                "converted: {} -> {}",
-                                "已转换：{} -> {}",
-                                input.display(),
-                                package.display()
+                                "note: {omitted} source resources remain only in the original input",
+                                "提示：{omitted} 项源资源仅保留在原始输入中"
                             )
-                        ) {
-                            Ok(()) => CliOutcome::Success,
-                            Err(_) => CliOutcome::Failure,
-                        };
+                        );
                     }
-                    writeln!(
-                        stdout,
-                        "{}",
-                        message!(
-                            language,
-                            "converted: {} -> {} + {}",
-                            "已转换：{} -> {} + {}",
-                            input.display(),
-                            receipt.image.display(),
-                            receipt.video.display()
+                    if let Some(package) = &receipt.package {
+                        return CliOutcome::from_success(
+                            writeln!(
+                                stdout,
+                                "{}",
+                                message!(
+                                    language,
+                                    "converted: {} -> {}",
+                                    "已转换：{} -> {}",
+                                    input.display(),
+                                    package.display()
+                                )
+                            )
+                            .is_ok(),
+                        );
+                    }
+                    CliOutcome::from_success(
+                        writeln!(
+                            stdout,
+                            "{}",
+                            message!(
+                                language,
+                                "converted: {} -> {} + {}",
+                                "已转换：{} -> {} + {}",
+                                input.display(),
+                                receipt.image.display(),
+                                receipt.video.display()
+                            )
                         )
+                        .is_ok(),
                     )
                 }
-                Err(error) => {
-                    let _ = writeln!(
-                        stderr,
-                        "{}",
-                        message!(language, "error: {error}", "错误：{error}")
-                    );
-                    return CliOutcome::Failure;
-                }
+                Err(error) => report_single_failure(
+                    language,
+                    arguments.json,
+                    &input,
+                    Some(&output),
+                    error.to_string(),
+                    stdout,
+                    stderr,
+                ),
             }
         }
         SourceAsset::ProXdr { .. } => {
-            if arguments.motion_target.is_some()
-                || arguments.motion_video_compat.is_some()
-                || arguments.motion_report_json
-            {
-                let _ = writeln!(
-                    stderr,
-                    "{}",
+            if arguments.motion_format.is_some() {
+                return report_single_failure(
+                    language,
+                    arguments.json,
+                    &input,
+                    output.as_deref(),
                     message!(
                         language,
-                        "error: --motion-target applies only to Motion Photo inputs",
-                        "错误：--motion-target 仅适用于 Motion Photo 输入"
-                    )
+                        "--motion-format applies only to Motion Photo inputs",
+                        "--motion-format 仅适用于 Motion Photo 输入"
+                    ),
+                    stdout,
+                    stderr,
                 );
-                return CliOutcome::Failure;
             }
             request = match target_request(arguments.target, TargetAssetKind::ProXdr, request) {
                 Ok(request) => request,
                 Err(error) => {
-                    let _ = writeln!(
+                    return report_single_failure(
+                        language,
+                        arguments.json,
+                        &input,
+                        output.as_deref(),
+                        error,
+                        stdout,
                         stderr,
-                        "{}",
-                        message!(language, "error: {error}", "错误：{error}")
                     );
-                    return CliOutcome::Failure;
                 }
             };
             if let Some(path) = &output {
                 if let Err(error) = xdremux_runtime::validate_still_output_path(path) {
-                    let _ = writeln!(
+                    return report_single_failure(
+                        language,
+                        arguments.json,
+                        &input,
+                        Some(path),
+                        error.to_string(),
+                        stdout,
                         stderr,
-                        "{}",
-                        message!(language, "error: {error}", "错误：{error}")
                     );
-                    return CliOutcome::Failure;
                 }
             }
-            let output = output.unwrap_or_else(|| {
-                if arguments.target.is_some() {
-                    default_target_still_output(&input)
-                } else {
-                    input.clone()
-                }
-            });
+            let output = if arguments.in_place {
+                input.clone()
+            } else {
+                output.unwrap_or_else(|| default_still_output(&input))
+            };
             let request = ConversionRequest {
                 container: container_for_output(&output),
                 ..request
             };
-            if apple_portrait {
+            if apple.portrait_oppo
+                && arguments.inference_backend == InferenceBackendPreference::Portable
+            {
+                return report_model_free_conversion(
+                    language,
+                    arguments.json,
+                    (&input, &output),
+                    "pro-xdr",
+                    runtime.convert_portable_oppo_portrait_file(&source, &output),
+                    stdout,
+                    stderr,
+                );
+            }
+            if apple.portrait_any() {
+                let use_portable = match arguments.should_use_portable_for_proxdr(apple) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        return report_single_failure(
+                            language,
+                            arguments.json,
+                            &input,
+                            Some(&output),
+                            error,
+                            stdout,
+                            stderr,
+                        );
+                    }
+                };
+                if use_portable {
+                    return run_portable_portrait_convert(
+                        language,
+                        &runtime,
+                        &source,
+                        (&input, &output),
+                        arguments,
+                        stdout,
+                        stderr,
+                    );
+                }
                 #[cfg(target_os = "macos")]
                 {
                     let adapter = match resolve_apple_adapter_executable() {
                         Ok(path) => path,
                         Err(error) => {
-                            let _ = writeln!(
+                            return report_single_failure(
+                                language,
+                                arguments.json,
+                                &input,
+                                Some(&output),
+                                error,
+                                stdout,
                                 stderr,
-                                "{}",
-                                message!(language, "error: {error}", "错误：{error}")
                             );
-                            return CliOutcome::Failure;
                         }
                     };
                     match runtime.convert_apple_portrait_file_with_profile(
                         &adapter,
                         &source,
                         &output,
-                        apple_portrait_profile,
+                        apple.portrait_profile(),
                     ) {
-                        Ok(receipt) if receipt.output == input => {
-                            writeln!(
-                                stdout,
-                                "{}",
-                                message!(
-                                    language,
-                                    "converted: {} (in place)",
-                                    "已转换：{}（原地替换）",
-                                    input.display()
+                        Ok(receipt) => {
+                            if arguments.json {
+                                return write_single_json_success(
+                                    &input,
+                                    "pro-xdr",
+                                    std::slice::from_ref(&receipt.output),
+                                    None,
+                                    stdout,
+                                );
+                            }
+                            let ok = if receipt.output == input {
+                                writeln!(
+                                    stdout,
+                                    "{}",
+                                    message!(
+                                        language,
+                                        "converted: {} (in place)",
+                                        "已转换：{}（原地替换）",
+                                        input.display()
+                                    )
                                 )
-                            )
+                            } else {
+                                writeln!(
+                                    stdout,
+                                    "{}",
+                                    message!(
+                                        language,
+                                        "converted: {} -> {}",
+                                        "已转换：{} -> {}",
+                                        input.display(),
+                                        receipt.output.display()
+                                    )
+                                )
+                            };
+                            CliOutcome::from_success(ok.is_ok())
                         }
-                        Ok(receipt) => writeln!(
+                        Err(error) => report_single_failure(
+                            language,
+                            arguments.json,
+                            &input,
+                            Some(&output),
+                            error.to_string(),
                             stdout,
-                            "{}",
-                            message!(
-                                language,
-                                "converted: {} -> {}",
-                                "已转换：{} -> {}",
-                                input.display(),
-                                receipt.output.display()
-                            )
+                            stderr,
                         ),
-                        Err(error) => {
-                            let _ = writeln!(
-                                stderr,
-                                "{}",
-                                message!(language, "error: {error}", "错误：{error}")
-                            );
-                            return CliOutcome::Failure;
-                        }
                     }
                 }
                 #[cfg(not(target_os = "macos"))]
-                {
-                    let _ = writeln!(stderr, "{}", message!(language, "error: Portrait conversion requires macOS ImageIO/Core Image; the complete profile also requires Vision semantics", "错误：Portrait 转换需要 macOS ImageIO/Core Image；完整模式还需要 Vision 语义能力"));
-                    return CliOutcome::Failure;
+                unreachable!("non-macOS Portrait routes to portable backend above")
+            } else if apple.styles {
+                let use_portable = match arguments.should_use_portable_for_proxdr(apple) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        return report_single_failure(
+                            language,
+                            arguments.json,
+                            &input,
+                            Some(&output),
+                            error,
+                            stdout,
+                            stderr,
+                        );
+                    }
+                };
+                if use_portable {
+                    return run_portable_styles_convert(
+                        language,
+                        &runtime,
+                        &source,
+                        (&input, &output),
+                        arguments,
+                        stdout,
+                        stderr,
+                    );
                 }
-            } else if apple_styles {
                 #[cfg(target_os = "macos")]
                 {
                     let adapter = match resolve_apple_adapter_executable() {
                         Ok(path) => path,
                         Err(error) => {
-                            let _ = writeln!(
+                            return report_single_failure(
+                                language,
+                                arguments.json,
+                                &input,
+                                Some(&output),
+                                error,
+                                stdout,
                                 stderr,
-                                "{}",
-                                message!(language, "error: {error}", "错误：{error}")
                             );
-                            return CliOutcome::Failure;
                         }
                     };
                     match runtime.convert_apple_photographic_styles_file(&adapter, &source, &output)
                     {
-                        Ok(receipt) if receipt.output == input => {
-                            writeln!(
-                                stdout,
-                                "{}",
-                                message!(
-                                    language,
-                                    "converted: {} (in place)",
-                                    "已转换：{}（原地替换）",
-                                    input.display()
+                        Ok(receipt) => {
+                            if arguments.json {
+                                return write_single_json_success(
+                                    &input,
+                                    "pro-xdr",
+                                    std::slice::from_ref(&receipt.output),
+                                    None,
+                                    stdout,
+                                );
+                            }
+                            let ok = if receipt.output == input {
+                                writeln!(
+                                    stdout,
+                                    "{}",
+                                    message!(
+                                        language,
+                                        "converted: {} (in place)",
+                                        "已转换：{}（原地替换）",
+                                        input.display()
+                                    )
                                 )
-                            )
+                            } else {
+                                writeln!(
+                                    stdout,
+                                    "{}",
+                                    message!(
+                                        language,
+                                        "converted: {} -> {}",
+                                        "已转换：{} -> {}",
+                                        input.display(),
+                                        receipt.output.display()
+                                    )
+                                )
+                            };
+                            CliOutcome::from_success(ok.is_ok())
                         }
-                        Ok(receipt) => writeln!(
+                        Err(error) => report_single_failure(
+                            language,
+                            arguments.json,
+                            &input,
+                            Some(&output),
+                            error.to_string(),
                             stdout,
-                            "{}",
-                            message!(
-                                language,
-                                "converted: {} -> {}",
-                                "已转换：{} -> {}",
-                                input.display(),
-                                receipt.output.display()
-                            )
+                            stderr,
                         ),
-                        Err(error) => {
-                            let _ = writeln!(
-                                stderr,
-                                "{}",
-                                message!(language, "error: {error}", "错误：{error}")
-                            );
-                            return CliOutcome::Failure;
-                        }
                     }
                 }
                 #[cfg(not(target_os = "macos"))]
-                {
-                    let _ = writeln!(
-                        stderr,
-                        "{}",
-                        message!(
-                            language,
-                            "error: --apple-styles requires macOS ImageIO/Vision capabilities",
-                            "错误：--apple-styles 需要 macOS ImageIO/Vision 能力"
-                        )
-                    );
-                    return CliOutcome::Failure;
-                }
+                unreachable!("non-macOS Styles routes to portable backend above")
             } else {
                 let receipt = match runtime.convert_proxdr_file(&source, &output, request, |_| {}) {
                     Ok(receipt) => receipt,
                     Err(error) => {
-                        let _ = writeln!(
+                        return report_single_failure(
+                            language,
+                            arguments.json,
+                            &input,
+                            Some(&output),
+                            error.to_string(),
+                            stdout,
                             stderr,
-                            "{}",
-                            message!(language, "error: {error}", "错误：{error}")
                         );
-                        return CliOutcome::Failure;
                     }
                 };
+                if arguments.json {
+                    return write_single_json_success(
+                        &input,
+                        "pro-xdr",
+                        std::slice::from_ref(&output),
+                        None,
+                        stdout,
+                    );
+                }
                 let printed = if output == input {
                     writeln!(
                         stdout,
@@ -1837,28 +2399,16 @@ fn run_convert(
                 if let Some(line) = hdr_metadata_report(language, &receipt.plan.hdr_metadata) {
                     let _ = writeln!(stdout, "{line}");
                 }
-                printed
+                CliOutcome::from_success(printed.is_ok())
             }
         }
-    };
-    if let Err(error) = result {
-        let _ = writeln!(
-            stderr,
-            "{}",
-            message!(
-                language,
-                "error: could not write output: {error}",
-                "错误：无法写入输出：{error}"
-            )
-        );
-        return CliOutcome::Failure;
     }
-    CliOutcome::Success
 }
 
 fn run_cinematic_envelope(
     language: Language,
     arguments: CinematicEnvelopeArgs,
+    json_output: bool,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> CliOutcome {
@@ -1867,12 +2417,15 @@ fn run_cinematic_envelope(
         let adapter = match resolve_apple_adapter_executable() {
             Ok(path) => path,
             Err(error) => {
-                let _ = writeln!(
+                return report_single_failure(
+                    language,
+                    json_output,
+                    &arguments.input,
+                    Some(&arguments.output),
+                    error,
+                    stdout,
                     stderr,
-                    "{}",
-                    message!(language, "error: {error}", "错误：{error}")
                 );
-                return CliOutcome::Failure;
             }
         };
         match PortableRuntime::new().generate_cinematic_envelope_file(
@@ -1882,6 +2435,15 @@ fn run_cinematic_envelope(
             &arguments.options,
         ) {
             Ok(receipt) => {
+                if json_output {
+                    return write_single_json_success(
+                        &arguments.input,
+                        "cinematic",
+                        std::slice::from_ref(&receipt.output),
+                        None,
+                        stdout,
+                    );
+                }
                 let _ = writeln!(
                     stdout,
                     "{}",
@@ -1941,34 +2503,33 @@ fn run_cinematic_envelope(
                 );
                 CliOutcome::Success
             }
-            Err(error) => {
-                let _ = writeln!(
-                    stderr,
-                    "{}",
-                    message!(language, "error: {error}", "错误：{error}")
-                );
-                CliOutcome::Failure
-            }
+            Err(error) => report_single_failure(
+                language,
+                json_output,
+                &arguments.input,
+                Some(&arguments.output),
+                error.to_string(),
+                stdout,
+                stderr,
+            ),
         }
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (
-            arguments.input,
-            arguments.output,
-            &arguments.options,
-            stdout,
-        );
-        let _ = writeln!(
-            stderr,
-            "{}",
+        let _ = &arguments.options;
+        report_single_failure(
+            language,
+            json_output,
+            &arguments.input,
+            Some(&arguments.output),
             message!(
                 language,
-                "error: --apple-cinematic requires macOS and Apple's Cinematic frameworks",
-                "错误：--apple-cinematic 需要 macOS 和 Apple Cinematic 框架"
-            )
-        );
-        CliOutcome::Failure
+                "native --apple cinematic requires macOS and Apple's Cinematic frameworks. For center focus use --inference-backend portable --focal-length-35mm MM",
+                "原生 --apple cinematic 需要 macOS 和 Apple Cinematic 框架。中心对焦可用 --inference-backend portable --focal-length-35mm MM"
+            ),
+            stdout,
+            stderr,
+        )
     }
 }
 
@@ -2037,7 +2598,8 @@ fn discover_directory(
                 )
             })?;
             let path = entry.path();
-            if is_hidden_batch_artifact(&path)
+            if file_type.is_symlink()
+                || is_hidden_batch_artifact(&path)
                 || (file_type.is_dir()
                     && path
                         .extension()
@@ -2059,34 +2621,36 @@ fn discover_directory(
     Ok(())
 }
 
-fn discover_batch_inputs(arguments: &BatchArgs) -> Result<Vec<PathBuf>, String> {
-    if arguments.inputs.is_empty() && arguments.input_dirs.is_empty() {
-        return Err("batch requires at least one --input or --input-dir".to_owned());
+fn discover_convert_inputs(
+    roots: &[PathBuf],
+    recursive: bool,
+    cinematic: bool,
+) -> Result<Vec<PathBuf>, String> {
+    if roots.is_empty() {
+        return Err("convert requires at least one input".to_owned());
     }
 
     let mut inputs = Vec::new();
-    for path in &arguments.inputs {
+    for path in roots {
         reject_package_input(path)?;
-        if !path.is_file() {
-            return Err(format!("input file not found: {}", path.display()));
-        }
-        inputs.push(path.clone());
-    }
-
-    for directory in &arguments.input_dirs {
-        reject_package_input(directory)?;
-        if !directory.is_dir() {
+        let metadata = fs::symlink_metadata(path)
+            .map_err(|error| format!("input not found {}: {error}", path.display()))?;
+        if metadata.file_type().is_symlink() {
             return Err(format!(
-                "input directory not found: {}",
-                directory.display()
+                "convert refuses explicit symlink input: {}",
+                path.display()
             ));
         }
-        discover_directory(
-            directory,
-            arguments.recursive,
-            arguments.product.apple_cinematic,
-            &mut inputs,
-        )?;
+        if metadata.is_file() {
+            inputs.push(path.clone());
+        } else if metadata.is_dir() {
+            discover_directory(path, recursive, cinematic, &mut inputs)?;
+        } else {
+            return Err(format!(
+                "input is neither a regular file nor directory: {}",
+                path.display()
+            ));
+        }
     }
 
     inputs.sort();
@@ -2100,7 +2664,7 @@ fn discover_batch_inputs(arguments: &BatchArgs) -> Result<Vec<PathBuf>, String> 
         }
     }
     if unique.is_empty() {
-        return Err("batch discovery found no supported input files".to_owned());
+        return Err("convert discovery found no supported input files".to_owned());
     }
     Ok(unique)
 }
@@ -2145,96 +2709,134 @@ fn human_batch_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-const BATCH_RECEIPT_SCHEMA_VERSION: u32 = 1;
-
-fn run_batch(
+fn run_multi_in_place(
     language: Language,
-    arguments: BatchArgs,
+    inputs: Vec<PathBuf>,
+    arguments: &ConvertArgs,
+    apple: AppleSelection,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> CliOutcome {
-    let selected_motion_target = arguments.motion_target.or_else(|| {
-        arguments
-            .target
-            .and_then(|target| target.capabilities().motion)
-    });
-    if arguments.target.is_some_and(|target| !target.is_apple())
-        && (arguments.product.apple_portrait
-            || arguments.product.apple_portrait_oppo
-            || arguments.product.apple_styles
-            || arguments.product.apple_cinematic)
-    {
-        let _ = writeln!(
-            stderr,
-            "{}",
-            message!(
-                language,
-                "error: Apple editing features require --target apple",
-                "错误：Apple 编辑功能需要 --target apple"
-            )
+    let mut successes = Vec::new();
+    let mut failures = Vec::new();
+    for input in inputs {
+        let mut item_stdout = Vec::new();
+        let mut item_stderr = Vec::new();
+        let outcome = run_single_convert(
+            language,
+            input.clone(),
+            Some(input.clone()),
+            &ConvertArgs {
+                inputs: vec![input.clone()],
+                output: None,
+                in_place: true,
+                recursive: false,
+                target: arguments.target,
+                motion_format: arguments.motion_format,
+                apple: arguments.apple.clone(),
+                inference_backend: arguments.inference_backend,
+                models_dir: arguments.models_dir.clone(),
+                model_profile: arguments.model_profile,
+                allow_research_models: arguments.allow_research_models,
+                focus_point: arguments.focus_point,
+                portrait_aperture: arguments.portrait_aperture,
+                focal_length_35mm: arguments.focal_length_35mm,
+                aperture: arguments.aperture,
+                jobs: arguments.jobs,
+                resume: false,
+                categorize: false,
+                yes: arguments.yes,
+                json: false,
+            },
+            apple,
+            &mut item_stdout,
+            &mut item_stderr,
         );
-        return CliOutcome::Usage;
-    }
-    if arguments.motion_video_compat.is_some()
-        && !matches!(
-            selected_motion_target,
-            Some(
-                MotionOutputTarget::GoogleAuto
-                    | MotionOutputTarget::GoogleJpeg
-                    | MotionOutputTarget::GoogleHeic
-            )
-        )
-    {
-        let _ = writeln!(
-            stderr,
-            "{}",
-            message!(
-                language,
-                "error: --motion-video-compat requires a Google Motion Photo target",
-                "错误：--motion-video-compat 需要 Google Motion Photo 输出目标"
-            )
-        );
-        return CliOutcome::Usage;
-    }
-    if arguments.product.apple_cinematic && arguments.motion_target.is_some() {
-        let _ = writeln!(
-            stderr,
-            "{}",
-            message!(
-                language,
-                "error: --motion-target cannot be combined with --apple-cinematic",
-                "错误：--motion-target 不能与 --apple-cinematic 组合"
-            )
-        );
-        return CliOutcome::Usage;
-    }
-    if arguments.product.apple_cinematic
-        && (arguments.resume
-            || arguments.skip_existing
-            || arguments.checkpoint.is_some()
-            || arguments.categorize)
-    {
-        let _ = writeln!(
-            stderr,
-            "{}", message!(language, "error: --apple-cinematic does not support photo categorization or Live Photo checkpoint/resume options", "错误：--apple-cinematic 不支持照片分类或 Live Photo 检查点/恢复选项")
-        );
-        return CliOutcome::Usage;
-    }
-    let inputs = match discover_batch_inputs(&arguments) {
-        Ok(inputs) => inputs,
-        Err(error) => {
-            let _ = writeln!(
-                stderr,
-                "{}",
-                message!(language, "error: {error}", "错误：{error}")
-            );
-            return CliOutcome::Usage;
+        if outcome == CliOutcome::Success {
+            if !arguments.json {
+                let _ = stdout.write_all(&item_stdout);
+            }
+            successes.push(json!({
+                "input": path_json(&input),
+                "kind": "pro-xdr",
+                "status": "converted",
+                "outputs": [path_json(&input)],
+                "omitted_resource_count": serde_json::Value::Null,
+            }));
+        } else {
+            let error = String::from_utf8_lossy(&item_stderr)
+                .trim()
+                .trim_start_matches("error: ")
+                .trim_start_matches("错误：")
+                .to_owned();
+            if !arguments.json {
+                let _ = writeln!(
+                    stderr,
+                    "{}",
+                    message!(
+                        language,
+                        "error: failed: {}: {error}",
+                        "错误：转换失败：{}：{error}",
+                        human_batch_name(&input)
+                    )
+                );
+            }
+            failures.push(json!({
+                "input": path_json(&input),
+                "output": path_json(&input),
+                "error": error,
+                "published_outputs": [],
+                "published_unrecorded": false,
+            }));
         }
-    };
+    }
+    let processed = successes.len() + failures.len();
+    let succeeded = successes.len();
+    let failed = failures.len();
+    if arguments.json {
+        let value = json!({
+            "schema_version": CONVERT_RECEIPT_SCHEMA_VERSION,
+            "command": "convert",
+            "processed": processed,
+            "succeeded": succeeded,
+            "skipped_existing": 0,
+            "failed": failed,
+            "successes": successes,
+            "failures": failures,
+        });
+        if serde_json::to_writer_pretty(&mut *stdout, &value).is_err() || writeln!(stdout).is_err()
+        {
+            return CliOutcome::Failure;
+        }
+    } else {
+        let _ = writeln!(
+            stdout,
+            "{}",
+            message!(
+                language,
+                "convert: {processed} processed, {succeeded} succeeded, {failed} failed",
+                "转换：已处理 {processed} 项，成功 {succeeded} 项，失败 {failed} 项"
+            )
+        );
+    }
+    CliOutcome::from_success(failed == 0)
+}
+
+fn run_batch_convert(
+    language: Language,
+    inputs: Vec<PathBuf>,
+    output_dir: Option<PathBuf>,
+    arguments: &ConvertArgs,
+    apple: AppleSelection,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> CliOutcome {
+    let explicit_motion_target = arguments.explicit_motion_target();
+    let selected_motion_target = arguments.selected_motion_target();
     if let Some(destination) = arguments.target {
-        let mut sources = std::collections::BTreeSet::new();
+        let mut sources = BTreeSet::new();
         for bytes in inputs.iter().filter_map(|input| fs::read(input).ok()) {
-            if arguments.motion_target.is_none()
+            if explicit_motion_target.is_none()
                 && destination == ConversionTarget::Huawei
                 && is_harmony_motion_photo(&bytes)
             {
@@ -2249,7 +2851,7 @@ fn run_batch(
             let plan = plan_cli_motion(
                 language,
                 destination,
-                arguments.motion_target,
+                explicit_motion_target,
                 heic,
                 harmony,
                 stderr,
@@ -2258,39 +2860,39 @@ fn run_batch(
             print_target_preflight(language, destination, plan, stderr);
         }
         if requires_confirmation
-            && confirm_target(language, arguments.accept_unverified_target, stderr)
-                != CliOutcome::Success
+            && confirm_target(language, arguments.yes, stderr) != CliOutcome::Success
         {
             return CliOutcome::Failure;
         }
     }
-    let reuse_existing = arguments.skip_existing || arguments.resume;
-    let checkpoint_path = if arguments.product.apple_cinematic {
+    let checkpoint_path = if apple.cinematic {
         None
     } else {
-        motion_photo_checkpoint_path(
-            arguments.output_dir.as_deref(),
-            arguments.checkpoint.as_deref(),
-        )
+        motion_photo_checkpoint_path(output_dir.as_deref(), None)
     };
-    if reuse_existing && checkpoint_path.is_none() {
-        let _ = writeln!(stderr, "{}", message!(language, "error: --skip-existing/--resume requires --output-dir or --checkpoint for durable provenance", "错误：--skip-existing/--resume 需要 --output-dir 或 --checkpoint 来保存持久化来源记录"));
+    if arguments.resume && checkpoint_path.is_none() {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(
+                language,
+                "error: --resume requires --output <DIR> to store durable checkpoint provenance",
+                "错误：--resume 需要 --output <DIR> 来保存持久化检查点记录"
+            )
+        );
         return CliOutcome::Usage;
     }
+    let live_photo_output = arguments.live_photo_output();
     let plan_options = BatchPlanOptions {
-        output_dir: arguments.output_dir.clone(),
+        output_dir,
         checkpoint_path: checkpoint_path.clone(),
-        reuse_existing,
+        reuse_existing: arguments.resume,
         categorize_output: arguments.categorize,
-        cinematic_output: arguments.product.apple_cinematic,
-        photographic_styles: arguments.product.apple_styles,
-        live_photo_output: match arguments.motion_target {
-            Some(MotionOutputTarget::ApplePvt) => LivePhotoOutput::Pvt,
-            Some(MotionOutputTarget::ApplePair) => LivePhotoOutput::Pair,
-            _ => arguments.product.live_photo_output,
-        },
+        cinematic_output: apple.cinematic,
+        photographic_styles: apple.styles,
+        live_photo_output,
         motion_target: selected_motion_target,
-        motion_video_compatibility: arguments.motion_video_compat.unwrap_or_default(),
+        motion_video_compatibility: MotionVideoCompatibility::Preserve,
         target: arguments.target,
     };
     let items = match plan_batch_items(&inputs, &plan_options) {
@@ -2306,11 +2908,7 @@ fn run_batch(
     };
 
     let runtime = PortableRuntime::new();
-    let apple_adapter_executable = if arguments.product.apple_portrait
-        || arguments.product.apple_portrait_oppo
-        || arguments.product.apple_styles
-        || arguments.product.apple_cinematic
-    {
+    let apple_adapter_executable = if apple.any() {
         #[cfg(target_os = "macos")]
         {
             match resolve_apple_adapter_executable() {
@@ -2327,7 +2925,15 @@ fn run_batch(
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = writeln!(stderr, "{}", message!(language, "error: Apple feature intents require macOS ImageIO/Vision/Core Image capabilities", "错误：Apple 功能需要 macOS ImageIO/Vision/Core Image 能力"));
+            let _ = writeln!(
+                stderr,
+                "{}",
+                message!(
+                    language,
+                    "error: Apple feature intents require macOS ImageIO/Vision/Core Image capabilities",
+                    "错误：Apple 功能需要 macOS ImageIO/Vision/Core Image 能力"
+                )
+            );
             return CliOutcome::Failure;
         }
     } else {
@@ -2335,21 +2941,20 @@ fn run_batch(
     };
     let execution_options = BatchExecutionOptions {
         checkpoint_path,
-        reuse_existing,
+        reuse_existing: arguments.resume,
         jobs: arguments.jobs,
         apple_adapter_executable,
         motion_target: selected_motion_target,
         target: arguments.target,
-        motion_video_compatibility: arguments.motion_video_compat.unwrap_or_default(),
+        motion_video_compatibility: MotionVideoCompatibility::Preserve,
     };
-    let mut request = arguments.product.request();
-    request.live_photo_output = plan_options.live_photo_output;
+    let request = apple.request(live_photo_output);
     let receipt = runtime.convert_batch_with_options_and_apple_profiles(
         items,
         request,
         &execution_options,
-        arguments.product.portrait_profile(),
-        arguments.product.cinematic_options(),
+        apple.portrait_profile(),
+        arguments.cinematic_options(),
     );
 
     if arguments.json {
@@ -2380,8 +2985,8 @@ fn run_batch(
             })
             .collect::<Vec<_>>();
         let value = json!({
-            "schema_version": BATCH_RECEIPT_SCHEMA_VERSION,
-            "command": "batch",
+            "schema_version": CONVERT_RECEIPT_SCHEMA_VERSION,
+            "command": "convert",
             "processed": receipt.processed(),
             "succeeded": receipt.succeeded(),
             "skipped_existing": receipt.skipped_existing(),
@@ -2400,8 +3005,8 @@ fn run_batch(
                     "{}",
                     message!(
                         language,
-                        "error: could not write batch JSON: {error}",
-                        "错误：无法写入 batch JSON：{error}"
+                        "error: could not write convert JSON: {error}",
+                        "错误：无法写入 convert JSON：{error}"
                     )
                 );
                 return CliOutcome::Failure;
@@ -2474,8 +3079,8 @@ fn run_batch(
             "{}",
             message!(
                 language,
-                "batch: {} processed, {} succeeded, {} failed",
-                "批处理：已处理 {} 项，成功 {} 项，失败 {} 项",
+                "convert: {} processed, {} succeeded, {} failed",
+                "转换：已处理 {} 项，成功 {} 项，失败 {} 项",
                 receipt.processed(),
                 receipt.succeeded(),
                 receipt.failed()
@@ -2486,6 +3091,232 @@ fn run_batch(
     CliOutcome::from_success(receipt.is_success())
 }
 
+fn run_convert(
+    language: Language,
+    arguments: ConvertArgs,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> CliOutcome {
+    let apple = match AppleSelection::from_features(&arguments.apple) {
+        Ok(selection) => selection,
+        Err(error) => {
+            let _ = writeln!(
+                stderr,
+                "{}",
+                message!(language, "error: {error}", "错误：{error}")
+            );
+            return CliOutcome::Usage;
+        }
+    };
+    if (arguments.focus_point.is_some() || arguments.portrait_aperture.is_some()) && !apple.portrait
+    {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(
+                language,
+                "error: --focus-point and --portrait-aperture require --apple portrait",
+                "错误：--focus-point 和 --portrait-aperture 需要配合 --apple portrait 使用"
+            )
+        );
+        return CliOutcome::Usage;
+    }
+    if (arguments.focal_length_35mm.is_some() || arguments.aperture.is_some()) && !apple.cinematic {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(
+                language,
+                "error: --focal-length-35mm and --aperture require --apple cinematic",
+                "错误：--focal-length-35mm 和 --aperture 需要配合 --apple cinematic 使用"
+            )
+        );
+        return CliOutcome::Usage;
+    }
+    if arguments.target.is_some_and(|target| !target.is_apple()) && apple.any() {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(
+                language,
+                "error: Apple editing features require --target apple",
+                "错误：Apple 编辑功能需要 --target apple"
+            )
+        );
+        return CliOutcome::Usage;
+    }
+    if apple.cinematic && arguments.motion_format.is_some() {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(
+                language,
+                "error: --motion-format cannot be combined with --apple cinematic",
+                "错误：--motion-format 不能与 --apple cinematic 组合"
+            )
+        );
+        return CliOutcome::Usage;
+    }
+    if apple.cinematic && (arguments.resume || arguments.categorize || arguments.in_place) {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(
+                language,
+                "error: --apple cinematic does not support --in-place, --categorize, or --resume",
+                "错误：--apple cinematic 不支持 --in-place、--categorize 或 --resume"
+            )
+        );
+        return CliOutcome::Usage;
+    }
+    if arguments.in_place && arguments.motion_format.is_some() {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(
+                language,
+                "error: --in-place applies only to ProXDR/ISO still images",
+                "错误：--in-place 仅适用于 ProXDR/ISO 静态照片"
+            )
+        );
+        return CliOutcome::Usage;
+    }
+
+    // Native Cinematic is unavailable on this host even if the path is
+    // missing. Report that capability before discovery can misclassify a
+    // single input as a batch and reject its file destination.
+    #[cfg(not(target_os = "macos"))]
+    if apple.cinematic
+        && arguments.inference_backend != InferenceBackendPreference::Portable
+        && arguments.inputs.len() == 1
+    {
+        return run_single_convert(
+            language,
+            arguments.inputs[0].clone(),
+            arguments.output.clone(),
+            &arguments,
+            apple,
+            stdout,
+            stderr,
+        );
+    }
+
+    let single_file_root = arguments.inputs.len() == 1
+        && fs::symlink_metadata(&arguments.inputs[0])
+            .map(|meta| meta.is_file())
+            .unwrap_or(false);
+
+    if (apple.cinematic || apple.portrait_oppo)
+        && arguments.inference_backend == InferenceBackendPreference::Portable
+        && (!single_file_root
+            || arguments.in_place
+            || arguments.categorize
+            || arguments.resume
+            || arguments
+                .output
+                .as_deref()
+                .is_some_and(is_output_directory_hint))
+    {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(
+                language,
+                "error: portable cinematic and portrait-oppo require one file and a new output",
+                "错误：便携式 cinematic 和 portrait-oppo 需要单个输入文件和新的输出文件"
+            )
+        );
+        return CliOutcome::Usage;
+    }
+    if arguments.in_place {
+        if single_file_root {
+            let input = arguments.inputs[0].clone();
+            return run_single_convert(
+                language,
+                input.clone(),
+                Some(input),
+                &arguments,
+                apple,
+                stdout,
+                stderr,
+            );
+        }
+        let inputs = match discover_convert_inputs(
+            &arguments.inputs,
+            arguments.recursive,
+            apple.cinematic,
+        ) {
+            Ok(inputs) => inputs,
+            Err(error) => {
+                let _ = writeln!(
+                    stderr,
+                    "{}",
+                    message!(language, "error: {error}", "错误：{error}")
+                );
+                return CliOutcome::Usage;
+            }
+        };
+        return run_multi_in_place(language, inputs, &arguments, apple, stdout, stderr);
+    }
+
+    let output_is_dir = arguments
+        .output
+        .as_deref()
+        .is_some_and(is_output_directory_hint);
+
+    if single_file_root && !arguments.categorize && !arguments.resume && !output_is_dir {
+        let input = arguments.inputs[0].clone();
+        return run_single_convert(
+            language,
+            input,
+            arguments.output.clone(),
+            &arguments,
+            apple,
+            stdout,
+            stderr,
+        );
+    }
+
+    if let Some(path) = &arguments.output {
+        if path.is_file() {
+            let _ = writeln!(
+                stderr,
+                "{}",
+                message!(
+                    language,
+                    "error: --output must be a directory when converting multiple inputs, directories, or using --categorize/--resume: {}",
+                    "错误：处理多个输入、目录或使用 --categorize/--resume 时，--output 必须是目录：{}",
+                    path.display()
+                )
+            );
+            return CliOutcome::Usage;
+        }
+    }
+
+    let inputs =
+        match discover_convert_inputs(&arguments.inputs, arguments.recursive, apple.cinematic) {
+            Ok(inputs) => inputs,
+            Err(error) => {
+                let _ = writeln!(
+                    stderr,
+                    "{}",
+                    message!(language, "error: {error}", "错误：{error}")
+                );
+                return CliOutcome::Usage;
+            }
+        };
+
+    run_batch_convert(
+        language,
+        inputs,
+        arguments.output.clone(),
+        &arguments,
+        apple,
+        stdout,
+        stderr,
+    )
+}
+
 pub fn run_from<I, S>(args: I, stdout: &mut impl Write, stderr: &mut impl Write) -> u8
 where
     I: IntoIterator<Item = S>,
@@ -2494,7 +3325,7 @@ where
     let args = args.into_iter().map(Into::into).collect::<Vec<_>>();
     let language = i18n::resolve(&args, |name| std::env::var_os(name));
     if args.is_empty() {
-        return write_root_help(language, stdout).exit_code();
+        return write_command_help(Cli::command(), language, stdout).exit_code();
     }
     let cli = match parse_cli_language(args, language) {
         Ok(cli) => cli,
@@ -2502,17 +3333,37 @@ where
     };
     let language = cli.lang.unwrap_or(language);
     let outcome = match cli.command {
+        RootCommand::Convert(arguments) => run_convert(language, arguments, stdout, stderr),
         RootCommand::HdrLook(arguments) => hdr_look::run(language, arguments, stdout, stderr),
-        RootCommand::ReconstructStyles(arguments) => {
-            reconstruct_styles::run(arguments, stdout, stderr)
-        }
-        RootCommand::Inspect(arguments) => {
+        RootCommand::Categorize(arguments) => categorize::run(language, arguments, stdout, stderr),
+        RootCommand::Models(arguments) => models::run(language, arguments, stdout, stderr),
+    };
+    outcome.exit_code()
+}
+
+pub fn run_dev_from<I, S>(args: I, stdout: &mut impl Write, stderr: &mut impl Write) -> u8
+where
+    I: IntoIterator<Item = S>,
+    S: Into<OsString>,
+{
+    let args = args.into_iter().map(Into::into).collect::<Vec<_>>();
+    let language = i18n::resolve(&args, |name| std::env::var_os(name));
+    if args.is_empty() {
+        return write_command_help(DevCli::command(), language, stdout).exit_code();
+    }
+    let cli = match parse_dev_cli_language(args, language) {
+        Ok(cli) => cli,
+        Err(error) => return write_clap_error(language, error, stdout, stderr).exit_code(),
+    };
+    let language = cli.lang.unwrap_or(language);
+    let outcome = match cli.command {
+        DevCommand::Inspect(arguments) => {
             run_inspect(language, arguments.input, arguments.json, stdout, stderr)
         }
-        RootCommand::Convert(arguments) => run_convert(language, arguments, stdout, stderr),
-        RootCommand::Batch(arguments) => run_batch(language, arguments, stdout, stderr),
-        RootCommand::Categorize(arguments) => categorize::run(language, arguments, stdout, stderr),
-        RootCommand::Validate(arguments) => validate::run(language, arguments, stdout, stderr),
+        DevCommand::Validate(arguments) => validate::run(language, arguments, stdout, stderr),
+        DevCommand::ReconstructStyles(arguments) => {
+            reconstruct_styles::run(arguments, stdout, stderr)
+        }
     };
     outcome.exit_code()
 }
@@ -2524,6 +3375,10 @@ mod tests {
 
     fn parse(args: &[&str]) -> Cli {
         parse_cli(args.iter().map(OsString::from)).expect("arguments should parse")
+    }
+
+    fn parse_dev(args: &[&str]) -> DevCli {
+        parse_dev_cli(args.iter().map(OsString::from)).expect("dev arguments should parse")
     }
 
     fn unique_dir(label: &str) -> PathBuf {
@@ -2538,607 +3393,432 @@ mod tests {
     }
 
     #[test]
-    fn no_arguments_prints_help() {
+    fn no_arguments_prints_help_with_only_public_commands() {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         assert_eq!(run_from(Vec::<&str>::new(), &mut stdout, &mut stderr), 0);
         let output = String::from_utf8(stdout).unwrap();
         assert!(output.contains("Commands:"));
-        assert!(output.contains("inspect"));
         assert!(output.contains("convert"));
-        assert!(output.contains("batch"));
+        assert!(output.contains("hdr-look"));
         assert!(output.contains("categorize"));
+        assert!(output.contains("models"));
+        for removed in [
+            "batch",
+            "inspect",
+            "validate",
+            "reconstruct-styles",
+            "dng-styles",
+        ] {
+            assert!(
+                !output.contains(removed),
+                "public help must not expose {removed}: {output}"
+            );
+        }
         assert!(stderr.is_empty());
     }
 
     #[test]
-    fn inspect_requires_exactly_one_input() {
+    fn dev_cli_exposes_internal_diagnostic_commands() {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        assert_eq!(run_from(["inspect"], &mut stdout, &mut stderr), 2);
-        assert!(stdout.is_empty());
-        assert!(String::from_utf8(stderr).unwrap().contains("<INPUT>"));
+        assert_eq!(
+            run_dev_from(Vec::<&str>::new(), &mut stdout, &mut stderr),
+            0
+        );
+        let output = String::from_utf8(stdout).unwrap();
+        assert!(output.contains("inspect"));
+        assert!(output.contains("validate"));
+        assert!(output.contains("reconstruct-styles"));
+        assert!(stderr.is_empty());
     }
 
     #[test]
-    fn double_dash_allows_paths_that_start_with_dash() {
-        let command = parse(&["inspect", "--", "-capture.jpg"]);
-        let RootCommand::Inspect(arguments) = command.command else {
-            panic!("expected inspect command");
-        };
-        assert_eq!(arguments.input, PathBuf::from("-capture.jpg"));
-        assert!(!arguments.json);
-    }
-
-    #[test]
-    fn convert_defaults_to_in_place_publication() {
-        let command = parse(&["convert", "--input", "capture.heic"]);
-        let RootCommand::Convert(arguments) = command.command else {
-            panic!("expected convert command");
-        };
-        assert_eq!(arguments.input, PathBuf::from("capture.heic"));
-        assert_eq!(arguments.output, None);
-        assert!(!arguments.product.oppo_compatible);
-    }
-
-    #[test]
-    fn convert_accepts_oppo_gallery_product_intent() {
-        let command = parse(&["convert", "--input", "capture.heic", "--oppo-compatible"]);
-        let RootCommand::Convert(arguments) = command.command else {
-            panic!("expected convert command");
-        };
-        assert!(arguments.product.oppo_compatible);
-        let request = arguments.product.request();
-        assert!(request.requests_oppo_gallery_compatibility());
-    }
-
-    #[test]
-    fn destination_target_accepts_explicit_motion_format_on_convert_and_batch() {
-        for command in ["convert", "batch"] {
-            let parsed = parse(&[
-                command,
+    fn public_cli_rejects_removed_subcommands_and_legacy_flags() {
+        for bad in [
+            vec!["batch", "a.heic"],
+            vec!["inspect", "a.heic"],
+            vec!["validate", "a.heic"],
+            vec!["dng-styles", "--input", "a.dng", "--output", "out.heic"],
+            vec![
+                "reconstruct-styles",
                 "--input",
-                "capture.heic",
-                "--target",
-                "google",
-                "--motion-target",
-                "google-heic",
-            ]);
-            let (target, motion_target) = match parsed.command {
-                RootCommand::Convert(args) => (args.target, args.motion_target),
-                RootCommand::Batch(args) => (args.target, args.motion_target),
-                _ => unreachable!(),
-            };
-            assert_eq!(target, Some(ConversionTarget::AndroidStandard));
-            assert_eq!(motion_target, Some(MotionOutputTarget::GoogleHeic));
-            for conflicting in [["--live-photo-output", "pvt"], ["--oppo-compatible", ""]] {
-                let mut args = vec![
-                    "xdremux",
-                    command,
-                    "--input",
-                    "capture.heic",
-                    "--target",
-                    "google",
-                    conflicting[0],
-                ];
-                if !conflicting[1].is_empty() {
-                    args.push(conflicting[1]);
-                }
-                assert!(Cli::try_parse_from(args).is_err());
-            }
+                "a.heic",
+                "--output-dir",
+                "out",
+            ],
+            vec!["convert", "--input", "a.heic"],
+            vec!["convert", "--input-dir", "dir"],
+            vec!["convert", "a.heic", "--output-dir", "out"],
+            vec!["convert", "a.heic", "--oppo-compatible"],
+            vec!["convert", "a.heic", "--live-photo-output", "pvt"],
+            vec!["convert", "a.heic", "--motion-target", "google-jpeg"],
+            vec!["convert", "a.heic", "--motion-video", "a.mov"],
+            vec!["convert", "a.heic", "--motion-video-compat", "preserve"],
+            vec!["convert", "a.heic", "--motion-report-json"],
+            vec!["convert", "a.heic", "--hdr-profile", "bt2020-pq"],
+            vec!["convert", "a.heic", "--jpeg-registered-metadata"],
+            vec!["convert", "a.heic", "--apple-portrait"],
+            vec!["convert", "a.heic", "--apple-portrait-oppo"],
+            vec!["convert", "a.heic", "--apple-styles"],
+            vec!["convert", "a.mp4", "--apple-cinematic"],
+            vec![
+                "convert",
+                "a.mp4",
+                "--apple",
+                "cinematic",
+                "--cinematic-camera-estimate",
+                "c.json",
+            ],
+            vec!["convert", "a.heic", "--skip-existing"],
+            vec!["convert", "a.heic", "--checkpoint", "cp"],
+            vec!["convert", "a.heic", "--accept-unverified-target"],
+            vec!["hdr-look", "a.heic", "--max-edge", "512"],
+            vec!["hdr-look", "a.heic", "--output-dir", "out"],
+            vec!["hdr-look", "a.heic", "--live-photo-output", "pvt"],
+            vec!["categorize", "--input", "a.heic", "--output-dir", "out"],
+            vec!["categorize", "a.heic", "-o", "out", "--require-plan", "abc"],
+        ] {
+            assert!(
+                parse_cli(bad.iter().map(OsString::from)).is_err(),
+                "expected removed CLI syntax to fail: {bad:?}"
+            );
         }
+    }
+
+    #[test]
+    fn convert_parses_unified_inputs_target_motion_format_and_apple() {
+        let cli = parse(&[
+            "convert",
+            "a.heic",
+            "dir/",
+            "-o",
+            "out",
+            "-r",
+            "--target",
+            "oppo",
+            "--motion-format",
+            "jpeg",
+            "-j",
+            "2",
+            "--resume",
+            "--categorize",
+            "-y",
+            "--json",
+        ]);
+        let RootCommand::Convert(args) = cli.command else {
+            panic!("expected convert");
+        };
+        assert_eq!(
+            args.inputs,
+            vec![PathBuf::from("a.heic"), PathBuf::from("dir/")]
+        );
+        assert_eq!(args.output, Some(PathBuf::from("out")));
+        assert!(args.recursive);
+        assert_eq!(args.target, Some(ConversionTarget::Oppo));
+        assert_eq!(args.motion_format, Some(MotionFormat::Jpeg));
+        assert_eq!(args.jobs, 2);
+        assert!(args.resume);
+        assert!(args.categorize);
+        assert!(args.yes);
+        assert!(args.json);
+    }
+
+    #[test]
+    fn apple_enum_parses_single_and_comma_lists_and_rejects_unsupported_combinations() {
+        let cli = parse(&["convert", "a.heic", "--apple", "portrait,styles"]);
+        let RootCommand::Convert(args) = cli.command else {
+            panic!("expected convert");
+        };
+        assert_eq!(
+            args.apple,
+            vec![AppleFeature::Portrait, AppleFeature::Styles]
+        );
+        assert!(AppleSelection::from_features(&args.apple).is_err());
+
+        let dedup = AppleSelection::from_features(&[AppleFeature::Styles, AppleFeature::Styles])
+            .expect("duplicate feature should deduplicate");
+        assert!(dedup.styles);
+        assert!(!dedup.portrait_any());
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let code = run_from(
+            ["convert", "a.heic", "--apple", "portrait,styles"],
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(code, 2);
+        assert!(String::from_utf8(stderr)
+            .unwrap()
+            .contains("not yet supported"));
+    }
+
+    #[test]
+    fn cinematic_options_require_apple_cinematic() {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        assert_eq!(
+            run_from(
+                ["convert", "a.mp4", "--focal-length-35mm", "28"],
+                &mut stdout,
+                &mut stderr
+            ),
+            2
+        );
+        assert!(String::from_utf8(stderr)
+            .unwrap()
+            .contains("--apple cinematic"));
+
+        let cli = parse(&[
+            "convert",
+            "a.mp4",
+            "--apple",
+            "cinematic",
+            "--focal-length-35mm",
+            "35",
+            "--aperture",
+            "1.8",
+        ]);
+        let RootCommand::Convert(args) = cli.command else {
+            panic!("expected convert");
+        };
+        let options = args.cinematic_options();
+        assert_eq!(
+            options.focal_length,
+            xdremux_runtime::CinematicFocalLength::Assumed(35.0)
+        );
+        assert_eq!(options.aperture, 1.8);
+    }
+
+    #[test]
+    fn in_place_conflicts_with_output_resume_and_categorize() {
+        for bad in [
+            vec!["convert", "a.heic", "--in-place", "-o", "b.heic"],
+            vec!["convert", "a.heic", "--in-place", "--resume"],
+            vec!["convert", "a.heic", "--in-place", "--categorize"],
+        ] {
+            assert!(
+                parse_cli(bad.iter().map(OsString::from)).is_err(),
+                "expected conflict for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn double_dash_allows_paths_starting_with_dash() {
+        let dev = parse_dev(&["inspect", "--", "-sample.heic"]);
+        let DevCommand::Inspect(args) = dev.command else {
+            panic!("expected inspect");
+        };
+        assert_eq!(args.input, PathBuf::from("-sample.heic"));
+    }
+
+    #[test]
+    fn batch_discovery_ignores_generated_outputs_and_pvt_packages() {
+        let root = unique_dir("discover");
+        let nested = root.join("nested");
+        let pvt = root.join("capture.pvt");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(&pvt).unwrap();
+        fs::write(root.join("a.heic"), b"a").unwrap();
+        fs::write(root.join("a.xdremux.heic"), b"gen").unwrap();
+        fs::write(root.join("a.xdremuxMP.heic"), b"gen").unwrap();
+        fs::write(nested.join("b.jpg"), b"b").unwrap();
+        fs::write(pvt.join("inside.heic"), b"pvt").unwrap();
+
+        let shallow = discover_convert_inputs(std::slice::from_ref(&root), false, false).unwrap();
+        assert_eq!(shallow, vec![root.join("a.heic")]);
+
+        let deep = discover_convert_inputs(std::slice::from_ref(&root), true, false).unwrap();
+        assert_eq!(deep, vec![root.join("a.heic"), nested.join("b.jpg")]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn clap_command_definitions_are_internally_consistent() {
+        Cli::command().debug_assert();
+        DevCli::command().debug_assert();
+    }
+
+    #[test]
+    fn portable_inference_flags_and_models_subcommand_parse_cleanly() {
+        let cli = parse(&[
+            "convert",
+            "photo.jpg",
+            "--apple",
+            "portrait",
+            "--inference-backend",
+            "portable",
+            "--models-dir",
+            "models-dir",
+            "--model-profile",
+            "high-quality",
+            "--allow-research-models",
+            "--focus-point",
+            "0.4,0.6",
+            "--portrait-aperture",
+            "2.0",
+        ]);
+        let RootCommand::Convert(args) = cli.command else {
+            panic!("expected convert");
+        };
+        let apple = AppleSelection::from_features(&args.apple).unwrap();
+        assert_eq!(args.inference_backend, InferenceBackendPreference::Portable);
+        assert_eq!(args.model_profile, PortableModelProfile::HighQuality);
+        assert!(args.allow_research_models);
+        assert_eq!(args.focus_point, Some((0.4, 0.6)));
+        assert_eq!(args.portrait_aperture, Some(2.0));
+        assert!(args.should_use_portable_for_proxdr(apple).unwrap());
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        assert_eq!(
+            run_from(
+                ["convert", "photo.jpg", "--focus-point", "0.5,0.5"],
+                &mut stdout,
+                &mut stderr
+            ),
+            2
+        );
+        assert!(String::from_utf8(stderr)
+            .unwrap()
+            .contains("--apple portrait"));
+
         assert!(Cli::try_parse_from([
             "xdremux",
             "convert",
-            "--input",
-            "capture.jpg",
-            "--platform",
-            "android",
+            "photo.jpg",
+            "--apple",
+            "portrait",
+            "--focus-point",
+            "1.5,0.5",
         ])
         .is_err());
-    }
-
-    #[test]
-    fn target_still_naming_does_not_replace_a_source_or_existing_output() {
-        let root = unique_dir("target-still");
-        fs::create_dir_all(&root).unwrap();
-        let input = root.join("capture.heic");
-        fs::write(&input, b"original").unwrap();
-        let first = default_target_still_output(&input);
-        assert_eq!(first, root.join("capture.xdremux.heic"));
-        fs::write(&first, b"previous").unwrap();
-        assert_eq!(
-            default_target_still_output(&input),
-            root.join("capture.xdremux (2).heic")
-        );
-        assert_eq!(fs::read(input).unwrap(), b"original");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn hdr_profile_is_carried_by_convert_and_batch_and_conflicts_with_editing() {
-        for command in ["convert", "batch"] {
-            let cli = parse(&[
-                command,
-                "--input",
-                "capture.heic",
-                "--hdr-profile",
-                "bt2020-pq",
-            ]);
-            let product = match cli.command {
-                RootCommand::Convert(args) => args.product,
-                RootCommand::Batch(args) => args.product,
-                _ => unreachable!(),
-            };
-            assert_eq!(product.request().hdr_profile, HdrExportProfile::Bt2020Pq);
-            for other in [
-                "--oppo-compatible",
-                "--apple-styles",
-                "--apple-portrait",
-                "--apple-cinematic",
-            ] {
-                assert!(Cli::try_parse_from([
-                    "xdremux",
-                    command,
-                    "--input",
-                    "capture.heic",
-                    "--hdr-profile",
-                    "bt2020-hlg",
-                    other
-                ])
-                .is_err());
-            }
-        }
-    }
-
-    #[test]
-    fn convert_accepts_oppo_native_portrait_profile() {
-        let command = parse(&[
+        assert!(Cli::try_parse_from([
+            "xdremux",
             "convert",
-            "--input",
-            "portrait.heic",
-            "--apple-portrait-oppo",
-        ]);
-        let RootCommand::Convert(arguments) = command.command else {
-            panic!("expected convert command");
-        };
-        assert!(arguments.product.apple_portrait_oppo);
-        assert_eq!(
-            arguments.product.portrait_profile(),
-            ApplePortraitSemanticProfile::OppoNative
-        );
-        assert!(arguments.product.request().apple_features.portrait);
-    }
+            "photo.jpg",
+            "--apple",
+            "portrait",
+            "--portrait-aperture",
+            "0.5",
+        ])
+        .is_err());
 
-    #[test]
-    fn convert_rejects_combining_complete_and_oppo_native_portrait() {
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        assert_eq!(
-            run_from(
-                [
-                    "convert",
-                    "--input",
-                    "portrait.heic",
-                    "--apple-portrait",
-                    "--apple-portrait-oppo",
-                ],
-                &mut stdout,
-                &mut stderr,
-            ),
-            2
-        );
-        assert!(stdout.is_empty());
-        assert!(String::from_utf8(stderr)
-            .unwrap()
-            .contains("cannot be used with"));
-    }
-
-    #[test]
-    fn convert_accepts_explicit_output() {
-        let command = parse(&[
-            "convert",
-            "--input",
-            "capture.heic",
-            "--output",
-            "converted.heic",
-        ]);
-        let RootCommand::Convert(arguments) = command.command else {
-            panic!("expected convert command");
-        };
-        assert_eq!(arguments.input, PathBuf::from("capture.heic"));
-        assert_eq!(arguments.output, Some(PathBuf::from("converted.heic")));
-    }
-
-    #[test]
-    fn convert_requires_named_input() {
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        assert_eq!(run_from(["convert"], &mut stdout, &mut stderr), 2);
-        assert!(stdout.is_empty());
-        assert!(String::from_utf8(stderr)
-            .unwrap()
-            .contains("--input <INPUT>"));
-    }
-
-    #[test]
-    fn batch_rejects_zero_jobs_as_usage_error() {
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        assert_eq!(
-            run_from(
-                ["batch", "--input", "capture.heic", "--jobs", "0"],
-                &mut stdout,
-                &mut stderr,
-            ),
-            2
-        );
-        assert!(stdout.is_empty());
-        let error = String::from_utf8(stderr).unwrap();
-        assert!(
-            error.contains("--jobs must be greater than zero"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn batch_requires_a_source() {
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        assert_eq!(run_from(["batch"], &mut stdout, &mut stderr), 2);
-        assert!(stdout.is_empty());
-        assert!(String::from_utf8(stderr)
-            .unwrap()
-            .contains("at least one --input or --input-dir"));
-    }
-
-    #[test]
-    fn batch_accepts_repeatable_inputs() {
-        let command = parse(&[
-            "batch",
-            "--input",
-            "a.heic",
-            "--input",
-            "b.jpg",
-            "--output-dir",
-            "out",
-        ]);
-        let RootCommand::Batch(arguments) = command.command else {
-            panic!("expected batch command");
-        };
-        assert_eq!(
-            arguments.inputs,
-            vec![PathBuf::from("a.heic"), PathBuf::from("b.jpg")]
-        );
-        assert_eq!(arguments.output_dir, Some(PathBuf::from("out")));
-        assert!(!arguments.skip_existing);
-        assert!(!arguments.resume);
-        assert_eq!(arguments.checkpoint, None);
-        assert!(!arguments.categorize);
-        assert!(!arguments.product.oppo_compatible);
-        assert!(!arguments.product.apple_portrait);
-        assert!(!arguments.product.apple_portrait_oppo);
-        assert!(arguments.jobs >= 1 && arguments.jobs <= 4);
-    }
-
-    #[test]
-    fn batch_accepts_oppo_gallery_product_intent() {
-        let command = parse(&["batch", "--input", "a.heic", "--oppo-compatible"]);
-        let RootCommand::Batch(arguments) = command.command else {
-            panic!("expected batch command");
-        };
-        assert!(arguments.product.oppo_compatible);
-        assert!(arguments
-            .product
-            .request()
-            .requests_oppo_gallery_compatibility());
-    }
-
-    #[test]
-    fn conversion_accepts_apple_portrait_product_intent() {
-        for command in ["convert", "batch"] {
-            let arguments = vec![command, "--input", "capture.heic", "--apple-portrait"];
-            let parsed = parse(&arguments);
-            match parsed.command {
-                RootCommand::Convert(arguments) => {
-                    assert!(arguments.product.apple_portrait);
-                    assert!(arguments.product.request().apple_features.portrait);
-                    assert!(!arguments
-                        .product
-                        .request()
-                        .requests_oppo_gallery_compatibility());
+        let dir = unique_dir("models-list");
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "profiles": {
+                "standard": {
+                    "depth": {
+                        "kind": "depth_pro_2",
+                        "path": "depth_pro_2.onnx",
+                        "sha256": "0".repeat(64),
+                        "license": "Apple ML Research (non-commercial research only)",
+                        "research_only": true
+                    }
                 }
-                RootCommand::Batch(arguments) => {
-                    assert!(arguments.product.apple_portrait);
-                    assert!(arguments.product.request().apple_features.portrait);
-                    assert!(!arguments
-                        .product
-                        .request()
-                        .requests_oppo_gallery_compatibility());
-                }
-                _ => panic!("expected {command} command"),
             }
-        }
-    }
-
-    #[test]
-    fn apple_portrait_and_oppo_compatibility_are_incompatible_usage() {
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-        assert_eq!(
-            run_from(
-                [
-                    "convert",
-                    "--input",
-                    "capture.heic",
-                    "--apple-portrait",
-                    "--oppo-compatible",
-                ],
-                &mut stdout,
-                &mut stderr,
-            ),
-            2
-        );
-        assert!(stdout.is_empty());
-        assert!(String::from_utf8(stderr)
-            .unwrap()
-            .contains("cannot be used with"));
-    }
-
-    #[test]
-    fn batch_discovery_is_non_recursive_by_default_and_recursive_on_request() {
-        let root = unique_dir("discovery");
-        let nested = root.join("nested");
-        fs::create_dir_all(&nested).unwrap();
-        fs::write(root.join("A.HEIC"), b"a").unwrap();
-        fs::write(root.join("ignore.txt"), b"x").unwrap();
-        fs::write(root.join(".hidden.heic"), b"x").unwrap();
-        fs::write(root.join("old.xdremux.heic"), b"x").unwrap();
-        fs::write(root.join("old.xdremux (2).heic"), b"x").unwrap();
-        fs::write(nested.join("B.jpg"), b"b").unwrap();
-
-        let flat = BatchArgs {
-            inputs: Vec::new(),
-            input_dirs: vec![root.clone()],
-            recursive: false,
-            output_dir: None,
-            target: None,
-            motion_target: None,
-            motion_video_compat: None,
-            accept_unverified_target: false,
-            skip_existing: false,
-            resume: false,
-            checkpoint: None,
-            categorize: false,
-            product: ProductConversionArgs::default(),
-            jobs: 1,
-            json: false,
-        };
-        assert_eq!(
-            discover_batch_inputs(&flat).unwrap(),
-            vec![root.join("A.HEIC")]
-        );
-
-        let recursive = BatchArgs {
-            recursive: true,
-            ..flat
-        };
-        assert_eq!(
-            discover_batch_inputs(&recursive).unwrap(),
-            vec![root.join("A.HEIC"), nested.join("B.jpg")]
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn batch_output_planning_is_source_safe_and_reserves_live_photo_companions() {
-        let root = unique_dir("planning");
-        fs::create_dir_all(&root).unwrap();
-        let a = root.join("capture.heic");
-        let b = root.join("capture.jpg");
-        fs::write(&a, b"a").unwrap();
-        fs::write(&b, b"b").unwrap();
-
-        let plan = plan_batch_items(
-            &[a.clone(), b.clone()],
-            &BatchPlanOptions {
-                output_dir: Some(root.clone()),
-                ..BatchPlanOptions::default()
-            },
+        });
+        fs::write(
+            dir.join("models.json"),
+            serde_json::to_vec(&manifest).unwrap(),
         )
         .unwrap();
-        assert_eq!(plan.len(), 2);
-        assert_ne!(plan[0].output, a);
-        assert_ne!(plan[1].output, b);
-        assert_ne!(plan[0].output, plan[1].output);
-        assert_ne!(
-            plan[0].output.with_extension("mov"),
-            plan[1].output.with_extension("mov")
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn batch_failure_human_name_does_not_leak_workspace_paths() {
-        assert_eq!(
-            human_batch_name(Path::new("/temporary/workspace/bad.heic")),
-            "bad.heic"
-        );
-        assert_eq!(human_batch_name(Path::new("bad.heic")), "bad.heic");
-    }
-
-    #[test]
-    fn help_and_version_are_successful_control_flow() {
-        for arguments in [["--help"], ["--version"]] {
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            assert_eq!(run_from(arguments, &mut stdout, &mut stderr), 0);
-            assert!(!stdout.is_empty());
-            assert!(stderr.is_empty());
-        }
-    }
-
-    #[test]
-    fn unknown_command_is_a_usage_error() {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        assert_eq!(run_from(["frobnicate"], &mut stdout, &mut stderr), 2);
-        assert!(stdout.is_empty());
-        assert!(String::from_utf8(stderr).unwrap().contains("frobnicate"));
+        let status = run_from(
+            [
+                "models",
+                "list",
+                "--models-dir",
+                dir.to_str().unwrap(),
+                "--json",
+            ],
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(status, 0, "{}", String::from_utf8_lossy(&stderr));
+        let doc: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(doc["command"], "models-list");
+        assert_eq!(doc["models"][0]["research_only"], true);
+        assert_eq!(doc["models"][0]["allowed"], false);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn conversion_help_exposes_intent_not_internal_policy() {
-        for command in ["convert", "batch"] {
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            assert_eq!(run_from([command, "--help"], &mut stdout, &mut stderr), 0);
-            assert!(stderr.is_empty());
-            let help = String::from_utf8(stdout).unwrap();
-            assert!(help.contains("--oppo-compatible"), "{help}");
-            assert!(help.contains("--apple-portrait"), "{help}");
-            for internal in [
-                "--family",
-                "--oppo-compat ",
-                "--oppo-camera-tail",
-                "--input-processing",
-                "--tmap-format",
-            ] {
-                assert!(
-                    !help.contains(internal),
-                    "internal option {internal} leaked into {command} help:
-{help}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn cinematic_defaults_to_automatic_camera_on_both_entry_points() {
-        for command in ["convert", "batch"] {
-            let cli = parse(&[command, "--input", "clip.mov", "--apple-cinematic"]);
-            let options = match cli.command {
-                RootCommand::Convert(args) => args.cinematic_options(),
-                RootCommand::Batch(args) => args.product.cinematic_options(),
-                _ => panic!("conversion expected"),
-            };
-            assert_eq!(
-                options.focal_length,
-                xdremux_runtime::CinematicFocalLength::Automatic
-            );
-        }
-    }
-
-    #[test]
-    fn camera_estimate_is_convert_only_and_manual_focal_has_priority() {
-        let arguments = [
+    fn dng_styles_texture_backend_flags_route_through_convert() {
+        let default_cli = parse(&[
             "convert",
-            "--input",
-            "clip.mp4",
-            "--apple-cinematic",
-            "--cinematic-camera-estimate",
-            "camera.json",
-        ];
-        let cli = parse(&arguments);
-        let RootCommand::Convert(convert) = cli.command else {
-            panic!("convert expected")
+            "photo.dng",
+            "-o",
+            "out.heic",
+            "--apple",
+            "styles",
+        ]);
+        let RootCommand::Convert(default_args) = default_cli.command else {
+            panic!("expected convert");
         };
         assert_eq!(
-            convert.cinematic_options().focal_length,
-            xdremux_runtime::CinematicFocalLength::CameraEstimate(PathBuf::from("camera.json"))
+            default_args.inference_backend,
+            InferenceBackendPreference::Auto
         );
-        let cli = parse(&[arguments.as_slice(), &["--focal-length-35mm", "50"]].concat());
-        let RootCommand::Convert(convert) = cli.command else {
-            panic!("convert expected")
-        };
-        assert_eq!(
-            convert.cinematic_options().focal_length,
-            xdremux_runtime::CinematicFocalLength::Assumed(50.0)
-        );
-        for args in [
-            vec![
-                "convert",
-                "--input",
-                "clip.mp4",
-                "--cinematic-camera-estimate",
-                "camera.json",
-            ],
-            vec![
-                "batch",
-                "--input",
-                "clip.mp4",
-                "--apple-cinematic",
-                "--cinematic-camera-estimate",
-                "camera.json",
-            ],
-        ] {
-            assert!(parse_cli(args.into_iter().map(OsString::from)).is_err());
-        }
-    }
+        assert_eq!(default_args.model_profile, PortableModelProfile::Standard);
+        assert!(!default_args.allow_research_models);
+        assert!(!default_args.uses_portable_dng_texture());
 
-    #[test]
-    fn cinematic_requests_and_video_discovery_follow_the_selected_intent() {
-        for command in ["convert", "batch"] {
-            let cli = parse(&[
-                command,
-                "--input",
-                "clip.mp4",
-                "--apple-cinematic",
-                "--focal-length-35mm",
-                "35",
-                "--aperture",
-                "4",
-            ]);
-            let product = match &cli.command {
-                RootCommand::Convert(a) => &a.product,
-                RootCommand::Batch(a) => &a.product,
-                _ => panic!("conversion expected"),
-            };
-            assert!(product.request().apple_features.cinematic);
-            assert_eq!(
-                product.cinematic_options().focal_length,
-                xdremux_runtime::CinematicFocalLength::Assumed(35.0)
-            );
-            assert_eq!(product.cinematic_options().aperture, 4.0);
-        }
-        let root = unique_dir("cinematic-discovery");
-        fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("clip.MOV"), b"video").unwrap();
-        fs::write(root.join("capture.JPG"), b"image").unwrap();
-        fs::write(root.join("clip.xdremux.mov"), b"generated").unwrap();
-        let product = ProductConversionArgs {
-            apple_cinematic: true,
-            ..ProductConversionArgs::default()
+        let portable_cli = parse(&[
+            "convert",
+            "photo.dng",
+            "-o",
+            "out.heic",
+            "--apple",
+            "styles",
+            "--inference-backend",
+            "portable",
+            "--models-dir",
+            "models-dir",
+            "--model-profile",
+            "high-quality",
+            "--allow-research-models",
+        ]);
+        let RootCommand::Convert(portable_args) = portable_cli.command else {
+            panic!("expected convert");
         };
-        let mut found = Vec::new();
-        discover_directory(&root, false, true, &mut found).unwrap();
-        assert_eq!(found, vec![root.join("clip.MOV")]);
-        found.clear();
-        discover_directory(&root, false, false, &mut found).unwrap();
-        assert_eq!(found, vec![root.join("capture.JPG")]);
-        let options = BatchPlanOptions {
-            output_dir: Some(root.join("out")),
-            cinematic_output: product.request().apple_features.cinematic,
-            ..BatchPlanOptions::default()
+        assert!(portable_args.uses_portable_dng_texture());
+
+        let auto_override_cli = parse(&[
+            "convert",
+            "photo.dng",
+            "-o",
+            "out.heic",
+            "--apple",
+            "styles",
+            "--models-dir",
+            "models-dir",
+        ]);
+        let RootCommand::Convert(auto_override) = auto_override_cli.command else {
+            panic!("expected convert");
         };
-        let planned =
-            plan_batch_items(&[root.join("clip.MOV"), root.join("clip.mp4")], &options).unwrap();
-        assert_eq!(planned[0].output, root.join("out/clip.xdremux.mov"));
-        assert_eq!(planned[1].output, root.join("out/clip.xdremux (2).mov"));
-        fs::remove_dir_all(root).unwrap();
-    }
+        assert!(auto_override.uses_portable_dng_texture());
 
-    #[test]
-    fn clap_command_definition_is_internally_consistent() {
-        Cli::command().debug_assert();
-    }
-
-    #[test]
-    fn cli_outcome_maps_to_expected_exit_codes() {
-        assert_eq!(CliOutcome::Success.exit_code(), 0);
-        assert_eq!(CliOutcome::Failure.exit_code(), 1);
-        assert_eq!(CliOutcome::Usage.exit_code(), 2);
-        assert_eq!(CliOutcome::from_success(true), CliOutcome::Success);
-        assert_eq!(CliOutcome::from_success(false), CliOutcome::Failure);
+        let apple_cli = parse(&[
+            "convert",
+            "photo.dng",
+            "-o",
+            "out.heic",
+            "--apple",
+            "styles",
+            "--inference-backend",
+            "apple",
+            "--models-dir",
+            "models-dir",
+        ]);
+        let RootCommand::Convert(apple_args) = apple_cli.command else {
+            panic!("expected convert");
+        };
+        assert!(!apple_args.uses_portable_dng_texture());
     }
 }

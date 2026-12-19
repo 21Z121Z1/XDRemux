@@ -10,19 +10,20 @@ swift build --product xdremux-apple-adapter
 adapter="$(swift build --show-bin-path)/xdremux-apple-adapter"
 cargo build --locked -p xdremux-cli
 cli="$PWD/target/debug/xdremux"
+dev_cli="$PWD/target/debug/xdremux-dev"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 fixture="$PWD/fixtures/proxdr/oppo/find-x9-ultra/uhdr-portrait-01.heic"
 original="$work/styles-v15.heic"
 changed="$work/styles-v16-version-only.heic"
 XDREMUX_APPLE_ADAPTER="$adapter" "$cli" convert \
-  --input "$fixture" --output "$original" --apple-styles
+  "$fixture" -o "$original" --apple styles
 python3 scripts/diagnostics/inspect_oppo_heif.py "$original" --json > "$work/inspect-v15.json"
 python3 -m research.oppo_styles.tools.probe_style_version \
   --input "$original" --inspect "$work/inspect-v15.json" \
   --output "$changed" --report "$work/byte-change.json"
-"$cli" validate "$original" >/dev/null
-"$cli" validate "$changed" >/dev/null
+"$dev_cli" validate "$original" >/dev/null
+"$dev_cli" validate "$changed" >/dev/null
 python3 scripts/diagnostics/inspect_oppo_heif.py "$changed" --json > "$work/inspect-v16.json"
 python3 - "$adapter" "$original" "$changed" "$work/inspect-v15.json" "$work/inspect-v16.json" "$work/byte-change.json" "$work/native-result.json" <<'PY'
 import json

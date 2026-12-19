@@ -13,7 +13,7 @@
 | `apple/` | 在要求的平台上执行 Apple 框架和真机验收。 |
 | `diagnostics/` | 只读媒体检查与比较。 |
 | `performance/` | 测量与预算检查，基线位于 `../benchmarks/`。 |
-| `distribution/` | 固定原生依赖构建、arm64/macOS 27 打包、重定位、归档和隔离运行检查。 |
+| `distribution/` | 固定原生依赖构建、macOS `arm64` / Linux `x86_64` / Windows `x86_64` 打包、动态库审计、归档、隔离运行检查与发布校验。 |
 
 按任务选择适用命令：
 
@@ -25,9 +25,9 @@ python3 -m unittest tests.validation.test_repository_layout -v
 
 ## 理解产品包检查
 
-`rust-cli-core.yml` 工作流在 Linux、Windows 和 macOS 上测试可移植 Rust 核心。产品包任务使用 `xcode-27`、arm64 和 macOS 27 部署目标。
+`rust-cli-core.yml` 工作流测试可移植 Rust 核心，并构建 macOS（`xcode-27`、`arm64`、macOS 27 部署目标）、Linux（`x86_64`）与 Windows（`x86_64`）可迁移压缩包。`release.yml` 复用相同脚本生成已验证的 Draft Release。
 
-打包时检查每个内置 Mach-O 文件的架构和部署目标，再在检出目录之外，仅使用系统路径执行真实转换。特定功能的原生检查与 App 验收仍须分别完成。
+打包时检查每个内置 Mach-O、ELF 或 PE 文件的架构与动态链接闭环，再在检出目录之外、仅含系统路径的隔离环境中执行真实转换。特定功能的原生检查仍须分别完成。
 
 ## 工具与所属实现放在一起
 
