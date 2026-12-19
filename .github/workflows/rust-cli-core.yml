@@ -154,6 +154,25 @@ jobs:
       - name: Build canonical Rust CLI and portable inference helper
         run: cargo build --locked -p xdremux-cli -p xdremux-infer
 
+      - name: Verify Windows codec imports and 10-bit HEVC output
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from scripts.distribution.windows import inspect_pe, matches_library_group, sha256
+
+          provider = Path(os.environ["RUNNER_TEMP"]) / "xdremux-native/prefix/bin"
+          binary = Path("target/debug/xdremux.exe")
+          for group in (("heif",), ("libx265", "x265")):
+              imported, = [name for name in inspect_pe(binary)["imports"] if matches_library_group(name, group)]
+              dependency = provider / imported
+              print(f"{binary.name} imports {dependency} sha256={sha256(dependency)}")
+              binary = dependency
+          PY
+          cargo test --locked -p xdremux-codec portable::main10::tests
+
       - name: Test portable Rust CLI and inference semantics
         run: cargo test --locked -p xdremux-classification -p xdremux-engine -p xdremux-source -p xdremux-infer -p xdremux-runtime -p xdremux-cli
 

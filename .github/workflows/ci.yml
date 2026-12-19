@@ -78,6 +78,8 @@ jobs:
         shell: bash
         run: |
           brew install libheif
+          if ! command -v ffprobe >/dev/null; then brew install ffmpeg; fi
+          ffprobe -version
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - uses: ./.github/actions/setup-rust-ci

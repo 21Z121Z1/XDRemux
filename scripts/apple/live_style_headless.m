@@ -306,7 +306,23 @@ static int Export(id renderer, NSURL *destination) {
     return Wait(done, 120) && finished ? 0 : 4;
 }
 
-static int Preview(id renderer, BOOL fullGrid, BOOL withStill) {
+// Read the saved controls from the original MOV, independently of the edits
+// requested from the preview renderer.
+static NSDictionary *MovieStyleControls(NSURL *movie) {
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:movie options:nil];
+    NSMutableDictionary *controls = [NSMutableDictionary dictionary];
+    NSString *prefix = @"com.apple.quicktime.smartstyle.";
+    for (AVMetadataItem *item in [asset metadataForFormat:AVMetadataFormatQuickTimeMetadata]) {
+        if (![item.key isKindOfClass:NSString.class]) continue;
+        NSString *key = (NSString *)item.key;
+        if ([key hasPrefix:prefix] && item.numberValue) {
+            controls[[key substringFromIndex:prefix.length]] = item.numberValue;
+        }
+    }
+    return controls;
+}
+
+static int Preview(id renderer, NSURL *movie, BOOL fullGrid, BOOL withStill) {
     BOOL hooked = InstallSemanticCandidateObserver();
     id native = [renderer composition];
     BOOL photographic = [NSClassFromString(@"PISemanticStyleAutoCalculator") canRenderStylesOnComposition:native];
@@ -350,6 +366,7 @@ static int Preview(id renderer, BOOL fullGrid, BOOL withStill) {
         @"photographicStyles": @(photographic), @"textureStyles": @(texture), @"frames": frames,
         @"compositor": NSStringFromClass(composition.customVideoCompositorClass) ?: @"",
         @"auxiliaryTracks": DescribeAuxiliaryTracks(asset),
+        @"movieStyleControls": MovieStyleControls(movie),
         @"semanticStyleCandidates": CandidateWindowSummary(hooked),
     } mutableCopy];
     if (withStill) {
@@ -521,6 +538,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "Recipe or renderer error: %s\n", error.description.UTF8String ?: "no result");
             return 3;
         }
-        return pos.count == 7 ? Export(renderer, [NSURL fileURLWithPath:pos[6]]) : Preview(renderer, fullGrid, withStill);
+        return pos.count == 7 ? Export(renderer, [NSURL fileURLWithPath:pos[6]])
+                              : Preview(renderer, [NSURL fileURLWithPath:pos[1]], fullGrid, withStill);
     }
 }
