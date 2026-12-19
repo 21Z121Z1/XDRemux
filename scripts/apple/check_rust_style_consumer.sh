@@ -283,5 +283,10 @@ PY
   fi
 fi
 
+# Time the complete OPPO conversion with the same optimized binaries users
+# run. The debug workspace and native still tests above stay independent.
+swift build -c release --product xdremux-apple-adapter
+release_adapter="$(swift build -c release --show-bin-path)/xdremux-apple-adapter"
+cargo build --locked --release -p xdremux-cli --bin xdremux --bin xdremux-dev
 XDREMUX_TRACE_LIVE_STYLES=1 python3 "$repo_root/scripts/apple/check_live_photo_styles.py" \
-  --cli "$cli" --adapter "$adapter" --probe-runtime-tags --check-mode-b
+  --cli "$repo_root/target/release/xdremux" --adapter "$release_adapter" --probe-runtime-tags --check-mode-b

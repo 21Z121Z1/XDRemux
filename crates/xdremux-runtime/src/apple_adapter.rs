@@ -90,6 +90,7 @@ pub(super) struct AppleLiveStyleVideo {
     pub sky_matte_path: Option<String>,
     #[serde(default)]
     pub faces: Option<Vec<Vec<AppleLiveStyleFaceObservation>>>,
+    pub vision_seconds: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]

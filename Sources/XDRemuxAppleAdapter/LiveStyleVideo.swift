@@ -17,6 +17,7 @@ struct LiveStyleVideoFacts: Encodable {
     let skinMattePath: String?
     let skyMattePath: String?
     let faces: [[LiveStyleFaceObservation]]?
+    let visionSeconds: Double
 
     struct AACFormat: Encodable {
         let trackId: Int32
@@ -33,6 +34,26 @@ struct LiveStyleVideoFacts: Encodable {
             timescale = time.timescale
         }
     }
+}
+
+// Keep HLG in the decoder's 10-bit video-range format until Core Image
+// renders the requested canvas. Expanding a 3840x3360 frame to RGBAHalf in
+// AVAssetReader first would materialize another 98 MiB for every observation.
+private func liveVideoReaderOutput(_ track: AVAssetTrack) -> AVAssetReaderTrackOutput {
+    var format = kCVPixelFormatType_64RGBAHalf
+    if track.formatDescriptions.count == 1, let raw = track.formatDescriptions.first,
+       let info = CMFormatDescriptionGetExtensions(raw as! CMFormatDescription) as? [String: Any],
+       info[kCMFormatDescriptionExtension_TransferFunction as String] as? String == AVVideoTransferFunction_ITU_R_2100_HLG,
+       info[kCMFormatDescriptionExtension_ColorPrimaries as String] as? String == AVVideoColorPrimaries_ITU_R_2020,
+       info[kCMFormatDescriptionExtension_YCbCrMatrix as String] as? String == AVVideoYCbCrMatrix_ITU_R_2020,
+       info[kCMFormatDescriptionExtension_FullRangeVideo as String] as? Bool != true {
+        format = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+    }
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+        kCVPixelBufferPixelFormatTypeKey as String: format,
+    ])
+    output.alwaysCopiesSampleData = false
+    return output
 }
 
 /// Decode the original video in display order. Core Image supplies a linear
@@ -58,10 +79,7 @@ func observeLiveStyleVideo(
         throw failure("extended linear Rec.2020 is unavailable")
     }
     let reader = try AVAssetReader(asset: asset)
-    let frames = AVAssetReaderTrackOutput(track: track, outputSettings: [
-        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_64RGBAHalf,
-    ])
-    frames.alwaysCopiesSampleData = false
+    let frames = liveVideoReaderOutput(track)
     guard reader.canAdd(frames) else { throw failure("cannot attach the video decoder") }
     reader.add(frames)
     guard reader.startReading() else { throw reader.error ?? failure("video decoder did not start") }
@@ -109,6 +127,7 @@ func observeLiveStyleVideo(
     let observer = personFile == nil ? nil : LiveFrameVisionObserver()
     var stamps: [LiveStyleVideoFacts.Time] = []
     var allFaces: [[LiveStyleFaceObservation]] = []
+    var visionSeconds = 0.0
     var width = 0, height = 0
     var matteWidth: Int?
     var matteHeight: Int?
@@ -163,11 +182,13 @@ func observeLiveStyleVideo(
                     scaled, from: CGRect(x: 0, y: 0, width: mw, height: mh),
                     format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)
                 ) else { throw failure("cannot render Vision input") }
+                let start = ProcessInfo.processInfo.systemUptime
                 let vision = try observer.observe(
                     image: input,
                     matteWidth: mw,
                     matteHeight: mh
                 )
+                visionSeconds += ProcessInfo.processInfo.systemUptime - start
                 try pf.write(contentsOf: vision.person)
                 try sf.write(contentsOf: vision.skin)
                 try kf.write(contentsOf: vision.sky)
@@ -206,7 +227,8 @@ func observeLiveStyleVideo(
         personMattePath: personPath,
         skinMattePath: skinPath,
         skyMattePath: skyPath,
-        faces: personFile != nil ? allFaces : nil
+        faces: personFile != nil ? allFaces : nil,
+        visionSeconds: visionSeconds
     )
 }
 
@@ -248,10 +270,7 @@ func applyLiveStyleLut(
     }
 
     let reader = try AVAssetReader(asset: asset)
-    let readerOutput = AVAssetReaderTrackOutput(track: track, outputSettings: [
-        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_64RGBAHalf,
-    ])
-    readerOutput.alwaysCopiesSampleData = false
+    let readerOutput = liveVideoReaderOutput(track)
     guard reader.canAdd(readerOutput) else { throw failure("cannot attach reader output") }
     reader.add(readerOutput)
     guard reader.startReading() else { throw reader.error ?? failure("reader did not start") }

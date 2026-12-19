@@ -268,6 +268,12 @@ fn build_movie(
     let matte_dir = staging.join("mattes");
     trace.mark("begin video decode and Vision observation");
     let video = adapter.observe_live_style_video(&movie_path, &scene_path, Some(&matte_dir))?;
+    if let Some(seconds) = video.vision_seconds {
+        trace.mark(&format!(
+            "observed {} frames, including {seconds:.3}s in Vision",
+            video.frames.len()
+        ));
+    }
     let (timescale, boundaries) = normalize_times(&video.frames, video.end)?;
     let width =
         usize::try_from(video.width).map_err(|error| RuntimeError::external(STYLES, error))?;
