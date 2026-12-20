@@ -55,7 +55,7 @@ class CheckSelectionTests(unittest.TestCase):
 
     def test_pvt_probe_change_does_not_launch_style_experiments(self):
         self.assertEqual(self.selected_jobs(["scripts/apple/pvt_native_import/readiness_control.py"]),
-                         {"portable-evidence", "pvt-native-import"})
+                         {"pvt-native-import"})
         self.assertEqual(self.selected_jobs(["crates/xdremux-cli/examples/pvt_boot_status.rs"]),
                          {"pvt-native-import"})
 
@@ -69,11 +69,44 @@ class CheckSelectionTests(unittest.TestCase):
         self.assertEqual(self.selected_jobs(["scripts/apple/check_styles_version_hypothesis.sh"]),
                          {"portable-evidence", "styles-version-control"})
 
-    def test_selector_changes_exercise_every_research_consumer(self):
+    def test_shared_ci_changes_run_selector_parity_without_native_experiments(self):
         for path in ("scripts/ci/select_checks.py", "scripts/ci/check-selection.tsv",
+                     ".github/workflows/research.yml", ".github/actions/setup-rust-ci/action.yml",
                      "scripts/ci/rust/src/select_checks.rs", "scripts/ci/rust/Cargo.toml"):
             with self.subTest(path=path):
-                self.assertEqual(self.selected_jobs([path]), set(RESEARCH))
+                self.assertEqual(self.selected_jobs([path]), {"portable-evidence"})
+                self.assertEqual(select([path])["plan"], "product")
+                self.assertEqual(self.selected_jobs([path, "scripts/apple/pvt_native_import/run.py"]),
+                                 {"portable-evidence", "pvt-native-import"})
+
+    def test_pvt_replay_only_uses_a_head_bound_linux_regression(self):
+        paths = ["tests/test_pvt_reader.py", "tests/fixtures/pvt_boot_status/ready.txt", "README.md"]
+        self.assertEqual(self.selected_jobs(paths), set())
+        for changed in (paths, [*paths, "scripts/apple/pvt_native_import/reader.swift"]):
+            result = select(changed)
+            self.assertEqual(result["runner"], "ubuntu-latest")
+            self.assertEqual(result["plan"], "pvt")
+            plan = load_plan(ROOT / "scripts/ci/pvt-plan.json")
+            self.assertTrue(enforce_evidence_policy(plan, changed)["source_changed"])
+            self.assertEqual(select(changed, manual=True)["plan"], "product")
+            for path in ("crates/xdremux-cli/examples/pvt_boot_status.rs", "Sources/adapter.swift",
+                         "Cargo.lock", "tests/new_check.py", "scripts/unclassified.sh"):
+                with self.subTest(path=path):
+                    self.assertEqual(select([*changed, path])["plan"], "product")
+
+    def test_apple_only_pr_still_needs_native_product_but_not_portable_rebuilds(self):
+        paths = ["Sources/XDRemuxAppleAdapter/main.swift", "Package.swift",
+                 "scripts/apple/check_apple_adapter_handshake.sh", "docs/cli.md"]
+        result = select(paths)
+        self.assertEqual(result["product"], "true")
+        self.assertEqual(result["runner"], "xcode-27")
+        self.assertEqual(result["portable"], "false")
+        self.assertEqual(select(paths, manual=True)["portable"], "true")
+        for extra in ("Cargo.lock", "crates/xdremux-cli/src/lib.rs", "models/person.onnx",
+                      ".github/workflows/rust-cli-core.yml", "scripts/distribution/windows.py",
+                      "crates/old\nSources/Foo.swift", "unknown.file"):
+            with self.subTest(extra=extra):
+                self.assertEqual(select([*paths, extra])["portable"], "true")
 
     def test_manual_replay_preserves_every_experiment(self):
         result = select([], manual=True)
@@ -155,6 +188,14 @@ class GitSelectionCommandTests(unittest.TestCase):
         self.assertEqual(output["base"], self.base)
         self.assertEqual(output["plan"], "documentation")
 
+    def test_moving_portable_source_into_apple_tree_keeps_portable_coverage(self):
+        self.write("Sources/adapter.swift", "apple only")
+        self.commit()
+        self.assertEqual(self.outputs(self.run_selector())["portable"], "false")
+        self.git("mv", "crates/xdremux-runtime/src/lib.rs", "Sources/moved.rs")
+        self.commit()
+        self.assertEqual(self.outputs(self.run_selector())["portable"], "true")
+
     def test_move_out_of_product_scope_keeps_the_removed_owner_visible(self):
         self.git("mv", "crates/xdremux-runtime/src/lib.rs", "retired.md")
         self.commit()
@@ -166,7 +207,7 @@ class GitSelectionCommandTests(unittest.TestCase):
         self.git("mv", "scripts/apple/pvt_native_import/probe.py", "retired-pvt.md")
         self.commit()
         output = self.outputs(self.run_selector())
-        self.assertEqual(output["product"], "true")
+        self.assertEqual(output["plan"], "pvt")
         self.assertEqual(output["pvt-native-import"], "true")
 
     def test_newline_in_a_source_path_cannot_turn_it_into_documentation(self):
@@ -175,7 +216,7 @@ class GitSelectionCommandTests(unittest.TestCase):
         self.assertEqual(self.outputs(self.run_selector())["product"], "true")
 
     @unittest.skipUnless(os.name == "posix", "requires Git's byte-valued filenames")
-    def test_non_utf8_source_path_keeps_its_research_owner(self):
+    def test_non_utf8_replay_path_keeps_its_regression_plan(self):
         try:
             self.write(os.fsdecode(b"tests/test_pvt_\xff.py"), "source")
         except OSError as error:
@@ -184,8 +225,8 @@ class GitSelectionCommandTests(unittest.TestCase):
             self.skipTest("the filesystem rejects non-UTF-8 names")
         self.commit()
         output = self.outputs(self.run_selector())
-        self.assertEqual(output["product"], "true")
-        self.assertEqual(output["pvt-native-import"], "true")
+        self.assertEqual(output["plan"], "pvt")
+        self.assertEqual(output["pvt-native-import"], "false")
 
     def test_deleted_research_file_keeps_its_owner_visible(self):
         self.git("rm", "scripts/apple/pvt_native_import/probe.py")
@@ -222,7 +263,16 @@ class GitSelectionCommandTests(unittest.TestCase):
                 self.commit()
                 output = self.outputs(self.run_selector(base=base, event="push"))
                 self.assertEqual({key for key in RESEARCH if output[key] == "true"},
-                                 {"portable-evidence", job})
+                                 {job} if job == "pvt-native-import" else {"portable-evidence", job})
+
+    def test_mixed_probe_change_keeps_the_product_plan_and_both_research_owners(self):
+        self.write("scripts/apple/pvt_native_import/probe.py", "new")
+        self.write("scripts/ci/rust/src/select_checks.rs", "new")
+        self.commit()
+        result = self.outputs(self.run_selector())
+        self.assertEqual(result["plan"], "product")
+        self.assertEqual({name for name in RESEARCH if result[name] == "true"},
+                         {"portable-evidence", "pvt-native-import"})
 
     def test_manual_replay_uses_a_real_parent_and_runs_all_consumers(self):
         self.write("README.md", "second commit")

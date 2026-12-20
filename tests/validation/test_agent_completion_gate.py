@@ -55,7 +55,7 @@ class CompletionGateTests(unittest.TestCase):
         )
         return path
 
-    def run_gate(self, plan: Path, receipt: Path) -> subprocess.CompletedProcess[str]:
+    def run_gate(self, plan: Path, receipt: Path, *flags: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
                 sys.executable,
@@ -67,6 +67,7 @@ class CompletionGateTests(unittest.TestCase):
                 str(plan),
                 "--receipt",
                 str(receipt),
+                *flags,
             ],
             cwd=self.repo,
             text=True,
@@ -334,12 +335,21 @@ class CompletionGateTests(unittest.TestCase):
                 "kind": "static",
                 "command": [sys.executable, "-c", "raise SystemExit(7)"],
                 "timeout_seconds": 30,
-            }]
+            }, self.passing_check("later", "static")]
         )
         receipt = self.repo / "receipt.json"
-        result = self.run_gate(plan, receipt)
+        summary = self.repo / "summary.md"
+        result = self.run_gate(plan, receipt, "--github-summary", str(summary))
         self.assertEqual(result.returncode, 1)
-        self.assertFalse(json.loads(receipt.read_text(encoding="utf-8"))["passed"])
+        evidence = json.loads(receipt.read_text(encoding="utf-8"))
+        self.assertFalse(evidence["passed"])
+        self.assertEqual([check["return_code"] for check in evidence["checks"]], [7, 0])
+        self.assertIn("::error title=exact-head::failure (exit 7)", result.stdout)
+        self.assertLess(result.stdout.index("FAIL [static] failure"), result.stdout.index("RUN [static] later"))
+        report = summary.read_text(encoding="utf-8")
+        self.assertIn(evidence["head_commit"], report)
+        self.assertIn("failure | exit 7", report)
+        self.assertIn("later | pass", report)
 
     def test_new_commit_invalidates_existing_receipt(self) -> None:
         (self.repo / "README.md").write_text("updated\n", encoding="utf-8")

@@ -160,8 +160,6 @@ fn select(
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty() && !path.ends_with(b".md"))
         .collect();
-    let mut every_job = manual;
-    let mut common_configured = false;
     let mut selected = [false; RESEARCH_JOBS.len()];
     let mut configured = [false; RESEARCH_JOBS.len()];
     for line in RULES
@@ -179,29 +177,50 @@ fn select(
         let matches = paths
             .iter()
             .any(|path| glob_matches(pattern.as_bytes(), path));
-        if job == "common" {
-            common_configured = true;
-            every_job |= matches;
-        } else {
-            let index = RESEARCH_JOBS
-                .iter()
-                .position(|name| *name == job)
-                .ok_or_else(|| Error::Operation(format!("unknown research job: {job}")))?;
-            configured[index] = true;
-            selected[index] |= matches;
-        }
+        let index = RESEARCH_JOBS
+            .iter()
+            .position(|name| *name == job)
+            .ok_or_else(|| Error::Operation(format!("unknown research job: {job}")))?;
+        configured[index] = true;
+        selected[index] |= matches;
     }
-    if !common_configured || configured.contains(&false) {
+    if configured.contains(&false) {
         return Err(Error::Operation(
             "check-selection rules are incomplete".into(),
         ));
     }
-    let product = manual || !paths.is_empty();
+    let pvt_only = !manual
+        && !paths.is_empty()
+        && paths.iter().all(|path| {
+            path.starts_with(b"scripts/apple/pvt_native_import/")
+                || path.starts_with(b"tests/fixtures/pvt_boot_status/")
+                || (glob_matches(b"tests/test_pvt*.py", path)
+                    && !path[b"tests/".len()..].contains(&b'/'))
+        });
+    let product = manual || (!paths.is_empty() && !pvt_only);
+    // Only an exclusively Apple-side diff can narrow the portability matrix.
+    // Unknown files and either side of a cross-platform move retain all hosts.
+    let apple_only = !paths.is_empty()
+        && paths.iter().all(|path| {
+            *path == b"Package.swift"
+                || path.starts_with(b"Sources/")
+                || path.starts_with(b"scripts/apple/")
+        });
     let boolean = |value| if value { "true" } else { "false" };
     let mut outputs = vec![
         ("runner", if product { "xcode-27" } else { "ubuntu-latest" }),
-        ("plan", if product { "product" } else { "documentation" }),
+        (
+            "plan",
+            if product {
+                "product"
+            } else if pvt_only {
+                "pvt"
+            } else {
+                "documentation"
+            },
+        ),
         ("product", boolean(product)),
+        ("portable", boolean(manual || !apple_only)),
     ];
     outputs.extend(
         RESEARCH_JOBS
@@ -210,9 +229,11 @@ fn select(
             .map(|(job, matched)| {
                 (
                     job,
-                    boolean(
-                        research_job.map_or(every_job || matched, |requested| requested == job),
-                    ),
+                    boolean(research_job.map_or(
+                        // The PVT plan owns standalone replays without the training stack.
+                        manual || (matched && !(pvt_only && job == "portable-evidence")),
+                        |requested| requested == job,
+                    )),
                 )
             }),
     );
@@ -294,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn rule_changes_select_all_consumers_and_docs_alone_select_none() {
+    fn shared_configuration_runs_portable_tests_and_docs_alone_select_none() {
         for (files, plan, selected) in [
             (b"docs/README.md\0".as_slice(), "documentation", "false"),
             (
@@ -305,7 +326,15 @@ mod tests {
         ] {
             let outputs = select(files, false, None).expect("rules must be valid");
             assert_eq!(outputs[1], ("plan", plan));
-            assert!(outputs[3..].iter().all(|(_, value)| *value == selected));
+            assert!(outputs
+                .iter()
+                .filter(|(job, _)| RESEARCH_JOBS.contains(job))
+                .all(|(job, value)| *value
+                    == if *job == "portable-evidence" {
+                        selected
+                    } else {
+                        "false"
+                    }));
         }
     }
 
@@ -331,19 +360,19 @@ mod tests {
             let args = request("workflow_dispatch", job).unwrap();
             let outputs = select(paths, args.manual, args.research_job.as_deref()).unwrap();
             assert_eq!(
-                outputs[3..]
+                outputs
                     .iter()
-                    .filter(|(_, value)| *value == "true")
+                    .filter(|(name, value)| RESEARCH_JOBS.contains(name) && *value == "true")
                     .collect::<Vec<_>>(),
                 [&(job, "true")]
             );
         }
         let all = request("workflow_dispatch", "all").unwrap();
-        assert!(
-            select(paths, all.manual, all.research_job.as_deref()).unwrap()[3..]
-                .iter()
-                .all(|(_, value)| *value == "true")
-        );
+        assert!(select(paths, all.manual, all.research_job.as_deref())
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| RESEARCH_JOBS.contains(name))
+            .all(|(_, value)| *value == "true"));
         assert!(request("workflow_dispatch", "unknown-job").is_err());
         assert!(request("pull_request", "pvt-native-import").is_err());
     }

@@ -24,6 +24,7 @@ on:
       - ".github/actions/setup-rust-ci/**"
       - "scripts/ci/rust/**"
       - ".github/workflows/rust-proxdr-real-fixtures.yml"
+      - "!**/*.md"
   pull_request:
     paths:
       - "Cargo.toml"
@@ -46,6 +47,7 @@ on:
       - ".github/actions/setup-rust-ci/**"
       - "scripts/ci/rust/**"
       - ".github/workflows/rust-proxdr-real-fixtures.yml"
+      - "!**/*.md"
 
   workflow_dispatch:
 
@@ -151,7 +153,7 @@ jobs:
           cache-bin: false
           cache-workspace-crates: false
           cache-on-failure: false
-          env-vars: ImageOS ImageVersion PKG_CONFIG_
+          env-vars: ImageOS ImageVersion PKG_CONFIG_ CARGO_PROFILE_DEV_
 
       - name: Build the baseline Rust CLI in an independent target directory
         if: github.event_name == 'pull_request' && matrix.compare

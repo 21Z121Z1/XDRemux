@@ -8,6 +8,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -261,7 +262,24 @@ def run_gate(arguments: argparse.Namespace) -> int:
     initial_status = tracked_status(repo)
     diff_check = run_process(["git", "diff", "--check", f"{base_commit}...{head_commit}"], cwd=repo)
 
-    results = [execute_check(repo, check) for check in plan["checks"]]
+    results = []
+    summary = [f"### exact-head `{head_commit}`", "", "Check | Result | Seconds", "--- | --- | ---:"]
+    for check in plan["checks"]:
+        # Keep child output in the receipt. Only safe labels belong in runner commands.
+        name = re.sub(r"[^A-Za-z0-9 ._/-]", "_", check["name"])
+        label = f"[{check['kind']}] {name}"
+        print(f"RUN {label}", flush=True)
+        result = execute_check(repo, check)
+        results.append(result)
+        seconds = result["duration_seconds"]
+        status = "pass"
+        if not result["passed"]:
+            status = "timeout" if result["timed_out"] else f"exit {result['return_code']}"
+            if arguments.github_summary:
+                print(f"::error title=exact-head::{name} ({status})")
+        state = "PASS" if result["passed"] else "FAIL"
+        print(f"{state} {label} ({seconds:.3f}s, {status})", flush=True)
+        summary.append(f"{name} | {status} | {seconds:.3f}")
     final_head = resolve_commit(repo, "HEAD")
     final_status = tracked_status(repo)
     builtins = {
@@ -291,9 +309,15 @@ def run_gate(arguments: argparse.Namespace) -> int:
     receipt_path = arguments.receipt.resolve() if arguments.receipt else default_receipt_path(repo, head_commit)
     write_receipt(receipt_path, receipt)
 
-    for result in results:
-        state = "PASS" if result["passed"] else "FAIL"
-        print(f"{state} [{result['kind']}] {result['name']} ({result['duration_seconds']:.3f}s)")
+    for name, ok in builtins.items():
+        if not ok:
+            print(f"FAIL [repository] {name}")
+            summary.append(f"{name} | failed | —")
+            if arguments.github_summary:
+                print(f"::error title=exact-head::{name}")
+    if arguments.github_summary:
+        with arguments.github_summary.open("a", encoding="utf-8") as report:
+            print(*summary, sep="\n", file=report)
     state = "PASS" if passed else "FAIL"
     print(f"{state} completion gate for {head_commit}")
     print(f"receipt: {receipt_path}")
@@ -363,6 +387,7 @@ def make_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--base", required=True, help="base revision for the completed change")
     run_parser.add_argument("--plan", required=True, type=Path, help="verification-plan JSON")
     run_parser.add_argument("--receipt", type=Path, help="override the default HEAD-bound receipt path")
+    run_parser.add_argument("--github-summary", type=Path, help="append step results and annotate failures in Actions")
     run_parser.set_defaults(handler=run_gate)
 
     verify_parser = subparsers.add_parser("verify", help="verify a receipt against the current HEAD")
