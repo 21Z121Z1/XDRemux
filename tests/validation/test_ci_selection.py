@@ -35,16 +35,25 @@ class CheckSelectionTests(unittest.TestCase):
                 self.assertFalse(policy["source_changed"])
 
     def test_product_crate_changes_do_not_launch_unrelated_research_experiments(self):
-        for path in (
-            "crates/xdremux-classification/src/lib.rs",
-            "crates/xdremux-heif/src/styles.rs",
-            "crates/xdremux-cli/src/lib.rs",
-            "Cargo.lock",
-            "Package.swift",
+        for path, expected_runner, expected_plan in (
+            ("crates/xdremux-classification/src/lib.rs", "ubuntu-latest", "portable"),
+            ("crates/xdremux-heif/src/styles.rs", "ubuntu-latest", "portable"),
+            ("crates/xdremux-cli/src/lib.rs", "ubuntu-latest", "portable"),
+            ("crates/xdremux-runtime/src/apple_live_styles.rs", "xcode-27", "product"),
+            ("crates/xdremux-runtime/src/live_styles_shared.rs", "xcode-27", "product"),
+            ("crates/xdremux-runtime/src/style_reconstruction.rs", "xcode-27", "product"),
+            ("Cargo.lock", "xcode-27", "product"),
+            ("Package.swift", "xcode-27", "product"),
         ):
             with self.subTest(path=path):
                 self.assertEqual(self.selected_jobs([path]), set())
-                self.assertEqual(select([path])["runner"], "xcode-27")
+                result = select([path])
+                self.assertEqual(result["runner"], expected_runner)
+                self.assertEqual(result["plan"], expected_plan)
+                draft_result = select([path], draft=True)
+                self.assertEqual(draft_result["runner"], "ubuntu-latest")
+                self.assertEqual(draft_result["plan"], "portable")
+                self.assertEqual(draft_result["packaging"], "false")
 
     def test_product_plan_change_does_not_launch_unrelated_research_experiments(self):
         self.assertEqual(self.selected_jobs(["scripts/ci/product-plan.json"]), {"portable-evidence"})
@@ -92,7 +101,13 @@ class CheckSelectionTests(unittest.TestCase):
             for path in ("crates/xdremux-cli/examples/pvt_boot_status.rs", "Sources/adapter.swift",
                          "Cargo.lock", "tests/new_check.py", "scripts/unclassified.sh"):
                 with self.subTest(path=path):
-                    self.assertEqual(select([*changed, path])["plan"], "product")
+                    expected = (
+                        "product"
+                        if path in ("Sources/adapter.swift", "Cargo.lock")
+                        or any(p.startswith("scripts/apple/") for p in changed)
+                        else "portable"
+                    )
+                    self.assertEqual(select([*changed, path])["plan"], expected)
 
     def test_apple_only_pr_still_needs_native_product_but_not_portable_rebuilds(self):
         paths = ["Sources/XDRemuxAppleAdapter/main.swift", "Package.swift",
@@ -101,12 +116,22 @@ class CheckSelectionTests(unittest.TestCase):
         self.assertEqual(result["product"], "true")
         self.assertEqual(result["runner"], "xcode-27")
         self.assertEqual(result["portable"], "false")
+        self.assertEqual(result["packaging"], "true")
         self.assertEqual(select(paths, manual=True)["portable"], "true")
-        for extra in ("Cargo.lock", "crates/xdremux-cli/src/lib.rs", "models/person.onnx",
-                      ".github/workflows/rust-cli-core.yml", "scripts/distribution/windows.py",
+        self.assertEqual(select(paths, push=True)["packaging"], "true")
+        self.assertEqual(select(["Sources/XDRemuxAppleAdapter/main.swift"])["packaging"], "false")
+        for extra in ("Cargo.lock", "scripts/distribution/windows.py"):
+            with self.subTest(extra=extra):
+                mixed = select([*paths, extra])
+                self.assertEqual(mixed["portable"], "true")
+                self.assertEqual(mixed["packaging"], "true")
+        for extra in ("crates/xdremux-cli/src/lib.rs", "models/person.onnx",
+                      ".github/workflows/rust-cli-core.yml",
                       "crates/old\nSources/Foo.swift", "unknown.file"):
             with self.subTest(extra=extra):
-                self.assertEqual(select([*paths, extra])["portable"], "true")
+                mixed = select([*paths, extra])
+                self.assertTrue(mixed["portable"] == "true" or mixed["portable_ubuntu"] == "true")
+                self.assertEqual(select([*paths, extra], push=True)["portable"], "true")
 
     def test_manual_replay_preserves_every_experiment(self):
         result = select([], manual=True)
@@ -194,13 +219,15 @@ class GitSelectionCommandTests(unittest.TestCase):
         self.assertEqual(self.outputs(self.run_selector())["portable"], "false")
         self.git("mv", "crates/xdremux-runtime/src/lib.rs", "Sources/moved.rs")
         self.commit()
-        self.assertEqual(self.outputs(self.run_selector())["portable"], "true")
+        output = self.outputs(self.run_selector())
+        self.assertTrue(output["portable"] == "true" or output["portable_ubuntu"] == "true")
+        self.assertEqual(self.outputs(self.run_selector(event="push"))["portable"], "true")
 
     def test_move_out_of_product_scope_keeps_the_removed_owner_visible(self):
         self.git("mv", "crates/xdremux-runtime/src/lib.rs", "retired.md")
         self.commit()
         output = self.outputs(self.run_selector())
-        self.assertEqual(output["product"], "true")
+        self.assertEqual(output["plan"], "portable")
         self.assertEqual(output["pvt-native-import"], "false")
 
     def test_move_out_of_research_scope_keeps_the_removed_owner_visible(self):
@@ -213,7 +240,7 @@ class GitSelectionCommandTests(unittest.TestCase):
     def test_newline_in_a_source_path_cannot_turn_it_into_documentation(self):
         self.write("crates/new\nREADME.md/file.rs", "source")
         self.commit()
-        self.assertEqual(self.outputs(self.run_selector())["product"], "true")
+        self.assertEqual(self.outputs(self.run_selector())["plan"], "portable")
 
     @unittest.skipUnless(os.name == "posix", "requires Git's byte-valued filenames")
     def test_non_utf8_replay_path_keeps_its_regression_plan(self):

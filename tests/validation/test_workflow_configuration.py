@@ -142,7 +142,8 @@ class WorkflowConfigurationTests(unittest.TestCase):
     def test_completion_gate_pr_trigger_is_always_on_without_paths(self) -> None:
         workflow = self.workflow("ci.yml")
         pull_request = self.event_block(workflow, "pull_request")
-        self.assertEqual(pull_request.strip(), "")
+        self.assertNotIn("paths", pull_request)
+        self.assertIn("ready_for_review", pull_request)
 
     def test_required_workflow_pushes_are_main_only(self) -> None:
         workflows = (
@@ -176,6 +177,8 @@ class WorkflowConfigurationTests(unittest.TestCase):
             "research.yml",
             # One reusable Draft Release workflow for tagged or manually dispatched releases.
             "release.yml",
+            # Opt-in scheduled draft-PR repair skeleton for failed main runs.
+            "weekly-agent-fix.yml",
         }
         actual = {path.name for path in WORKFLOW_ROOT.glob("*.yml")}
         self.assertEqual(actual, expected,

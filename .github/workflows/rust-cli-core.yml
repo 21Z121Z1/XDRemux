@@ -31,6 +31,7 @@ on:
       - ".github/workflows/rust-cli-core.yml"
       - "!**/*.md"
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
@@ -83,9 +84,12 @@ concurrency:
 
 jobs:
   platforms:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     outputs:
       portable: ${{ steps.select.outputs.portable }}
+      portable_ubuntu: ${{ steps.select.outputs.portable_ubuntu }}
+      packaging: ${{ steps.select.outputs.packaging }}
     steps:
       - uses: actions/checkout@v7
         if: github.event_name == 'pull_request'
@@ -99,21 +103,24 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          IS_DRAFT: ${{ github.event.pull_request.draft || false }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
             echo "portable=true" >> "$GITHUB_OUTPUT"
+            echo "portable_ubuntu=false" >> "$GITHUB_OUTPUT"
+            echo "packaging=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" \
             cargo run --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml --bin select-checks -- \
-              --base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$GITHUB_EVENT_NAME" >> "$GITHUB_OUTPUT"
+              --base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$GITHUB_EVENT_NAME" --draft "$IS_DRAFT" >> "$GITHUB_OUTPUT"
 
   portable-cli:
     name: portable-cli (${{ matrix.os }})
     needs: platforms
     if: >-
-      needs.platforms.outputs.portable != 'false' &&
+      (needs.platforms.outputs.portable == 'true' || needs.platforms.outputs.portable_ubuntu == 'true') &&
       (github.event_name != 'workflow_dispatch' ||
       !contains(fromJSON('["linux-package", "windows-package", "macos-package"]'), inputs.target))
     strategy:
@@ -123,7 +130,8 @@ jobs:
           ${{ (inputs.target == 'ubuntu-latest' && fromJSON('["ubuntu-latest"]')) ||
               (inputs.target == 'macos-latest' && fromJSON('["macos-latest"]')) ||
               (inputs.target == 'windows-latest' && fromJSON('["windows-latest"]')) ||
-              fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+              (needs.platforms.outputs.portable == 'true' && fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]')) ||
+              fromJSON('["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -204,7 +212,7 @@ jobs:
     name: linux-package (x86_64)
     needs: platforms
     if: >-
-      needs.platforms.outputs.portable != 'false' &&
+      needs.platforms.outputs.packaging == 'true' &&
       (github.event_name != 'workflow_dispatch' ||
       inputs.target == 'all' || inputs.target == 'linux-package')
     runs-on: ubuntu-latest
@@ -296,7 +304,7 @@ jobs:
     name: windows-package (x86_64)
     needs: platforms
     if: >-
-      needs.platforms.outputs.portable != 'false' &&
+      needs.platforms.outputs.packaging == 'true' &&
       (github.event_name != 'workflow_dispatch' ||
       inputs.target == 'all' || inputs.target == 'windows-package')
     runs-on: windows-latest
@@ -404,9 +412,11 @@ jobs:
 
   macos-package:
     name: macos-package (arm64)
+    needs: platforms
     if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.target == 'all' || inputs.target == 'macos-package'
+      needs.platforms.outputs.packaging == 'true' &&
+      (github.event_name != 'workflow_dispatch' ||
+      inputs.target == 'all' || inputs.target == 'macos-package')
     runs-on: xcode-27
     timeout-minutes: 120
     env:

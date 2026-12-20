@@ -2,8 +2,11 @@ name: XDRemux Rust Product Integration
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
+  schedule:
+    - cron: "17 6 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -34,10 +37,11 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           EVENT_NAME: ${{ github.event_name }}
+          IS_DRAFT: ${{ github.event.pull_request.draft || false }}
         run: |
           CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" \
           cargo run --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- \
-            --base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$EVENT_NAME" >> "$GITHUB_OUTPUT"
+            --base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$EVENT_NAME" --draft "$IS_DRAFT" >> "$GITHUB_OUTPUT"
 
   exact-head:
     name: exact-head
@@ -80,6 +84,12 @@ jobs:
           brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
 
+      - name: Install Linux portable media dependencies
+        if: needs.changes.outputs.plan == 'portable'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libheif-dev libheif-plugin-x265 libheif-plugin-libde265 ffmpeg
+
       - name: Install the Linux build dependency for the PVT boot observer
         if: needs.changes.outputs.plan == 'pvt'
         run: |
@@ -87,7 +97,7 @@ jobs:
           sudo apt-get install -y libheif-dev
 
       - uses: ./.github/actions/setup-rust-ci
-        if: needs.changes.outputs.product == 'true' || needs.changes.outputs.plan == 'pvt'
+        if: needs.changes.outputs.product == 'true' || needs.changes.outputs.plan == 'portable' || needs.changes.outputs.plan == 'pvt'
         with:
           cache-group: system-hevc-debug
           components: rustfmt, clippy
