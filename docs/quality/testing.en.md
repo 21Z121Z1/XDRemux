@@ -39,13 +39,19 @@ When practical, add a regression assertion that fails for the original source de
 
 [`ci.yml`](../../.github/workflows/ci.yml) owns the required `exact-head` check and runs the product checks once through the completion gate. The [product plan](../../scripts/ci/product-plan.json) covers Rust tests, native consumers, orientation readback, Texture, component conformance, and real Motion Photo checks. Each result belongs to the same checked-out commit and completion receipt.
 
-Changes containing only Markdown use the [documentation plan](../../scripts/ci/documentation-plan.json) on `ubuntu-latest`. They retain documentation, link, and CI-policy checks without installing Rust, libheif, or Apple tools. Both paths publish an exact-HEAD receipt. A failed change selector fails the required check.
+Every plan verifies the checked-out SHA and publishes a fresh receipt. A failed selector fails the required check. The Actions log shows each check as it starts. The job summary reports its duration and any failure or timeout. Independent checks still run after a failure.
 
-The [Rust change selector](../../scripts/ci/rust/src/select_checks.rs) reads a NUL-delimited Git diff that includes both sides of moves and deletions. [Path rules](../../scripts/ci/check-selection.tsv) select research jobs for their source, tests, and shared build inputs. In GitHub Actions, **Research evidence** accepts a single `job` and **Rust CLI portability** accepts a platform or the macOS package as `target`. Both manual inputs default to `all`.
+| Changed files outside Markdown | Required plan |
+| --- | --- |
+| None | [Documentation and link checks](../../scripts/ci/documentation-plan.json) on Linux. |
+| Only the PVT probe, its Python tests or boot recordings | [PVT regression checks](../../scripts/ci/pvt-plan.json) on Linux, including Rust and Python boot observations, simulator replays, documentation and CI policy. |
+| Any other path, including product code, the Rust boot observer or CI configuration | Full product checks on macOS. Manual product runs always use this plan. |
 
-`rust-proxdr-real-fixtures.yml` owns fixture hashes, inspection, and representative real conversions. The portability workflow owns the Linux unit suite; the fixture job does not repeat it. Cross-platform Rust tests and relocated macOS package checks remain in `rust-cli-core.yml`.
+The [Rust change selector](../../scripts/ci/rust/src/select_checks.rs) reads a NUL-delimited Git diff that includes both sides of moves and deletions. [Path rules](../../scripts/ci/check-selection.tsv) select native research jobs for their respective inputs. Shared CI changes exercise workflow checks and Rust/Python selector parity. In GitHub Actions, **Research evidence** accepts a single `job` and **Rust CLI portability** accepts a platform or the macOS package as `target`. Both manual inputs default to `all`.
 
-Compatible workflows share Cargo dependency caches keyed by platform, host ABI, toolchain, manifests, build profile, and native provider. Windows vcpkg and macOS packaging reuse native dependency build inputs. Every job builds the checked-out workspace and records fresh verification evidence.
+`rust-proxdr-real-fixtures.yml` owns fixture hashes, inspection, and representative real conversions. The portability workflow owns the Linux unit suite; the fixture job does not repeat it. Cross-platform Rust tests and relocated macOS package checks remain in `rust-cli-core.yml`. For PRs confined to `Sources/`, `Package.swift` or Apple scripts, the portability workflow builds the macOS package only. Mixed changes, pushes to main and full manual runs retain the platform matrix.
+
+Compatible workflows share Cargo dependency caches keyed by platform, host ABI, toolchain, manifests, build profile, and native provider. CI uses optimization level 1 for debug jobs with overflow checks and debug assertions enabled. Release profiles are unchanged. Every job builds the checked-out workspace and records fresh verification evidence.
 
 `performance.yml` retains automatic product timing, RSS, helper-launch limits, and the native release RGB8 check. Isolated codec/VideoToolbox measurements run on manual replay. Pull requests also compare Styles and Portrait against the exact PR base on the same runner. Portrait must remain byte-identical. Styles accepts matching sets of observed complete-file hashes (including each arm's profile within its timed set), or requires the typed MakerNote tag 84 binary-plist serialization proof with every byte outside that field unchanged. Matching sampled sets establish exact cross-revision counterparts, not determinism of every future render. Manual replay supports an explicit comparison base and a raw-byte-only mode. These comparisons supplement the unchanged performance budgets and do not establish real-device Photos behavior.
 
@@ -82,6 +88,8 @@ Jobs use the exact PR or `main` SHA with read-only permissions. Manual replay ac
 Research results do not supply the `exact-head` product gate. They do not establish Photos editing, slider response, save/reopen behavior, or gallery acceptance.
 
 ### Interpret the PVT probe
+
+The simulator runs automatically for changes to `scripts/apple/pvt_native_import/` or `crates/xdremux-cli/examples/pvt_boot_status.rs`. Replay tests and recordings alone stay on Linux. To request native evidence for another change, run `gh workflow run research.yml --ref <branch> -f job=pvt-native-import` and verify the source SHA in the report. A replay pass leaves simulator and device admission unverified.
 
 The readiness control and product probe use one clean checkout. CI requires the installed iOS 27.0 runtime and iPhone 11 device type. A missing or incompatible pair stops the control before simulator creation. Direct runs that omit both pin options retain catalog-based selection.
 

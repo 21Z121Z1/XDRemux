@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "scope": "PVT probe regressions, recorded simulator responses, and repository contracts",
+  "checks": [
+    {
+      "name": "pvt-boot-observer",
+      "kind": "static",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "-p",
+        "xdremux-cli",
+        "--example",
+        "pvt_boot_status"
+      ],
+      "timeout_seconds": 600
+    },
+    {
+      "name": "pvt-portable-replays",
+      "kind": "regression",
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-t",
+        ".",
+        "-p",
+        "test_pvt*.py"
+      ],
+      "timeout_seconds": 300,
+      "env": {
+        "XDREMUX_PVT_BOOT_STATUS": "target/debug/examples/pvt_boot_status"
+      }
+    },
+    {
+      "name": "documentation-policy-and-links",
+      "kind": "static",
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "tests.test_public_documentation",
+        "tests.validation.test_repository_layout",
+        "tests.validation.test_workflow_configuration",
+        "tests.validation.test_ci_selection"
+      ],
+      "timeout_seconds": 300
+    }
+  ]
+}

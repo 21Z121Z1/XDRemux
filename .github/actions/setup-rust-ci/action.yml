@@ -24,6 +24,18 @@ runs:
         toolchain: stable
         components: ${{ inputs.components }}
         cache: false
+    # Optimize the per-pixel loops in dev and test builds. Keep overflow and
+    # debug assertions active. Release packaging and benchmarks use their own profiles.
+    - name: Configure checked CI builds
+      if: endsWith(inputs.cache-group, '-debug')
+      shell: bash
+      run: |
+        {
+          echo "CARGO_PROFILE_DEV_OPT_LEVEL=1"
+          echo "CARGO_PROFILE_DEV_DEBUG=0"
+          echo "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=true"
+          echo "CARGO_PROFILE_DEV_OVERFLOW_CHECKS=true"
+        } >> "$GITHUB_ENV"
     - name: Fingerprint the native provider
       id: native
       shell: bash
@@ -48,7 +60,7 @@ runs:
         XDREMUX_NATIVE_VERSION: ${{ steps.native.outputs.version }}
       with:
         shared-key: xdremux-${{ inputs.cache-group }}
-        env-vars: ImageOS XDREMUX_NATIVE_ XDREMUX_VCPKG_PORTS PKG_CONFIG_ VCPKG_ MACOSX_DEPLOYMENT_TARGET
+        env-vars: ImageOS XDREMUX_NATIVE_ CARGO_PROFILE_DEV_ XDREMUX_VCPKG_PORTS PKG_CONFIG_ VCPKG_ MACOSX_DEPLOYMENT_TARGET
         cache-bin: false
         cache-workspace-crates: false
         cache-on-failure: false

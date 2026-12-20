@@ -39,13 +39,19 @@
 
 [`ci.yml`](../../.github/workflows/ci.yml) 负责必需的 `exact-head` 检查，通过 completion gate 执行一次产品检查。[产品计划](../../scripts/ci/product-plan.json) 覆盖 Rust 测试、原生消费者、方向回读、Texture、组件一致性和真实 Motion Photo 检查。各项结果绑定同一次检出的提交和 completion receipt。
 
-仅包含 Markdown 的改动在 `ubuntu-latest` 上执行[文档计划](../../scripts/ci/documentation-plan.json)，保留文档、链接和 CI 政策检查，无需安装 Rust、libheif 或 Apple 工具。两条路径都会生成绑定当前 HEAD 的 receipt。改动选择器失败时，必需检查也会失败。
+所有计划都核对检出的 SHA，并生成新的回执。改动选择器失败时，必需检查也会失败。Actions 日志逐项显示开始时间，任务摘要列出每项耗时、失败退出码或超时。单项失败后仍会执行其他独立检查。
 
-[Rust 改动选择器](../../scripts/ci/rust/src/select_checks.rs) 读取以 NUL 分隔的 Git diff，涵盖移动和删除涉及的路径。[路径规则](../../scripts/ci/check-selection.tsv) 按源码、测试和共享构建输入选取研究任务。在 GitHub Actions 中，**Research evidence** 可通过 `job` 选择单个研究任务，**Rust CLI portability** 可通过 `target` 选择平台或 macOS 打包。两者的手动选项均默认为 `all`。
+| 除 Markdown 外的改动 | 必需检查 |
+| --- | --- |
+| 无 | 在 Linux 上执行[文档和链接检查](../../scripts/ci/documentation-plan.json)。 |
+| 仅涉及 PVT 探针、其 Python 测试或启动记录 | 在 Linux 上执行[PVT 回归检查](../../scripts/ci/pvt-plan.json)，覆盖 Rust 和 Python 启动状态观测、模拟器记录回放、文档与 CI 规则。 |
+| 其他路径，包括产品代码、Rust 启动状态观测程序和 CI 配置 | 在 macOS 上执行完整产品检查。手动触发的产品检查始终使用该计划。 |
 
-`rust-proxdr-real-fixtures.yml` 负责样张哈希、检查和代表性真实转换。Linux 单元测试由可移植性工作流负责，样张 job 不再重复执行。跨平台 Rust 测试和迁移目录后的 macOS 安装包检查仍归入 `rust-cli-core.yml`。
+[Rust 改动选择器](../../scripts/ci/rust/src/select_checks.rs) 读取以 NUL 分隔的 Git diff，涵盖移动和删除涉及的路径。[路径规则](../../scripts/ci/check-selection.tsv) 按各自的输入选择原生研究任务。修改共享 CI 配置时，验证工作流规则及 Rust 与 Python 选择结果的一致性。在 GitHub Actions 中，**Research evidence** 可通过 `job` 选择单个研究任务，**Rust CLI portability** 可通过 `target` 选择平台或 macOS 打包。两者的手动选项均默认为 `all`。
 
-兼容的工作流按平台、主机 ABI、工具链、清单、构建配置和原生依赖提供方共享 Cargo 依赖缓存。Windows vcpkg 和 macOS 打包复用原生依赖的构建输入。各任务按检出的提交构建工作区并生成新的验证证据。
+`rust-proxdr-real-fixtures.yml` 负责样张哈希、检查和代表性真实转换。Linux 单元测试由可移植性工作流负责，样张 job 不再重复执行。跨平台 Rust 测试和迁移目录后的 macOS 安装包检查仍归入 `rust-cli-core.yml`。PR 只涉及 `Sources/`、`Package.swift` 或 Apple 脚本时，可移植性工作流仅构建 macOS 包。混合改动、推送到 main 以及手动全量运行仍覆盖所有平台。
+
+兼容的工作流按平台、主机 ABI、工具链、清单、构建配置和原生依赖提供方共享 Cargo 依赖缓存。CI 的调试任务使用 1 级优化，保留溢出检查和调试断言。发布配置不变。各任务按检出的提交构建工作区并生成新的验证证据。
 
 `performance.yml` 保留自动执行的产品耗时、RSS、helper 启动次数预算及原生 release RGB8 检查。独立 codec、VideoToolbox 测量通过手动重放执行。PR 还在同一 runner 上对照准确的 PR base 比较 Styles 和 Portrait。Portrait 必须逐字节一致。Styles 接受完全相同的实测完整文件哈希集合（每个版本的 profile 输出也必须属于其计时样本集合），否则要求证明差异仅限 MakerNote Tag 84 二进制 plist 序列化，类型和值一致且该字段之外的每个字节不变。样本集合一致证明跨版本存在逐字节相同的对应输出，不代表未来每次渲染均确定。手动重放支持指定比较基准及原始字节严格一致模式。这些比较补充未变更的性能预算检查，不能证明真机「照片」行为。
 
@@ -82,6 +88,8 @@ Photos 编辑、OPPO 相册显示或其他设备 UI 的结论，必须有对应�
 研究结果不代替 `exact-head` 产品门禁，也不能证明 Photos 编辑、滑块响应、保存重开或相册接受情况。
 
 ### 解释 PVT 探针结果
+
+修改 `scripts/apple/pvt_native_import/` 或 `crates/xdremux-cli/examples/pvt_boot_status.rs` 时自动运行模拟器。只改回放测试或启动记录时仅在 Linux 上验证。其他改动需要原生证据时，可运行 `gh workflow run research.yml --ref <branch> -f job=pvt-native-import`，并核对报告中的源码 SHA。回放通过后，模拟器和真机接受情况仍待验证。
 
 就绪控制与产品探针使用同一份干净检出。CI 要求已安装的 iOS 27.0 运行时和 iPhone 11 机型。配对缺失或不兼容时，控制在创建模拟器前停止。直接运行且不提供两个固定选项时，仍从运行时和机型清单中选择。
 
