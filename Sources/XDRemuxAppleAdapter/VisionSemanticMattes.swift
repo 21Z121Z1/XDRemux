@@ -313,6 +313,7 @@ struct LiveFrameVisionObservation {
     let skin: Data
     let sky: Data
     let faces: [LiveStyleFaceObservation]
+    let requestSeconds: [String: Double]
 }
 
 private func resampleL8PixelBuffer(
@@ -361,8 +362,9 @@ private func resampleL8PixelBuffer(
     return out
 }
 
-/// Keep request state local to one ordered clip. Each frame still runs every
-/// request separately to avoid Vision's compound segmentation path.
+/// Keep request state local to one ordered clip. Each request executes in its
+/// own singleton `VNImageRequestHandler` so requests overlap across cores
+/// without entering Vision's compound segmentation path.
 final class LiveFrameVisionObserver {
     private let personRequest = makePersonSegmentationRequest()
     private let humanRequest = (NSClassFromString("VNGenerateHumanAttributesSegmentationRequest") as? VNRequest.Type)?.init()
@@ -381,10 +383,40 @@ final class LiveFrameVisionObserver {
                 userInfo: [NSLocalizedDescriptionKey: "Vision human-attributes or sky segmentation is unavailable"]
             )
         }
-        let requests: [VNRequest] = [humanRequest, personRequest, skyRequest, faceRequest]
-        let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
-        try performVisionRequests(requests) { requestBatch in
-            try handler.perform(requestBatch)
+        let entries: [(String, VNRequest)] = [
+            ("human", humanRequest),
+            ("person", personRequest),
+            ("sky", skyRequest),
+            ("face", faceRequest),
+        ]
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var firstError: Error?
+        var requestSeconds: [String: Double] = [:]
+        for (name, request) in entries {
+            DispatchQueue.global(qos: .userInitiated).async(group: group) {
+                let started = ProcessInfo.processInfo.systemUptime
+                do {
+                    try autoreleasepool {
+                        let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+                        try handler.perform([request])
+                    }
+                    let elapsed = ProcessInfo.processInfo.systemUptime - started
+                    lock.lock()
+                    requestSeconds[name] = elapsed
+                    lock.unlock()
+                } catch {
+                    lock.lock()
+                    if firstError == nil {
+                        firstError = error
+                    }
+                    lock.unlock()
+                }
+            }
+        }
+        group.wait()
+        if let firstError {
+            throw firstError
         }
 
         let empty = Data(count: matteWidth * matteHeight)
@@ -418,6 +450,12 @@ final class LiveFrameVisionObserver {
                 rollDeg: rollDeg
             )
         }
-        return LiveFrameVisionObservation(person: personData, skin: skinData, sky: skyData, faces: faces)
+        return LiveFrameVisionObservation(
+            person: personData,
+            skin: skinData,
+            sky: skyData,
+            faces: faces,
+            requestSeconds: requestSeconds
+        )
     }
 }

@@ -269,8 +269,17 @@ fn build_movie(
     trace.mark("begin video decode and Vision observation");
     let video = adapter.observe_live_style_video(&movie_path, &scene_path, Some(&matte_dir))?;
     if let Some(seconds) = video.vision_seconds {
+        let breakdown = video
+            .vision_request_seconds
+            .as_ref()
+            .filter(|m| !m.is_empty())
+            .map(|m| {
+                let parts: Vec<String> = m.iter().map(|(k, v)| format!("{k}={v:.3}s")).collect();
+                format!(" ({})", parts.join(", "))
+            })
+            .unwrap_or_default();
         trace.mark(&format!(
-            "observed {} frames, including {seconds:.3}s in Vision",
+            "observed {} frames, including {seconds:.3}s in Vision{breakdown}",
             video.frames.len()
         ));
     }

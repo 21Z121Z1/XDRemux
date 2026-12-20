@@ -89,6 +89,8 @@ impl TextureFacePoseDegrees {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextureFaceObservation {
     pub face_roi: TextureNormalizedRect,
+    /// Detector confidence in `[0, 1]`, carried verbatim from the observation.
+    pub confidence: f64,
     pub pose: TextureFacePoseDegrees,
     pub landmarks_76: [TextureNormalizedPoint; 76],
 }
@@ -1564,6 +1566,7 @@ mod tests {
                 width: 0.30,
                 height: 0.34,
             },
+            confidence: 0.88,
             pose: TextureFacePoseDegrees {
                 pitch: 4.5,
                 yaw: -8.0,

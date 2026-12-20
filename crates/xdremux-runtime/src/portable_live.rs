@@ -18,7 +18,7 @@ use std::process::{Command, Stdio};
 
 use xdremux_engine::{
     apple_live_apply_portable_style, apple_live_frame_style, apple_live_texture_metadata,
-    AppleLiveFaceAttitude, AppleLiveFrameStyle, AppleLiveStyleApplyParams,
+    AppleLiveFaceAttitude, AppleLiveFrameStyle, AppleLiveStyleApplyParams, TextureFaceObservation,
 };
 use xdremux_hdr::{decode_hlg, decode_srgb, encode_hlg, sdr_linear_to_bt2020};
 use xdremux_metadata::SdrColorSpace;
@@ -665,23 +665,7 @@ pub(crate) fn build_pair(
         raw_person.push(extract_mask("person")?);
         raw_skin.push(extract_mask("skin")?);
         raw_sky.push(extract_mask("sky")?);
-        let faces = obs
-            .faces
-            .into_iter()
-            .map(|f| AppleLiveFaceAttitude {
-                bbox_xywh: [
-                    f.face_roi.x,
-                    f.face_roi.y,
-                    f.face_roi.width,
-                    f.face_roi.height,
-                ],
-                confidence: 1.0,
-                pitch_deg: f.pose.pitch,
-                yaw_deg: f.pose.yaw,
-                roll_deg: f.pose.roll,
-            })
-            .collect();
-        per_frame_faces.push(faces);
+        per_frame_faces.push(live_face_attitudes(&obs.faces));
     }
 
     let raw_mattes = LiveRawMattes {
@@ -726,6 +710,26 @@ pub(crate) fn build_pair(
     Ok((styled_still, styled_movie))
 }
 
+/// Map detector faces to Texture face attitude metadata without replacing
+/// any observed value.
+fn live_face_attitudes(faces: &[TextureFaceObservation]) -> Vec<AppleLiveFaceAttitude> {
+    faces
+        .iter()
+        .map(|f| AppleLiveFaceAttitude {
+            bbox_xywh: [
+                f.face_roi.x,
+                f.face_roi.y,
+                f.face_roi.width,
+                f.face_roi.height,
+            ],
+            confidence: f.confidence,
+            pitch_deg: f.pose.pitch,
+            yaw_deg: f.pose.yaw,
+            roll_deg: f.pose.roll,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -741,6 +745,37 @@ mod tests {
 
     fn bx(kind: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
         make_box(FourCC::new(*kind), &parts.concat()).unwrap()
+    }
+
+    #[test]
+    fn portable_face_attitudes_keep_detector_confidence() {
+        let face = TextureFaceObservation {
+            face_roi: xdremux_engine::TextureNormalizedRect {
+                x: 0.2,
+                y: 0.3,
+                width: 0.25,
+                height: 0.3,
+            },
+            confidence: 0.37,
+            pose: xdremux_engine::TextureFacePoseDegrees {
+                pitch: 2.0,
+                yaw: -4.0,
+                roll: 1.0,
+            },
+            landmarks_76: [xdremux_engine::TextureNormalizedPoint::new(0.3, 0.4); 76],
+        };
+        let attitudes = live_face_attitudes(&[face]);
+        assert_eq!(attitudes.len(), 1);
+        assert_eq!(attitudes[0].confidence, 0.37);
+        assert_eq!(attitudes[0].bbox_xywh, [0.2, 0.3, 0.25, 0.3]);
+        assert_eq!(
+            (
+                attitudes[0].pitch_deg,
+                attitudes[0].yaw_deg,
+                attitudes[0].roll_deg
+            ),
+            (2.0, -4.0, 1.0)
+        );
     }
 
     fn tbl(kind: &[u8; 4], words: &[u32]) -> Vec<u8> {

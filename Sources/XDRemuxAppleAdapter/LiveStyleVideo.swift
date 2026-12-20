@@ -18,6 +18,7 @@ struct LiveStyleVideoFacts: Encodable {
     let skyMattePath: String?
     let faces: [[LiveStyleFaceObservation]]?
     let visionSeconds: Double
+    let visionRequestSeconds: [String: Double]
 
     struct AACFormat: Encodable {
         let trackId: Int32
@@ -128,6 +129,7 @@ func observeLiveStyleVideo(
     var stamps: [LiveStyleVideoFacts.Time] = []
     var allFaces: [[LiveStyleFaceObservation]] = []
     var visionSeconds = 0.0
+    var visionRequestSeconds: [String: Double] = [:]
     var width = 0, height = 0
     var matteWidth: Int?
     var matteHeight: Int?
@@ -189,6 +191,9 @@ func observeLiveStyleVideo(
                     matteHeight: mh
                 )
                 visionSeconds += ProcessInfo.processInfo.systemUptime - start
+                for (name, elapsed) in vision.requestSeconds {
+                    visionRequestSeconds[name, default: 0.0] += elapsed
+                }
                 try pf.write(contentsOf: vision.person)
                 try sf.write(contentsOf: vision.skin)
                 try kf.write(contentsOf: vision.sky)
@@ -228,7 +233,8 @@ func observeLiveStyleVideo(
         skinMattePath: skinPath,
         skyMattePath: skyPath,
         faces: personFile != nil ? allFaces : nil,
-        visionSeconds: visionSeconds
+        visionSeconds: visionSeconds,
+        visionRequestSeconds: visionRequestSeconds
     )
 }
 

@@ -91,6 +91,8 @@ pub(super) struct AppleLiveStyleVideo {
     #[serde(default)]
     pub faces: Option<Vec<Vec<AppleLiveStyleFaceObservation>>>,
     pub vision_seconds: Option<f64>,
+    #[serde(default)]
+    pub vision_request_seconds: Option<std::collections::BTreeMap<String, f64>>,
 }
 
 #[derive(Debug, Deserialize)]
