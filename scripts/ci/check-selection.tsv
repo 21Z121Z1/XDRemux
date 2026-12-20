@@ -1,12 +1,9 @@
 # A job name and one case-sensitive Git path glob, separated by a tab.
 
-common	.github/workflows/research.yml
-common	.github/actions/setup-rust-ci/**
-common	scripts/ci/select_checks.py
-common	tests/validation/test_ci_selection.py
-common	scripts/ci/check-selection.tsv
-common	scripts/ci/rust/**
-
+# Shared configuration runs the selector and workflow tests. Native
+# experiments declare the inputs that require their own measurements.
+portable-evidence	.github/workflows/research.yml
+portable-evidence	.github/actions/setup-rust-ci/**
 portable-evidence	tests/**
 portable-evidence	research/**
 portable-evidence	scripts/**
@@ -47,6 +44,4 @@ system-heif-hdr-api	tests/test_style_tone_response.py
 system-heif-hdr-api	crates/xdremux-runtime/tests/system_heif_hdr.rs
 
 pvt-native-import	scripts/apple/pvt_native_import/**
-pvt-native-import	tests/test_pvt*.py
-pvt-native-import	tests/fixtures/pvt_boot_status/**
 pvt-native-import	crates/xdremux-cli/examples/pvt_boot_status.rs

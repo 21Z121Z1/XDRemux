@@ -10,33 +10,43 @@ from pathlib import Path
 from scripts.ci.agent_completion_gate import changed_files, repository_root, resolve_commit
 
 
-def load_rules() -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]]:
+def load_rules() -> dict[str, tuple[str, ...]]:
     groups: dict[str, list[str]] = {}
     for line in Path(__file__).with_name("check-selection.tsv").read_text(encoding="utf-8").splitlines():
         if line and not line.startswith("#"):
             job, pattern = line.split("\t", 1)
             groups.setdefault(job, []).append(pattern)
-    common = tuple(groups.pop("common"))
-    return common, {name: tuple(patterns) for name, patterns in groups.items()}
+    return {name: tuple(patterns) for name, patterns in groups.items()}
 
 
-COMMON, RESEARCH = load_rules()
+RESEARCH = load_rules()
 
 
 def select(paths: list[str], *, manual: bool = False) -> dict[str, str]:
     code_paths = [path for path in paths if not path.endswith(".md")]
-    product = manual or bool(code_paths)
+    pvt_only = not manual and bool(code_paths) and all(
+        path.startswith(("scripts/apple/pvt_native_import/", "tests/fixtures/pvt_boot_status/"))
+        or (path.count("/") == 1 and fnmatch.fnmatchcase(path, "tests/test_pvt*.py"))
+        for path in code_paths
+    )
+    product = manual or (bool(code_paths) and not pvt_only)
+    apple_only = bool(code_paths) and all(
+        path == "Package.swift" or path.startswith(("Sources/", "scripts/apple/"))
+        for path in code_paths
+    )
     result = {
         "runner": "xcode-27" if product else "ubuntu-latest",
-        "plan": "product" if product else "documentation",
+        "plan": "product" if product else "pvt" if pvt_only else "documentation",
         "product": str(product).lower(),
+        "portable": str(manual or not apple_only).lower(),
     }
     for job, patterns in RESEARCH.items():
         selected = manual or any(
             fnmatch.fnmatchcase(path, pattern)
-            for path in code_paths for pattern in COMMON + patterns
+            for path in code_paths for pattern in patterns
         )
-        result[job] = str(selected).lower()
+        # The PVT plan already runs the portable replays, without the training stack.
+        result[job] = str(selected and not (pvt_only and job == "portable-evidence")).lower()
     return result
 
 

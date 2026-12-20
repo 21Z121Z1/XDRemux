@@ -36,6 +36,7 @@ on:
       - ".github/actions/setup-rust-ci/**"
       - "scripts/ci/rust/**"
       - ".github/workflows/performance.yml"
+      - "!**/*.md"
   push:
     branches:
       - main
@@ -65,6 +66,7 @@ on:
       - ".github/actions/setup-rust-ci/**"
       - "scripts/ci/rust/**"
       - ".github/workflows/performance.yml"
+      - "!**/*.md"
   workflow_dispatch:
     inputs:
       comparison_base:

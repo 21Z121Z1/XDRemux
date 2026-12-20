@@ -29,6 +29,7 @@ on:
       - ".github/actions/setup-rust-ci/**"
       - "scripts/ci/rust/**"
       - ".github/workflows/rust-cli-core.yml"
+      - "!**/*.md"
   pull_request:
     paths:
       - "Cargo.toml"
@@ -56,6 +57,7 @@ on:
       - ".github/actions/setup-rust-ci/**"
       - "scripts/ci/rust/**"
       - ".github/workflows/rust-cli-core.yml"
+      - "!**/*.md"
 
   workflow_dispatch:
     inputs:
@@ -80,11 +82,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  platforms:
+    runs-on: ubuntu-latest
+    outputs:
+      portable: ${{ steps.select.outputs.portable }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      - id: select
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            echo "portable=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" \
+            cargo run --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml --bin select-checks -- \
+              --base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$GITHUB_EVENT_NAME" >> "$GITHUB_OUTPUT"
+
   portable-cli:
     name: portable-cli (${{ matrix.os }})
+    needs: platforms
     if: >-
-      github.event_name != 'workflow_dispatch' ||
-      !contains(fromJSON('["linux-package", "windows-package", "macos-package"]'), inputs.target)
+      needs.platforms.outputs.portable != 'false' &&
+      (github.event_name != 'workflow_dispatch' ||
+      !contains(fromJSON('["linux-package", "windows-package", "macos-package"]'), inputs.target))
     strategy:
       fail-fast: false
       matrix:
@@ -182,9 +213,11 @@ jobs:
 
   linux-package:
     name: linux-package (x86_64)
+    needs: platforms
     if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.target == 'all' || inputs.target == 'linux-package'
+      needs.platforms.outputs.portable != 'false' &&
+      (github.event_name != 'workflow_dispatch' ||
+      inputs.target == 'all' || inputs.target == 'linux-package')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -272,9 +305,11 @@ jobs:
 
   windows-package:
     name: windows-package (x86_64)
+    needs: platforms
     if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.target == 'all' || inputs.target == 'windows-package'
+      needs.platforms.outputs.portable != 'false' &&
+      (github.event_name != 'workflow_dispatch' ||
+      inputs.target == 'all' || inputs.target == 'windows-package')
     runs-on: windows-latest
     timeout-minutes: 90
     env:

@@ -82,8 +82,14 @@ jobs:
           ffprobe -version
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
 
+      - name: Install the Linux build dependency for the PVT boot observer
+        if: needs.changes.outputs.plan == 'pvt'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libheif-dev
+
       - uses: ./.github/actions/setup-rust-ci
-        if: needs.changes.outputs.product == 'true'
+        if: needs.changes.outputs.product == 'true' || needs.changes.outputs.plan == 'pvt'
         with:
           cache-group: system-hevc-debug
           components: rustfmt, clippy
@@ -106,7 +112,8 @@ jobs:
           XDREMUX_DERIVED_DATA: ${{ runner.temp }}/xdremux-app-model-tests
         run: |
           python3 scripts/ci/agent_completion_gate.py run \
-            --base "$XDREMUX_GATE_BASE" --plan "scripts/ci/$PLAN-plan.json"
+            --base "$XDREMUX_GATE_BASE" --plan "scripts/ci/$PLAN-plan.json" \
+            --github-summary "$GITHUB_STEP_SUMMARY"
           python3 scripts/ci/agent_completion_gate.py verify \
             ".codex/verification-receipts/$(git rev-parse HEAD).json"
 
