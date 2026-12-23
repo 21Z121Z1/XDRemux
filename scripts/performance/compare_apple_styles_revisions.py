@@ -457,9 +457,12 @@ def byte_order(data):
     return "<" if data[:2] == b"II" else ">"
 
 
-def tag84_in_exif(payload):
-    # Accept only the observed Apple two-field MakerNote layout. All offsets,
-    # counts, other fields, container bytes and padding remain byte-exact.
+def _inspect_apple_maker_payload(payload):
+    # Accept only the observed Apple two-field MakerNote layout. Return both the
+    # live tag 84 value range and a canonical digest of every reachable TIFF
+    # field other than tag 84's serialized value. Unreferenced slack left inside
+    # the Exif item by image encoders is deliberately excluded from that digest,
+    # because encoders can keep an older copy of the serialized MakerNote there.
     tiff_start = 4 + struct.unpack_from(">I", payload)[0]
     if payload[tiff_start:tiff_start + 6] == b"Exif\x00\x00":
         tiff_start += 6
@@ -472,6 +475,7 @@ def tag84_in_exif(payload):
     visited = set()
     ranges = []
     note = None
+    canonical = []
     while pending:
         offset, role = pending.pop()
         if offset in visited or len(visited) >= 16:
@@ -479,15 +483,20 @@ def tag84_in_exif(payload):
         visited.add(offset)
         fields, end, following = ifd_fields(tiff, order, offset)
         ranges.append((offset, end))
+        canonical.append(("ifd", role, len(fields), bool(following)))
         if following:
             pending.append((following, "other"))
-        for tag, (kind, count, start, stop) in fields.items():
+        for tag in sorted(fields):
+            kind, count, start, stop = fields[tag]
             if tag == 0x927C:
                 if role != "exif" or kind != 7 or note is not None:
                     raise ValueError("ambiguous MakerNote")
                 note = (start, stop)
+                canonical.append(("maker-note", kind, count))
             else:
                 ranges.append((start, stop))
+                canonical.append(("field", tag, kind, count,
+                                  hashlib.sha256(tiff[start:stop]).hexdigest()))
             if tag in (0x8769, 0x8825, 0xA005):
                 if kind != 4 or count != 1:
                     raise ValueError("invalid IFD pointer")
@@ -513,10 +522,21 @@ def tag84_in_exif(payload):
     _, _, other_left, other_right = fields[25]
     if other_left < right and left < other_right:
         raise ValueError("overlapping MakerNote fields")
-    return tiff_start + start + left, tiff_start + start + right
+    canonical.append(("maker-header", maker[:14].hex(), kind, count))
+    for tag in (25,):
+        t_kind, t_count, t_left, t_right = fields[tag]
+        canonical.append(("maker-field", tag, t_kind, t_count,
+                          hashlib.sha256(maker[t_left:t_right]).hexdigest()))
+    return (tiff_start + start + left, tiff_start + start + right,
+            repr(sorted(canonical, key=repr)).encode("utf-8"))
 
 
-def styles_tag84_span(data):
+def tag84_in_exif(payload):
+    left, right, _ = _inspect_apple_maker_payload(payload)
+    return left, right
+
+
+def _exif_item_span(data):
     top = list(boxes(data, 0, len(data)))
     meta, mdat = unique_entry(top, "meta"), unique_entry(top, "mdat")
     children = list(boxes(data, meta["payload_start"] + 4, meta["end"]))
@@ -539,6 +559,11 @@ def styles_tag84_span(data):
             left, right = part["offset"], part["offset"] + part["length"]
             if left < stop and start < right:
                 raise ValueError("Exif aliases another HEIF item")
+    return start, stop
+
+
+def styles_tag84_span(data):
+    start, stop = _exif_item_span(data)
     left, right = tag84_in_exif(data[start:stop])
     return start + left, start + right
 
@@ -572,9 +597,18 @@ def styles_equivalence_key(path):
     value = plistlib.loads(raw, fmt=plistlib.FMT_BINARY, dict_type=UniquePlistDict)
     if not isinstance(value, dict):
         raise ValueError("tag 84 must contain a dictionary")
-    # Bind the exact offset and length as well as every byte outside the field.
-    outside = hashlib.sha256(data[:start] + bytes(stop - start) + data[stop:]).hexdigest()
-    return (start, stop, outside, typed_plist(value))
+    item_left, item_right = _exif_item_span(data)
+    _, _, canonical_exif = _inspect_apple_maker_payload(data[item_left:item_right])
+    # Hash every byte outside the Exif item plus canonical reachable Exif fields
+    # outside tag 84. Only tag 84's serialized plist value is represented by the
+    # typed fourth key element; unreferenced TIFF slack is not live metadata.
+    hasher = hashlib.sha256()
+    hasher.update(len(data[:item_left]).to_bytes(8, "big"))
+    hasher.update(data[:item_left])
+    hasher.update(canonical_exif)
+    hasher.update(len(data[item_right:]).to_bytes(8, "big"))
+    hasher.update(data[item_right:])
+    return (start, stop, hasher.hexdigest(), typed_plist(value))
 
 
 def require_equivalent_outputs(report, feature, outputs):

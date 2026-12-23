@@ -538,6 +538,72 @@ class StylesRevisionComparisonTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 compare(a, b, feature="Portrait")
 
+    def test_styles_equivalence_ignores_only_unreferenced_slack_bplist_order(self):
+        # ImageIO can leave an older ExifIFD/MakerNote copy in unreachable Exif
+        # slack. Its binary plist key order may vary just like live tag 84, while
+        # reachable tag 25, live tag 84 semantics, and bytes outside the item stay
+        # under the strict comparison contract.
+        base_plist = {"0": 1, "1": 0, "2": 1, "10": 0}
+        live = plistlib.dumps(base_plist, fmt=plistlib.FMT_BINARY, sort_keys=True)
+        maker = (b"Apple iOS\x00\x00\x01MM" + struct.pack(">H", 2)
+                 + struct.pack(">HHII", 25, 9, 1, 1)
+                 + struct.pack(">HHII", 84, 7, len(live), 44)
+                 + bytes(4) + live)
+
+        def with_slack(slack_values, *, tag25_value=1, live_values=None):
+            live_raw = plistlib.dumps(live_values or base_plist, fmt=plistlib.FMT_BINARY, sort_keys=True)
+            slack = plistlib.dumps(slack_values, fmt=plistlib.FMT_BINARY, sort_keys=False)
+            ifd0_offset = 8
+            exif_ifd_offset = ifd0_offset + 2 + 12 + 4
+            slack_tiff_offset = exif_ifd_offset + 2 + 12 + 4
+            note_offset = slack_tiff_offset + len(slack)
+            note = (b"Apple iOS\x00\x00\x01MM" + struct.pack(">H", 2)
+                    + struct.pack(">HHII", 25, 9, 1, tag25_value)
+                    + struct.pack(">HHII", 84, 7, len(live_raw), 44)
+                    + bytes(4) + live_raw)
+            tiff = (b"MM\x00\x2a" + struct.pack(">I", ifd0_offset)
+                    + struct.pack(">H", 1)
+                    + struct.pack(">HHII", 0x8769, 4, 1, exif_ifd_offset)
+                    + struct.pack(">I", 0)
+                    + struct.pack(">H", 1)
+                    + struct.pack(">HHII", 0x927C, 7, len(note), note_offset)
+                    + struct.pack(">I", 0)
+                    + slack + note)
+            exif = bytes(4) + tiff
+            def box(kind, payload):
+                return struct.pack(">I4s", 8 + len(payload), kind) + payload
+            infe = box(b"infe", b"\x02\x00\x00\x00" + struct.pack(">HH4s", 1, 0, b"Exif") + b"\x00")
+            iinf = box(b"iinf", bytes(4) + struct.pack(">H", 1) + infe)
+            def meta(offset):
+                iloc = box(b"iloc", bytes(4) + b"\x44\x00"
+                           + struct.pack(">HHHHII", 1, 1, 0, 1, offset, len(exif)))
+                return box(b"meta", bytes(4) + iinf + iloc)
+            header = meta(len(meta(0)) + 8)
+            return header + box(b"mdat", exif + b"pixel")
+
+        with tempfile.TemporaryDirectory() as raw:
+            paths = [Path(raw) / f"{i}.heic" for i in range(2)]
+            def compare(a, b):
+                for path, data in zip(paths, (a, b)):
+                    path.write_bytes(data)
+                outputs = {comparison.digest(path): path for path in paths}
+                checksums = [comparison.digest(path) for path in paths]
+                report = {"output_comparison": comparison.compare_output_hashes([
+                    {"arm": role, "output_sha256": checksum}
+                    for role, checksum in zip(("baseline", "candidate"), checksums)
+                ])}
+                comparison.require_equivalent_outputs(report, "Styles", outputs)
+                return report["output_comparison"]
+
+            a = with_slack({"0": 1, "10": 2, "2": 0})
+            b = with_slack({"2": 0, "10": 2, "0": 1})
+            self.assertNotEqual(a, b)
+            self.assertEqual(compare(a, b)["equivalence"], "apple-makernote-tag84-only")
+            with self.assertRaises(RuntimeError):
+                compare(a, with_slack({"2": 0, "10": 2, "0": 1}, tag25_value=2))
+            with self.assertRaises(RuntimeError):
+                compare(a, with_slack({"2": 0, "10": 2, "0": 1}, live_values={"0": 1, "1": 1, "2": 1, "10": 0}))
+
     def test_matching_complete_byte_variants_need_no_metadata_normalization(self):
         # Reproduce the real CI observation: both arms emit both exact hashes.
         # The raw-byte-only mode and Portrait still demand one unique hash.
