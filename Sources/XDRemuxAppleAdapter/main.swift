@@ -38,6 +38,7 @@ private struct AdapterRequest: Decodable {
     let cinematicEnvelope: CinematicEnvelopeRequest?
     let texture: TexturePrimitiveRequest?
     let systemHeifHdr: SystemHeifHdrRequest?
+    let depthPro2Camera: DepthPro2CameraRequest?
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
@@ -58,6 +59,7 @@ private struct AdapterRequest: Decodable {
         case cinematicEnvelope = "cinematic_envelope"
         case texture
         case systemHeifHdr = "system_heif_hdr"
+        case depthPro2Camera = "depthpro2_camera"
     }
 }
 
@@ -269,6 +271,7 @@ private struct AdapterResponse: Encodable {
     let sceneClassification: VisionSceneClassificationFacts?
     let cinematicEnvelope: CinematicEnvelopeFacts?
     let systemHeifHdr: SystemHeifHdrFacts?
+    let depthPro2Camera: DepthPro2CameraEstimateFacts?
 
     init(
         schemaVersion: Int,
@@ -282,7 +285,8 @@ private struct AdapterResponse: Encodable {
         videoToolboxMain10: VideoToolboxMain10Facts? = nil,
         sceneClassification: VisionSceneClassificationFacts? = nil,
         cinematicEnvelope: CinematicEnvelopeFacts? = nil,
-        systemHeifHdr: SystemHeifHdrFacts? = nil
+        systemHeifHdr: SystemHeifHdrFacts? = nil,
+        depthPro2Camera: DepthPro2CameraEstimateFacts? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.capabilities = capabilities
@@ -296,6 +300,7 @@ private struct AdapterResponse: Encodable {
         self.sceneClassification = sceneClassification
         self.cinematicEnvelope = cinematicEnvelope
         self.systemHeifHdr = systemHeifHdr
+        self.depthPro2Camera = depthPro2Camera
     }
 
     enum CodingKeys: String, CodingKey {
@@ -311,6 +316,7 @@ private struct AdapterResponse: Encodable {
         case sceneClassification = "scene_classification"
         case cinematicEnvelope = "cinematic_envelope"
         case systemHeifHdr = "system_heif_hdr"
+        case depthPro2Camera = "depthpro2_camera"
     }
 }
 
@@ -1192,6 +1198,22 @@ private func encodedResponse(for input: Data) throws -> Data {
             gainMap: nil,
             imageProperties: nil,
             semanticMasks: nil
+        )
+    case "depthpro2-fov-observations":
+        guard let inputPath = request.inputPath, !inputPath.isEmpty else {
+            fail("depthpro2-fov-observations requires input_path")
+        }
+        response = AdapterResponse(
+            schemaVersion: schemaVersion,
+            capabilities: nil,
+            auxiliary: nil,
+            gainMap: nil,
+            imageProperties: nil,
+            semanticMasks: nil,
+            depthPro2Camera: try runDepthPro2CameraEstimate(
+                inputPath: inputPath,
+                configuration: request.depthPro2Camera
+            )
         )
     default:
         fail("unsupported apple adapter operation \(request.operation)")

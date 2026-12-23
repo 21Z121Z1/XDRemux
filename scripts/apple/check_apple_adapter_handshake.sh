@@ -92,3 +92,38 @@ XDREMUX_APPLE_ADAPTER_TEST_INPUT="$TEST_INPUT" \
   cargo test --locked -p xdremux-runtime \
     --test apple_adapter \
     --test apple_portrait_rend
+
+# No model or consent is required for normal adapter operations. The explicit
+# observation must stop before Core ML compilation or access to the input.
+python3 - "$ADAPTER" <<'PY'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+with tempfile.TemporaryDirectory() as root:
+    env = dict(os.environ, XDREMUX_MODEL_DIR=root)
+    env.pop("XDREMUX_ACCEPT_APPLE_AMLR_LICENSE", None)
+    request = {"schema_version": 2, "operation": "depthpro2-fov-observations",
+               "input_path": str(Path(root) / "absent.mov")}
+
+    def run(payload):
+        return subprocess.run([sys.argv[1]], input=json.dumps(payload), env=env,
+                              capture_output=True, text=True, timeout=30)
+
+    for expected in ("FOV model missing", "requires explicit Apple AMLR license acceptance"):
+        result = run(request)
+        if result.returncode == 0 or result.stdout or expected not in result.stderr:
+            raise SystemExit(f"unexpected Depth Pro 2 gate: {result}")
+        if expected == "FOV model missing":
+            package = Path(root) / "depthpro2-fov_512x896.mlpackage"
+            package.mkdir()
+            (package / "Manifest.json").write_text("{}")
+    result = run({"schema_version": 2, "operation": "capabilities"})
+    result.check_returncode()
+    if json.loads(result.stdout)["schema_version"] != 2:
+        raise SystemExit("model-free adapter handshake failed")
+    print("Depth Pro 2 missing-model and missing-consent checks passed")
+PY
