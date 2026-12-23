@@ -63,9 +63,58 @@ jobs:
           printf 'head=%s\n' "$EXPECTED_HEAD" >> "$GITHUB_OUTPUT"
           printf 'epoch=%s\n' "$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
 
+  release-gate:
+    name: release-eligibility-gate
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    env:
+      EXPECTED_HEAD: ${{ needs.prepare.outputs.head }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_NOTES: ${{ needs.prepare.outputs.notes }}
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Self-check release gate and ONNX Runtime fetcher contracts
+        shell: bash
+        run: python3 -m unittest tests.test_release_gate tests.test_fetch_onnxruntime -v
+      - name: Require completed successful product workflows on exact SHA
+        shell: bash
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-evidence"
+          python3 scripts/distribution/release_gate.py \
+            --repo "$GITHUB_WORKSPACE" \
+            --sha "$EXPECTED_HEAD" \
+            --tag "$RELEASE_TAG" \
+            --notes "$RELEASE_NOTES" \
+            --output "$RUNNER_TEMP/release-evidence/release-gate.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: release-gate-evidence
+          path: ${{ runner.temp }}/release-evidence/
+          retention-days: 30
+          if-no-files-found: warn
+
   linux-package:
     name: release-linux (x86_64)
-    needs: prepare
+    needs: [prepare, release-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -126,12 +175,15 @@ jobs:
           set -euo pipefail
           export PKG_CONFIG_PATH="$RUNNER_TEMP/xdremux-native/prefix/lib/pkgconfig"
           export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
-          cargo build --locked --release --target x86_64-unknown-linux-gnu -p xdremux-cli
+          cargo build --locked --release --target x86_64-unknown-linux-gnu -p xdremux-cli -p xdremux-infer
+          python3 scripts/distribution/fetch_onnxruntime.py \
+            --target linux-x64 --output "$RUNNER_TEMP/ort-runtime"
           name="XDRemux-${RELEASE_TAG}-linux-x86_64"
           package="$RUNNER_TEMP/staging/$name"
           archive="$RUNNER_TEMP/release-assets/${name}.tar.gz"
           python3 scripts/distribution/linux.py stage \
             --cli target/x86_64-unknown-linux-gnu/release/xdremux \
+            --infer target/x86_64-unknown-linux-gnu/release/xdremux-infer \
             --native "$RUNNER_TEMP/xdremux-native" \
             --output "$package" \
             --arch x86_64 --head "$EXPECTED_HEAD"
@@ -141,6 +193,7 @@ jobs:
             --archive "$archive" \
             --dev-cli target/x86_64-unknown-linux-gnu/release/xdremux-dev \
             --fixtures "$GITHUB_WORKSPACE/fixtures" \
+            --ort-library "$RUNNER_TEMP/ort-runtime/libonnxruntime.so" \
             --arch x86_64 --expected-head "$EXPECTED_HEAD" \
             --output "$RUNNER_TEMP/release-evidence/relocated"
           python3 scripts/distribution/release.py verify-smoke \
@@ -163,7 +216,7 @@ jobs:
 
   windows-package:
     name: release-windows (x86_64)
-    needs: prepare
+    needs: [prepare, release-gate]
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -236,13 +289,17 @@ jobs:
             'rustc-link-lib = ["heif"]'
           ) | Set-Content -Path $cargoConfig -Encoding utf8
           $env:RUSTFLAGS = "-C target-feature=+crt-static"
-          cargo build --locked --release --target x86_64-pc-windows-msvc -p xdremux-cli --config $cargoConfig
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p xdremux-cli -p xdremux-infer --config $cargoConfig
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/distribution/fetch_onnxruntime.py `
+            --target windows-x64 --output "$env:RUNNER_TEMP\ort-runtime"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $name = "XDRemux-$($env:RELEASE_TAG)-windows-x86_64"
           $package = "$env:RUNNER_TEMP\staging\$name"
           $archive = "$env:RUNNER_TEMP\release-assets\$name.zip"
           python scripts/distribution/windows.py stage `
             --cli target/x86_64-pc-windows-msvc/release/xdremux.exe `
+            --infer target/x86_64-pc-windows-msvc/release/xdremux-infer.exe `
             --native "$env:RUNNER_TEMP\xdremux-native" `
             --output $package `
             --arch x86_64 --head "$env:EXPECTED_HEAD"
@@ -254,6 +311,7 @@ jobs:
             --archive $archive `
             --dev-cli target/x86_64-pc-windows-msvc/release/xdremux-dev.exe `
             --fixtures "$env:GITHUB_WORKSPACE\fixtures" `
+            --ort-library "$env:RUNNER_TEMP\ort-runtime\onnxruntime.dll" `
             --arch x86_64 --expected-head "$env:EXPECTED_HEAD" `
             --output "$env:RUNNER_TEMP\release-evidence\relocated"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -278,7 +336,7 @@ jobs:
 
   macos-package:
     name: release-macos (arm64)
-    needs: prepare
+    needs: [prepare, release-gate]
     runs-on: xcode-27
     timeout-minutes: 120
     env:
@@ -339,14 +397,17 @@ jobs:
           export PKG_CONFIG_PATH="$RUNNER_TEMP/xdremux-native/prefix/lib/pkgconfig"
           export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
           export RUSTFLAGS='-C link-arg=-Wl,-headerpad_max_install_names'
-          cargo build --locked --release --target aarch64-apple-darwin -p xdremux-cli
+          cargo build --locked --release --target aarch64-apple-darwin -p xdremux-cli -p xdremux-infer
           swift build -c release --product xdremux-apple-adapter -Xlinker -headerpad_max_install_names
           adapter="$(swift build -c release --show-bin-path)/xdremux-apple-adapter"
+          python3 scripts/distribution/fetch_onnxruntime.py \
+            --target macos-arm64 --output "$RUNNER_TEMP/ort-runtime"
           name="XDRemux-${RELEASE_TAG}-macOS-arm64"
           package="$RUNNER_TEMP/staging/$name"
           archive="$RUNNER_TEMP/release-assets/${name}.tar.gz"
           python3 scripts/distribution/macos.py stage \
             --cli target/aarch64-apple-darwin/release/xdremux --adapter "$adapter" \
+            --infer target/aarch64-apple-darwin/release/xdremux-infer \
             --native "$RUNNER_TEMP/xdremux-native" --output "$package" \
             --arch arm64 --head "$EXPECTED_HEAD"
           python3 scripts/distribution/macos.py archive \
@@ -355,6 +416,7 @@ jobs:
             --archive "$archive" \
             --dev-cli target/aarch64-apple-darwin/release/xdremux-dev \
             --fixtures "$GITHUB_WORKSPACE/fixtures" --arch arm64 \
+            --ort-library "$RUNNER_TEMP/ort-runtime/libonnxruntime.dylib" \
             --expected-head "$EXPECTED_HEAD" \
             --output "$RUNNER_TEMP/release-evidence/relocated"
           python3 scripts/distribution/release.py verify-smoke \
@@ -377,7 +439,7 @@ jobs:
 
   draft-release:
     name: create-draft-release
-    needs: [prepare, linux-package, windows-package, macos-package]
+    needs: [prepare, release-gate, linux-package, windows-package, macos-package]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

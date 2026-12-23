@@ -264,10 +264,13 @@ jobs:
           set -euo pipefail
           export PKG_CONFIG_PATH="$RUNNER_TEMP/xdremux-native/prefix/lib/pkgconfig"
           export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
-          cargo build --locked --release --target x86_64-unknown-linux-gnu -p xdremux-cli
+          cargo build --locked --release --target x86_64-unknown-linux-gnu -p xdremux-cli -p xdremux-infer
+          python3 scripts/distribution/fetch_onnxruntime.py \
+            --target linux-x64 --output "$RUNNER_TEMP/ort-runtime"
           package="$RUNNER_TEMP/staging/XDRemux-linux-x86_64"
           python3 scripts/distribution/linux.py stage \
             --cli target/x86_64-unknown-linux-gnu/release/xdremux \
+            --infer target/x86_64-unknown-linux-gnu/release/xdremux-infer \
             --native "$RUNNER_TEMP/xdremux-native" --output "$package" \
             --arch x86_64 --head "$EXPECTED_HEAD"
           python3 scripts/distribution/linux.py archive --package "$package" \
@@ -282,6 +285,7 @@ jobs:
             --archive "$RUNNER_TEMP/distribution-artifacts/XDRemux-linux-x86_64.tar.gz" \
             --dev-cli target/x86_64-unknown-linux-gnu/release/xdremux-dev \
             --fixtures "$GITHUB_WORKSPACE/fixtures" --arch x86_64 \
+            --ort-library "$RUNNER_TEMP/ort-runtime/libonnxruntime.so" \
             --expected-head "$EXPECTED_HEAD" \
             --output "$RUNNER_TEMP/distribution-artifacts/evidence/relocated"
       - uses: actions/upload-artifact@v7
@@ -368,12 +372,16 @@ jobs:
             'rustc-link-lib = ["heif"]'
           ) | Set-Content -Path $cargoConfig -Encoding utf8
           $env:RUSTFLAGS = "-C target-feature=+crt-static"
-          cargo build --locked --release --target x86_64-pc-windows-msvc -p xdremux-cli --config $cargoConfig
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p xdremux-cli -p xdremux-infer --config $cargoConfig
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/distribution/fetch_onnxruntime.py `
+            --target windows-x64 --output "$env:RUNNER_TEMP\ort-runtime"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $package = "$env:RUNNER_TEMP\staging\XDRemux-windows-x86_64"
           $epoch = (git show -s --format=%ct HEAD).Trim()
           python scripts/distribution/windows.py stage `
             --cli target/x86_64-pc-windows-msvc/release/xdremux.exe `
+            --infer target/x86_64-pc-windows-msvc/release/xdremux-infer.exe `
             --native "$env:RUNNER_TEMP\xdremux-native" --output $package `
             --arch x86_64 --head "$env:EXPECTED_HEAD"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -391,6 +399,7 @@ jobs:
             --archive "$env:RUNNER_TEMP\distribution-artifacts\XDRemux-windows-x86_64.zip" `
             --dev-cli target/x86_64-pc-windows-msvc/release/xdremux-dev.exe `
             --fixtures "$env:GITHUB_WORKSPACE\fixtures" --arch x86_64 `
+            --ort-library "$env:RUNNER_TEMP\ort-runtime\onnxruntime.dll" `
             --expected-head "$env:EXPECTED_HEAD" `
             --output "$env:RUNNER_TEMP\distribution-artifacts\evidence\relocated"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -465,12 +474,15 @@ jobs:
           export PKG_CONFIG_PATH="$RUNNER_TEMP/xdremux-native/prefix/lib/pkgconfig"
           export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
           export RUSTFLAGS='-C link-arg=-Wl,-headerpad_max_install_names'
-          cargo build --locked --release --target aarch64-apple-darwin -p xdremux-cli
+          cargo build --locked --release --target aarch64-apple-darwin -p xdremux-cli -p xdremux-infer
           swift build -c release --product xdremux-apple-adapter -Xlinker -headerpad_max_install_names
           adapter="$(swift build -c release --show-bin-path)/xdremux-apple-adapter"
+          python3 scripts/distribution/fetch_onnxruntime.py \
+            --target macos-arm64 --output "$RUNNER_TEMP/ort-runtime"
           package="$RUNNER_TEMP/staging/XDRemux-macOS-arm64"
           python3 scripts/distribution/macos.py stage \
             --cli target/aarch64-apple-darwin/release/xdremux --adapter "$adapter" \
+            --infer target/aarch64-apple-darwin/release/xdremux-infer \
             --native "$RUNNER_TEMP/xdremux-native" --output "$package" \
             --arch arm64 --head "$EXPECTED_HEAD"
           python3 scripts/distribution/macos.py archive --package "$package" \
@@ -494,6 +506,7 @@ jobs:
             --archive "$RUNNER_TEMP/distribution-artifacts/XDRemux-macOS-arm64.tar.gz" \
             --fixtures "$GITHUB_WORKSPACE/fixtures" --arch arm64 \
             --dev-cli target/aarch64-apple-darwin/release/xdremux-dev \
+            --ort-library "$RUNNER_TEMP/ort-runtime/libonnxruntime.dylib" \
             --expected-head "$EXPECTED_HEAD" \
             --output "$RUNNER_TEMP/distribution-artifacts/evidence/relocated"
       - name: Convert X9 Ultra fixtures and render Key 1 before and after
