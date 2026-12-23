@@ -402,6 +402,15 @@ struct OpenJournal {
     health: JournalHealth,
 }
 
+impl Drop for OpenJournal {
+    fn drop(&mut self) {
+        // Release the advisory lock explicitly before close(2): relying solely on
+        // descriptor teardown can leave a short post-drop window where a competing
+        // handle still observes WouldBlock (or keeps the OFD alive via a dup).
+        let _ = self.file.unlock();
+    }
+}
+
 impl BatchJournal {
     pub(crate) fn new(logical: &Path, protected: Vec<PathBuf>) -> Result<Self> {
         let path = destination_path(&journal_path(logical))?;
@@ -625,5 +634,28 @@ mod tests {
             .contains("checkpoint lock"));
         drop(first);
         assert!(other.get(&key).unwrap().is_none());
+    }
+
+    #[test]
+    fn dropping_journal_releases_lock_before_returning_repeatedly() {
+        for _ in 0..200 {
+            let root = tempfile::tempdir().unwrap();
+            let source = root.path().join("input");
+            let logical = root.path().join("checkpoint");
+            fs::write(&source, b"original").unwrap();
+            let key = TransactionKey::new(
+                &source,
+                &source_signature_path(&source).unwrap(),
+                "apple-pair".to_owned(),
+                root.path(),
+            )
+            .unwrap();
+            let first = BatchJournal::new(&logical, vec![source.clone()]).unwrap();
+            assert!(first.get(&key).unwrap().is_none());
+            let other = BatchJournal::new(&logical, vec![source]).unwrap();
+            assert!(other.get(&key).is_err());
+            drop(first);
+            assert!(other.get(&key).unwrap().is_none());
+        }
     }
 }
