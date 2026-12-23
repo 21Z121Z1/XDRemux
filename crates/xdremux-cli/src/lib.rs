@@ -3,6 +3,7 @@
 mod categorize;
 mod hdr_look;
 mod i18n;
+mod live_style_bench;
 mod models;
 mod reconstruct_styles;
 mod validate;
@@ -108,6 +109,8 @@ enum DevCommand {
     Validate(validate::ValidateArgs),
     /// Reconstruct relative scene HDR using a photo's embedded Photographic Styles resources (macOS).
     ReconstructStyles(reconstruct_styles::ReconstructStylesArgs),
+    /// Strip, splice, or inspect Live Photo Photographic Styles resources for paired benchmarks.
+    LiveStyleBench(live_style_bench::LiveStyleBenchArgs),
 }
 
 #[derive(Debug)]
@@ -164,6 +167,36 @@ fn parse_portrait_aperture(raw: &str) -> Result<f64, String> {
         .map_err(|e| format!("invalid --portrait-aperture '{raw}': {e}"))?;
     if !value.is_finite() || !(1.0..=32.0).contains(&value) {
         return Err("--portrait-aperture must be finite and between 1.0 and 32.0".to_owned());
+    }
+    Ok(value)
+}
+
+fn parse_apply_style_cast(raw: &str) -> Result<xdremux_engine::AppleLiveStyleCast, String> {
+    xdremux_engine::AppleLiveStyleCast::parse(raw).map_err(|_| {
+        format!(
+            "unsupported --apply-style cast '{raw}'; expected one of: standard, amber, gold, rose-gold, neutral, cool-rose, vibrant, natural, luminous, dramatic, quiet, cozy, ethereal, muted-bw, stark-bw"
+        )
+    })
+}
+
+fn parse_style_bias(raw: &str) -> Result<f32, String> {
+    let value: f32 = raw
+        .trim()
+        .parse()
+        .map_err(|e| format!("invalid style parameter '{raw}': {e}"))?;
+    if !value.is_finite() || !(-1.0..=1.0).contains(&value) {
+        return Err("style tone/color must be finite and within [-1.0, 1.0]".to_owned());
+    }
+    Ok(value)
+}
+
+fn parse_style_intensity(raw: &str) -> Result<f32, String> {
+    let value: f32 = raw
+        .trim()
+        .parse()
+        .map_err(|e| format!("invalid --style-intensity '{raw}': {e}"))?;
+    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+        return Err("--style-intensity must be finite and within [0.0, 1.0]".to_owned());
     }
     Ok(value)
 }
@@ -355,6 +388,18 @@ struct ConvertArgs {
     /// Simulated Portrait aperture f-number in [1.0, 32.0] for portable Portrait conversion.
     #[arg(long, value_name = "F", value_parser = parse_portrait_aperture)]
     portrait_aperture: Option<f64>,
+    /// Experimental Mode B for one Motion Photo. Re-encode primary video and attach Key 1 and StyleDeltaMap.
+    #[arg(long, value_name = "CAST", value_parser = parse_apply_style_cast)]
+    apply_style: Option<xdremux_engine::AppleLiveStyleCast>,
+    /// Opt-in Mode B Live Photo Photographic Style tone bias in [-1.0, 1.0] (default: 0.0).
+    #[arg(long, allow_hyphen_values = true, value_name = "TONE", value_parser = parse_style_bias)]
+    style_tone: Option<f32>,
+    /// Opt-in Mode B Live Photo Photographic Style color bias in [-1.0, 1.0] (default: 0.0).
+    #[arg(long, allow_hyphen_values = true, value_name = "COLOR", value_parser = parse_style_bias)]
+    style_color: Option<f32>,
+    /// Opt-in Mode B Live Photo Photographic Style intensity in [0.0, 1.0] (default: 1.0).
+    #[arg(long, value_name = "INTENSITY", value_parser = parse_style_intensity)]
+    style_intensity: Option<f32>,
     /// Override recorded/automatically estimated Cinematic 35mm-equivalent focal length.
     #[arg(long, value_name = "MM")]
     focal_length_35mm: Option<f32>,
@@ -385,6 +430,24 @@ struct ConvertArgs {
 }
 
 impl ConvertArgs {
+    fn live_apply_style_params(&self) -> Option<xdremux_engine::AppleLiveStyleApplyParams> {
+        if self.apply_style.is_none()
+            && self.style_tone.is_none()
+            && self.style_color.is_none()
+            && self.style_intensity.is_none()
+        {
+            return None;
+        }
+        Some(xdremux_engine::AppleLiveStyleApplyParams {
+            cast: self
+                .apply_style
+                .unwrap_or(xdremux_engine::AppleLiveStyleCast::Standard),
+            tone: self.style_tone.unwrap_or(0.0),
+            color: self.style_color.unwrap_or(0.0),
+            intensity: self.style_intensity.unwrap_or(1.0),
+        })
+    }
+
     fn cinematic_options(&self) -> xdremux_runtime::CinematicEnvelopeOptions {
         xdremux_runtime::CinematicEnvelopeOptions {
             focal_length: self.focal_length_35mm.map_or(
@@ -1754,7 +1817,25 @@ fn run_single_convert(
         };
     }
 
-    let asset = match probe_bytes(&source) {
+    let probed = probe_bytes(&source);
+    if arguments.live_apply_style_params().is_some()
+        && !matches!(probed, Ok(SourceAsset::MotionPhoto { .. }))
+    {
+        return report_single_failure(
+            language,
+            arguments.json,
+            &input,
+            output.as_deref(),
+            message!(
+                language,
+                "active Live Photo Styles require a Motion Photo",
+                "主动应用实况照片风格需要动态照片输入"
+            ),
+            stdout,
+            stderr,
+        );
+    }
+    let asset = match probed {
         Ok(value) => value,
         Err(error) => {
             if apple.portrait && !apple.portrait_oppo {
@@ -1984,40 +2065,77 @@ fn run_single_convert(
             let output = output
                 .unwrap_or_else(|| default_motion_photo_output(&input, request.live_photo_output));
             let converted = if apple.styles {
-                #[cfg(target_os = "macos")]
-                {
-                    match resolve_apple_adapter_executable() {
-                        Ok(adapter) => runtime.convert_apple_live_styles_file(
-                            &adapter, &source, &input, &output, request,
-                        ),
+                let apply_style = arguments.live_apply_style_params();
+                if arguments.inference_backend == InferenceBackendPreference::Portable {
+                    match PortableInferConfig::discover(
+                        arguments.models_dir.as_deref(),
+                        arguments.model_profile,
+                        arguments.allow_research_models,
+                    ) {
+                        Ok(infer) => {
+                            let options = PortableStylesOptions { infer };
+                            runtime.convert_portable_live_styles_file(
+                                &source,
+                                &input,
+                                &output,
+                                request,
+                                &options,
+                                apply_style,
+                            )
+                        }
                         Err(error) => {
                             return report_single_failure(
                                 language,
                                 arguments.json,
                                 &input,
                                 Some(&output),
-                                error,
+                                error.to_string(),
                                 stdout,
                                 stderr,
                             );
                         }
                     }
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    return report_single_failure(
-                        language,
-                        arguments.json,
-                        &input,
-                        Some(&output),
-                        message!(
+                } else {
+                    #[cfg(target_os = "macos")]
+                    {
+                        match resolve_apple_adapter_executable() {
+                            Ok(adapter) => runtime.convert_apple_live_styles_file_with_style(
+                                &adapter,
+                                &source,
+                                &input,
+                                &output,
+                                request,
+                                apply_style,
+                            ),
+                            Err(error) => {
+                                return report_single_failure(
+                                    language,
+                                    arguments.json,
+                                    &input,
+                                    Some(&output),
+                                    error,
+                                    stdout,
+                                    stderr,
+                                );
+                            }
+                        }
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        return report_single_failure(
                             language,
-                            "Live Photo Styles requires the Apple adapter",
-                            "实况风格需要 Apple 适配器"
-                        ),
-                        stdout,
-                        stderr,
-                    );
+                            arguments.json,
+                            &input,
+                            Some(&output),
+                            message!(
+                                language,
+                                "Live Photo Styles requires the Apple adapter on macOS or --inference-backend portable",
+                                "实况风格需要 macOS Apple 适配器或显式指定 --inference-backend portable"
+                            ),
+                            stdout,
+                            stderr,
+                        );
+                    }
                 }
             } else {
                 runtime.convert_motion_photo_file_with_request(&source, &input, &output, request)
@@ -2740,6 +2858,10 @@ fn run_multi_in_place(
                 allow_research_models: arguments.allow_research_models,
                 focus_point: arguments.focus_point,
                 portrait_aperture: arguments.portrait_aperture,
+                apply_style: arguments.apply_style,
+                style_tone: arguments.style_tone,
+                style_color: arguments.style_color,
+                style_intensity: arguments.style_intensity,
                 focal_length_35mm: arguments.focal_length_35mm,
                 aperture: arguments.aperture,
                 jobs: arguments.jobs,
@@ -3121,6 +3243,18 @@ fn run_convert(
         );
         return CliOutcome::Usage;
     }
+    if arguments.live_apply_style_params().is_some() && !apple.styles {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(
+                language,
+                "error: --apply-style, --style-tone, --style-color, and --style-intensity require --apple styles",
+                "错误：--apply-style、--style-tone、--style-color 和 --style-intensity 需要配合 --apple styles 使用"
+            )
+        );
+        return CliOutcome::Usage;
+    }
     if (arguments.focal_length_35mm.is_some() || arguments.aperture.is_some()) && !apple.cinematic {
         let _ = writeln!(
             stderr,
@@ -3206,6 +3340,26 @@ fn run_convert(
             .map(|meta| meta.is_file())
             .unwrap_or(false);
 
+    if arguments.live_apply_style_params().is_some()
+        && (!single_file_root
+            || arguments.in_place
+            || arguments.resume
+            || arguments.categorize
+            || arguments
+                .output
+                .as_deref()
+                .is_some_and(is_output_directory_hint)
+            || is_dng_input(&arguments.inputs[0]))
+    {
+        let _ = writeln!(
+            stderr,
+            "{}",
+            message!(language,
+            "error: active Live Photo Styles require one Motion Photo and a new pair or PVT output",
+            "错误：主动应用实况照片风格需要单个动态照片输入和新的配对或 PVT 输出")
+        );
+        return CliOutcome::Usage;
+    }
     if (apple.cinematic || apple.portrait_oppo)
         && arguments.inference_backend == InferenceBackendPreference::Portable
         && (!single_file_root
@@ -3364,6 +3518,7 @@ where
         DevCommand::ReconstructStyles(arguments) => {
             reconstruct_styles::run(arguments, stdout, stderr)
         }
+        DevCommand::LiveStyleBench(arguments) => live_style_bench::run(arguments, stdout, stderr),
     };
     outcome.exit_code()
 }
@@ -3820,5 +3975,73 @@ mod tests {
             panic!("expected convert");
         };
         assert!(!apple_args.uses_portable_dng_texture());
+    }
+
+    #[test]
+    fn active_styles_never_silently_falls_back_to_batch_or_still() {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("still.jpg");
+        std::fs::write(&input, b"protected").unwrap();
+        let output = temp.path().join("new.heic");
+        for path in [temp.path(), input.as_path()] {
+            let mut err = Vec::new();
+            let status = run_from(
+                [
+                    "convert",
+                    path.to_str().unwrap(),
+                    "--apple",
+                    "styles",
+                    "--apply-style",
+                    "amber",
+                    "-o",
+                    output.to_str().unwrap(),
+                ],
+                &mut Vec::new(),
+                &mut err,
+            );
+            assert_ne!(status, 0);
+            assert!(String::from_utf8_lossy(&err).contains("Motion Photo"));
+            assert!(!output.exists());
+            assert_eq!(std::fs::read(&input).unwrap(), b"protected");
+        }
+    }
+
+    #[test]
+    fn convert_parses_mode_b_apply_style_flags_and_enforces_apple_styles_gate() {
+        let cli = parse(&[
+            "convert",
+            "motion.jpg",
+            "--apple",
+            "styles",
+            "--apply-style",
+            "amber",
+            "--style-tone",
+            "-0.25",
+            "--style-color",
+            "0.35",
+            "--style-intensity",
+            "0.85",
+        ]);
+        let RootCommand::Convert(args) = cli.command else {
+            panic!("expected convert");
+        };
+        let params = args
+            .live_apply_style_params()
+            .expect("Mode B params should be present");
+        assert_eq!(params.cast, xdremux_engine::AppleLiveStyleCast::Amber);
+        assert!((params.tone - (-0.25)).abs() < 1e-6);
+        assert!((params.color - 0.35).abs() < 1e-6);
+        assert!((params.intensity - 0.85).abs() < 1e-6);
+
+        // Reject Mode B flags without --apple styles.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_from(
+            ["convert", "motion.jpg", "--apply-style", "gold"],
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 2);
+        assert!(String::from_utf8_lossy(&err).contains("--apple styles"));
     }
 }

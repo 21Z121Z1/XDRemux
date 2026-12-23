@@ -212,7 +212,6 @@ struct WireStagedFile {
 #[derive(Debug, Deserialize)]
 struct WireFace {
     bbox_xywh: [f64; 4],
-    #[allow(dead_code)]
     confidence: f64,
     pose_deg: [f64; 3],
     landmarks_76: Vec<[f64; 2]>,
@@ -773,6 +772,12 @@ fn convert_wire_face(face: &WireFace) -> Result<TextureFaceObservation> {
             "detected face ROI is invalid",
         ));
     }
+    if !face.confidence.is_finite() || !(0.0..=1.0).contains(&face.confidence) {
+        return Err(RuntimeError::new(
+            "portable inference face",
+            "detected face confidence is non-finite or outside [0, 1]",
+        ));
+    }
     let pose = TextureFacePoseDegrees {
         pitch: face.pose_deg[0],
         yaw: face.pose_deg[1],
@@ -796,6 +801,7 @@ fn convert_wire_face(face: &WireFace) -> Result<TextureFaceObservation> {
     }
     Ok(TextureFaceObservation {
         face_roi: roi.clamped_unit(),
+        confidence: face.confidence,
         pose,
         landmarks_76: lm,
     })
@@ -902,5 +908,55 @@ for line in sys.stdin:
         });
         let err3 = client3.capabilities().unwrap_err();
         assert!(err3.to_string().contains("timed out"), "{err3}");
+    }
+
+    fn styles_face_helper(dir: &Path, name: &str, confidence: &str) -> PortableInferClient {
+        let body = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    json.loads(line)
+    face = {{"bbox_xywh": [0.2, 0.3, 0.25, 0.3], "confidence": {confidence},
+             "pose_deg": [2.0, -4.0, 1.0], "landmarks_76": [[0.3, 0.4]] * 76}}
+    print(json.dumps({{
+        "schema_version": 1, "ok": True,
+        "styles_and_texture": {{
+            "manifest_sha256": "0"*64, "execution_provider": "CPU",
+            "masks": {{}}, "person_instances": {{}}, "faces": [face],
+            "hands": [], "scene_logits": None
+        }}
+    }}), flush=True)
+"#
+        );
+        let executable = write_fake_helper(dir, name, &body);
+        PortableInferClient::new(PortableInferConfig {
+            executable,
+            models_dir: dir.to_path_buf(),
+            profile: PortableModelProfile::Standard,
+            allow_research_models: false,
+            timeout: Duration::from_secs(5),
+        })
+    }
+
+    #[test]
+    fn styles_face_observation_keeps_detector_confidence_and_rejects_out_of_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let stage = dir.path().join("stage");
+        fs::create_dir(&stage).unwrap();
+        let rgb = dir.path().join("in.rgb");
+        fs::write(&rgb, vec![128_u8; 4 * 4 * 3]).unwrap();
+
+        let observed = styles_face_helper(dir.path(), "face-037.py", "0.37")
+            .infer_styles_and_texture(&rgb, 4, 4, &stage)
+            .unwrap();
+        assert_eq!(observed.faces.len(), 1);
+        assert_eq!(observed.faces[0].confidence, 0.37);
+
+        for (name, value) in [("face-over.py", "1.5"), ("face-negative.py", "-0.1")] {
+            let err = styles_face_helper(dir.path(), name, value)
+                .infer_styles_and_texture(&rgb, 4, 4, &stage)
+                .unwrap_err();
+            assert!(err.to_string().contains("confidence"), "{err}");
+        }
     }
 }

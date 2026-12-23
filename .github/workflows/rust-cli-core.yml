@@ -151,47 +151,58 @@ jobs:
           brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
 
-      - name: Configure the vcpkg binary cache
-        if: runner.os == 'Windows'
-        id: vcpkg-cache
-        shell: pwsh
-        run: |
-          $cache = Join-Path $env:RUNNER_TEMP xdremux-vcpkg-archives
-          New-Item -ItemType Directory -Force -Path $cache | Out-Null
-          $baseline = Join-Path $env:VCPKG_INSTALLATION_ROOT 'versions\baseline.json'
-          if (-not (Test-Path -LiteralPath $baseline)) { return }
-          $ports = (Get-FileHash -Algorithm SHA256 -LiteralPath $baseline).Hash
-          "VCPKG_BINARY_SOURCES=clear;files,$cache,readwrite" >> $env:GITHUB_ENV
-          "XDREMUX_VCPKG_PORTS=$ports" >> $env:GITHUB_ENV
-          "ports=$ports" >> $env:GITHUB_OUTPUT
-          "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
-
-      - name: Restore vcpkg dependency archives
-        if: runner.os == 'Windows' && steps.vcpkg-cache.outputs.ports != ''
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/xdremux-vcpkg-archives
-          key: v1-vcpkg-libheif-hevc-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-md-${{ steps.vcpkg-cache.outputs.image }}-${{ steps.vcpkg-cache.outputs.ports }}
-          # vcpkg validates each archive against its own dependency ABI hash.
-          restore-keys: v1-vcpkg-libheif-hevc-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-md-
-
-      - name: Install libheif + HEVC on Windows
+      - name: Build the Windows package codec provider for Main10 tests
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $triplet = "x64-windows-static-md"
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "libheif[hevc]:$triplet"
+          . ./scripts/distribution/setup-msvc.ps1
+          python scripts/distribution/windows.py build-native --arch x86_64 --work "$env:RUNNER_TEMP\xdremux-native"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "VCPKG_DEFAULT_TRIPLET=$triplet" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "$env:VCPKG_INSTALLATION_ROOT\installed\$triplet\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
+          "$env:RUNNER_TEMP\xdremux-native\prefix\bin" >> $env:GITHUB_PATH
+          Get-FileHash "$env:RUNNER_TEMP\xdremux-native\prefix\bin\*.dll" | Format-List
+          Select-String -Path "$env:RUNNER_TEMP\xdremux-native\build\x265-8\CMakeCache.txt" -Pattern '^LINKED_'
+          Select-String -Path "$env:RUNNER_TEMP\xdremux-native\build\libheif\CMakeCache.txt" -Pattern '^X265_LIBRARY'
+          $nativeLib = ("$env:RUNNER_TEMP\xdremux-native\prefix\lib") -replace '\\', '/'
+          $cargoConfig = "$env:RUNNER_TEMP\heif-links.toml"
+          @(
+            '[target.x86_64-pc-windows-msvc.heif]'
+            "rustc-link-search = [`"native=$nativeLib`"]"
+            'rustc-link-lib = ["heif"]'
+          ) | Set-Content -Path $cargoConfig -Encoding utf8
+          New-Item -ItemType Directory -Force .cargo | Out-Null
+          Copy-Item $cargoConfig .cargo/config.toml
       - uses: ./.github/actions/setup-rust-ci
+        if: runner.os != 'Windows'
         with:
           cache-group: system-hevc-debug
+      - uses: ./.github/actions/setup-rust-ci
+        if: runner.os == 'Windows'
+        with:
+          cache-group: pinned-hevc-debug
+          native-provider: pinned
+          native-manifest: ${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/windows.py', 'scripts/distribution/common.py', 'scripts/distribution/setup-msvc.ps1') }}
 
       - name: Build canonical Rust CLI and portable inference helper
         run: cargo build --locked -p xdremux-cli -p xdremux-infer
+
+      - name: Verify Windows codec imports and 10-bit HEVC output
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from scripts.distribution.windows import inspect_pe, matches_library_group, sha256
+
+          provider = Path(os.environ["RUNNER_TEMP"]) / "xdremux-native/prefix/bin"
+          binary = Path("target/debug/xdremux.exe")
+          for group in (("heif",), ("libx265", "x265")):
+              imported, = [name for name in inspect_pe(binary)["imports"] if matches_library_group(name, group)]
+              dependency = provider / imported
+              print(f"{binary.name} imports {dependency} sha256={sha256(dependency)}")
+              binary = dependency
+          PY
+          cargo test --locked -p xdremux-codec portable::main10::tests
 
       - name: Test portable Rust CLI and inference semantics
         run: cargo test --locked -p xdremux-classification -p xdremux-engine -p xdremux-source -p xdremux-infer -p xdremux-runtime -p xdremux-cli
@@ -314,39 +325,13 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Install build tools and check cross-platform packaging contracts
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
-            choco install -y --no-progress ninja
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
-            choco install -y --no-progress nasm
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          foreach ($dir in @("C:\Program Files\NASM", "C:\ProgramData\chocolatey\bin")) {
-            if (Test-Path -LiteralPath $dir) {
-              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-              $env:PATH = "$dir;$env:PATH"
-            }
-          }
-          python -m unittest tests.test_cross_platform_distribution -v
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check cross-platform packaging contracts
+        run: python -m unittest tests.test_cross_platform_distribution -v
       - name: Build checksum-pinned native dependencies with MSVC
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vsPath) { throw "Visual Studio C++ x64 build tools not found" }
-          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
-          cmd /c "`"$vcvars`" && set" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') {
-              [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process')
-            }
-          }
+          . ./scripts/distribution/setup-msvc.ps1
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\distribution-artifacts\evidence" | Out-Null
           python scripts/distribution/windows.py build-native --arch x86_64 `
             --work "$env:RUNNER_TEMP\xdremux-native" 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\distribution-artifacts\evidence\native-build.log"

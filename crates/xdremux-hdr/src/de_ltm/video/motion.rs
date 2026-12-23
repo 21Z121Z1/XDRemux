@@ -1,5 +1,5 @@
 //! Global similarity registration of the coded luma canvas.
-use super::super::{invalid, sample_bilinear, Result};
+use super::super::{invalid, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GlobalMotion {
@@ -122,6 +122,17 @@ fn detail(image: &[[f32; 1]], shape: (usize, usize)) -> Vec<[f32; 1]> {
         .collect()
 }
 
+// The score skips the outer two pixels, so all four taps are in bounds.
+#[inline]
+fn sample_interior_luma(pixels: &[[f32; 1]], width: usize, x: f64, y: f64) -> f32 {
+    let (x0, y0) = (x as usize, y as usize);
+    let (wx, wy) = ((x - x0 as f64) as f32, (y - y0 as f64) as f32);
+    let i = y0 * width + x0;
+    let top = pixels[i][0] * (1. - wx) + pixels[i + 1][0] * wx;
+    let bottom = pixels[i + width][0] * (1. - wx) + pixels[i + width + 1][0] * wx;
+    top * (1. - wy) + bottom * wy
+}
+
 /// Estimate the transform that samples `source` at each `target` coordinate.
 /// Correlation is measured on locally normalized log-luma detail. A bounded
 /// coarse search supplies translations before subpixel scale/rotation fitting.
@@ -156,7 +167,7 @@ pub fn register_video_luma(
                 if px < 2. || px > (width - 3) as f64 || py < 2. || py > (height - 3) as f64 {
                     continue;
                 }
-                let a = f64::from(sample_bilinear(&source, shape, px, py)[0]);
+                let a = f64::from(sample_interior_luma(&source, width, px, py));
                 let b = f64::from(target[y * width + x][0]);
                 ab += a * b;
                 aa += a * a;
@@ -221,6 +232,23 @@ pub fn register_video_luma(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interior_sampler_matches_generic_bilinear_bit_for_bit() {
+        let shape = (32, 37);
+        let raster: Vec<_> = (0..shape.0 * shape.1)
+            .map(|i| [((i * 17 % 37) as f32 - 17.) / 13.])
+            .collect();
+        for y in [2., 2.5, 13.37, 33.8, 34.] {
+            for x in [2., 2.01, 9.73, 28.9, 29.] {
+                let generic = super::super::super::sample_bilinear(&raster, shape, x, y)[0];
+                assert_eq!(
+                    sample_interior_luma(&raster, shape.0, x, y).to_bits(),
+                    generic.to_bits()
+                );
+            }
+        }
+    }
 
     #[test]
     fn recovers_subpixel_global_translation_and_composes_in_reverse() {
