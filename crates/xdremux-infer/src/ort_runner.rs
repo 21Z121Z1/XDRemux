@@ -146,6 +146,10 @@ impl OrtRunner {
         self.env.is_some()
     }
 
+    pub fn unavailability_reason(&self) -> Option<String> {
+        self.require_env().err()
+    }
+
     pub fn execution_provider(&self) -> &str {
         &self.execution_provider
     }

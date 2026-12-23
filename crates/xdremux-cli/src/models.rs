@@ -241,10 +241,15 @@ fn run_verify(
                     )
                 );
             }
+            let valid = caps.onnxruntime_available;
+            let ort_error = format!(
+                "ONNX Runtime dynamic library is unavailable (execution_provider={}); set ORT_DYLIB_PATH or install libonnxruntime next to xdremux-infer",
+                caps.execution_provider
+            );
             if query.json {
-                let out = json!({
+                let mut out = json!({
                     "command": "models-verify",
-                    "valid": true,
+                    "valid": valid,
                     "models_dir": config.models_dir.to_string_lossy(),
                     "profile": caps.profile,
                     "manifest_sha256": caps.manifest_sha256,
@@ -253,13 +258,16 @@ fn run_verify(
                     "available_roles": caps.available_roles,
                     "research_models_enabled": caps.research_models_enabled,
                 });
+                if !valid {
+                    out["error"] = Value::String(ort_error.clone());
+                }
                 if serde_json::to_writer_pretty(&mut *stdout, &out)
                     .and_then(|()| writeln!(stdout).map_err(serde_json::Error::io))
                     .is_err()
                 {
                     return CliOutcome::Failure;
                 }
-            } else {
+            } else if valid {
                 let _ = writeln!(
                     stdout,
                     "{}",
@@ -274,6 +282,18 @@ fn run_verify(
                 );
                 let _ = writeln!(stdout, "manifest-sha256: {}", caps.manifest_sha256);
                 let _ = writeln!(stdout, "roles: {}", caps.available_roles.join(", "));
+            }
+            if !valid {
+                let _ = writeln!(
+                    stderr,
+                    "{}",
+                    message!(
+                        language,
+                        "error: {ort_error}",
+                        "错误：ONNX Runtime 动态库不可用（可使用 ORT_DYLIB_PATH 或将 libonnxruntime 放到 xdremux-infer 同级目录）"
+                    )
+                );
+                return CliOutcome::Failure;
             }
             CliOutcome::Success
         }

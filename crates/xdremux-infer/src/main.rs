@@ -164,6 +164,10 @@ fn run_persistent_json_lines() -> ExitCode {
     }
 }
 
+fn model_audit_verified(all_roles_ok: bool, ort_available: bool) -> bool {
+    all_roles_ok && ort_available
+}
+
 fn run_verify_models(args: &[String]) -> ExitCode {
     let mut models_dir: Option<PathBuf> = None;
     let mut profile = "standard".to_owned();
@@ -207,22 +211,30 @@ fn run_verify_models(args: &[String]) -> ExitCode {
     match audit_profile(&dir, &profile, allow_research) {
         Ok((manifest_sha256, roles)) => {
             let all_ok = roles.iter().all(|r| r.verified);
-            let report = serde_json::json!({
+            let ort_available = runner.is_available();
+            let verified = model_audit_verified(all_ok, ort_available);
+            let mut report = serde_json::json!({
                 "schema_version": INFER_PROTOCOL_SCHEMA_VERSION,
                 "profile": profile,
                 "manifest_sha256": manifest_sha256,
-                "onnxruntime_available": runner.is_available(),
+                "onnxruntime_available": ort_available,
                 "execution_provider": runner.execution_provider(),
-                "verified": all_ok,
+                "verified": verified,
                 "roles": roles,
             });
+            if let Some(reason) = runner.unavailability_reason() {
+                report["onnxruntime_error"] = serde_json::Value::String(reason);
+            }
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report).unwrap_or_default()
             );
-            if all_ok {
+            if verified {
                 ExitCode::SUCCESS
             } else {
+                eprintln!(
+                    "model verification failed: roles_ok={all_ok}, onnxruntime_available={ort_available}"
+                );
                 ExitCode::FAILURE
             }
         }
@@ -256,5 +268,18 @@ fn main() -> ExitCode {
             eprintln!("  xdremux-infer verify-models --models-dir <DIR> [--profile standard|high-quality] [--allow-research-models]");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_audit_verified;
+
+    #[test]
+    fn model_audit_requires_both_matching_hashes_and_onnxruntime() {
+        assert!(model_audit_verified(true, true));
+        assert!(!model_audit_verified(true, false));
+        assert!(!model_audit_verified(false, true));
+        assert!(!model_audit_verified(false, false));
     }
 }
