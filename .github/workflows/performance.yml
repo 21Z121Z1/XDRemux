@@ -2,22 +2,8 @@ name: XDRemux Rust Performance and Design
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "crates/*/Cargo.toml"
-      - "crates/*/src/**"
-      - "crates/xdremux-codec/**"
-      - "crates/xdremux-container/**"
-      - "crates/xdremux-hdr/**"
-      - "crates/xdremux-heif/**"
-      - "crates/xdremux-motion-photo/**"
-      - "crates/xdremux-runtime/**"
-      - "Sources/XDRemuxAppleAdapter/**"
-      - "Sources/XDTextureNative/**"
-      - "Package.swift"
-      - "fixtures/proxdr/**"
-      - "fixtures/motion-photo/**"
       - "benchmarks/macos26-arm64-product-baseline.json"
       - "benchmarks/macos27-arm64-product-baseline.json"
       - "tests/test_performance_design.py"
@@ -33,8 +19,6 @@ on:
       - "crates/xdremux-cli/examples/performance_numeric.rs"
       - "crates/xdremux-cli/examples/performance_measure.rs"
       - "crates/xdremux-cli/examples/performance_support/**"
-      - ".github/actions/setup-rust-ci/**"
-      - "scripts/ci/rust/**"
       - ".github/workflows/performance.yml"
       - "!**/*.md"
   push:
@@ -67,6 +51,8 @@ on:
       - "scripts/ci/rust/**"
       - ".github/workflows/performance.yml"
       - "!**/*.md"
+  schedule:
+    - cron: "17 7 * * 1"
   workflow_dispatch:
     inputs:
       comparison_base:
@@ -90,6 +76,7 @@ concurrency:
 
 jobs:
   rust-performance:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: xcode-27
     timeout-minutes: 120
     steps:

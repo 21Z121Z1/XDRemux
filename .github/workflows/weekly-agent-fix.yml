@@ -1,0 +1,49 @@
+name: Weekly agent repair (opt-in)
+
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: weekly-agent-fix
+  cancel-in-progress: false
+
+jobs:
+  weekly-repair:
+    if: vars.ENABLE_WEEKLY_AGENT == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux portable media dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libheif-dev libheif-plugin-x265 libheif-plugin-libde265 ffmpeg
+
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          cache-group: system-hevc-debug
+          components: rustfmt, clippy
+          save-cache: false
+
+      - name: Attempt bounded draft repair for failed main run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AGENT_API_BASE_URL: ${{ secrets.AGENT_API_BASE_URL }}
+          AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+          AGENT_MODEL: ${{ secrets.AGENT_MODEL }}
+        run: python3 scripts/ci/weekly_agent_fix.py

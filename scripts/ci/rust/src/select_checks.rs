@@ -16,6 +16,20 @@ const RESEARCH_JOBS: [&str; 8] = [
     "pvt-native-import",
 ];
 
+const PACKAGING_FILES: [&[u8]; 6] = [
+    b"Cargo.toml",
+    b"Cargo.lock",
+    b"Package.swift",
+    b"tests/test_macos_distribution.py",
+    b"tests/test_cross_platform_distribution.py",
+    b".github/workflows/rust-cli-core.yml",
+];
+const PACKAGING_PREFIXES: [&[u8]; 2] =
+    [b"scripts/distribution/", b".github/actions/setup-rust-ci/"];
+const NATIVE_EXACT_FILES: [&[u8]; 3] = [b"Package.swift", b"Cargo.toml", b"Cargo.lock"];
+const NATIVE_PREFIXES: [&[u8]; 4] = [b"Sources/", b"scripts/apple/", b".github/", b"scripts/ci/"];
+const NATIVE_BASENAME_PREFIXES: [&[u8]; 3] = [b"apple_", b"live_styles", b"style_reconstruction"];
+
 #[derive(Debug)]
 enum Error {
     Input(String),
@@ -26,18 +40,32 @@ struct Request {
     base: String,
     head: String,
     manual: bool,
+    push: bool,
+    draft: bool,
     research_job: Option<String>,
+}
+
+fn parse_bool(value: &str) -> Result<bool, Error> {
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(Error::Input(format!(
+            "expected true or false for --draft, got {value}"
+        ))),
+    }
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Request, Error> {
     let mut args = args.into_iter();
-    let (mut base, mut head, mut event, mut research_job) = (None, None, None, None);
+    let (mut base, mut head, mut event, mut research_job, mut draft) =
+        (None, None, None, None, None);
     while let Some(option) = args.next() {
         let slot = match option.as_str() {
             "--base" => &mut base,
             "--head" => &mut head,
             "--event" => &mut event,
             "--research-job" => &mut research_job,
+            "--draft" => &mut draft,
             _ => return Err(Error::Input(format!("unexpected option {option}"))),
         };
         *slot = Some(
@@ -49,11 +77,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Request, Error> 
         value.ok_or_else(|| Error::Input(format!("{name} is required")))
     };
     let event = required("--event", event)?;
-    let manual = match event.as_str() {
-        "workflow_dispatch" => true,
-        "pull_request" | "push" => false,
+    let (manual, push) = match event.as_str() {
+        "workflow_dispatch" | "schedule" => (true, false),
+        "push" => (false, true),
+        "pull_request" => (false, false),
         _ => return Err(Error::Input(format!("unsupported event {event}"))),
     };
+    let draft = draft
+        .as_deref()
+        .map(parse_bool)
+        .transpose()?
+        .unwrap_or(false);
     let research_job = research_job.filter(|job| !job.is_empty());
     if let Some(job) = &research_job {
         if !manual {
@@ -69,6 +103,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Request, Error> 
         base: required("--base", base)?,
         head: required("--head", head)?,
         manual,
+        push,
+        draft,
         research_job: research_job.filter(|job| job != "all"),
     })
 }
@@ -78,84 +114,93 @@ fn git(directory: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
         .current_dir(directory)
         .args(args)
         .output()
-        .map_err(|error| Error::Operation(format!("cannot run Git: {error}")))?;
+        .map_err(|error| Error::Operation(format!("git failed to start: {error}")))?;
     if !output.status.success() {
-        let diagnostics = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Operation(format!(
-            "git {} failed: {}",
-            args.join(" "),
-            diagnostics.trim()
-        )));
+        let message = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::Operation(message.trim().to_owned()));
     }
     Ok(output.stdout)
 }
 
 fn repository_root() -> Result<PathBuf, Error> {
-    let cwd = env::current_dir().map_err(|error| Error::Operation(error.to_string()))?;
-    let root = git(&cwd, &["rev-parse", "--show-toplevel"])?;
-    let root = root
-        .strip_suffix(b"\r\n")
-        .or_else(|| root.strip_suffix(b"\n"))
-        .unwrap_or(&root);
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        Ok(PathBuf::from(std::ffi::OsStr::from_bytes(root)))
-    }
-    #[cfg(not(unix))]
-    {
-        let root =
-            std::str::from_utf8(root).map_err(|error| Error::Operation(error.to_string()))?;
-        Ok(PathBuf::from(root))
-    }
+    let output = git(Path::new("."), &["rev-parse", "--show-toplevel"])?;
+    let text = std::str::from_utf8(&output)
+        .map_err(|_| Error::Operation("repository root is not valid UTF-8".into()))?;
+    Ok(PathBuf::from(text.trim_end_matches(['\r', '\n'])))
 }
 
-fn resolve_commit(repo: &Path, rev: &str) -> Result<String, Error> {
+fn resolve_commit(directory: &Path, revision: &str) -> Result<String, Error> {
+    if revision.is_empty() || revision.starts_with('-') {
+        return Err(Error::Input(format!("invalid revision: {revision}")));
+    }
     let output = git(
-        repo,
-        &[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{rev}^{{commit}}"),
-        ],
+        directory,
+        &["rev-parse", "--verify", &format!("{revision}^{{commit}}")],
     )?;
-    Ok(String::from_utf8_lossy(&output).trim().to_owned())
+    let text = std::str::from_utf8(&output)
+        .map_err(|_| Error::Operation("resolved commit is not valid UTF-8".into()))?;
+    Ok(text.trim().to_owned())
 }
 
 fn glob_matches(pattern: &[u8], path: &[u8]) -> bool {
     let (mut pattern_index, mut path_index) = (0, 0);
-    let mut star = None;
+    let mut star: Option<(usize, usize)> = None;
     while path_index < path.len() {
-        match pattern.get(pattern_index) {
-            Some(b'*') => {
+        if pattern_index < pattern.len() && pattern[pattern_index] == b'*' {
+            while pattern_index < pattern.len() && pattern[pattern_index] == b'*' {
                 pattern_index += 1;
-                star = Some((pattern_index, path_index));
             }
-            Some(byte) if *byte == path[path_index] => {
-                pattern_index += 1;
-                path_index += 1;
+            if pattern_index == pattern.len() {
+                return true;
             }
-            _ => {
-                let Some((resume_pattern, consumed_path)) = star else {
-                    return false;
-                };
-                pattern_index = resume_pattern;
-                path_index = consumed_path + 1;
-                star = Some((pattern_index, path_index));
-            }
+            star = Some((pattern_index, path_index));
+        } else if pattern_index < pattern.len() && pattern[pattern_index] == path[path_index] {
+            pattern_index += 1;
+            path_index += 1;
+        } else {
+            let Some((resume_pattern, consumed_path)) = star else {
+                return false;
+            };
+            pattern_index = resume_pattern;
+            path_index = consumed_path + 1;
+            star = Some((pattern_index, path_index));
         }
     }
     pattern[pattern_index..].iter().all(|byte| *byte == b'*')
 }
 
+fn is_apple_only_path(path: &[u8]) -> bool {
+    path == b"Package.swift" || path.starts_with(b"Sources/") || path.starts_with(b"scripts/apple/")
+}
+
+fn touches_packaging_or_deps(path: &[u8]) -> bool {
+    PACKAGING_FILES.contains(&path)
+        || PACKAGING_PREFIXES
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+}
+
+fn needs_native_product(path: &[u8]) -> bool {
+    if NATIVE_EXACT_FILES.contains(&path)
+        || NATIVE_PREFIXES
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+    {
+        return true;
+    }
+    let name = path.rsplit(|byte| *byte == b'/').next().unwrap_or(path);
+    NATIVE_BASENAME_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
 fn select(
     diff: &[u8],
     manual: bool,
+    push: bool,
+    draft: bool,
     research_job: Option<&str>,
 ) -> Result<Vec<(&'static str, &'static str)>, Error> {
-    // Git's NUL-delimited names can contain whitespace or non-UTF-8 bytes.
-    // The rules are ASCII and '*' matches across directory boundaries.
     let paths: Vec<_> = diff
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty() && !path.ends_with(b".md"))
@@ -197,30 +242,32 @@ fn select(
                 || (glob_matches(b"tests/test_pvt*.py", path)
                     && !path[b"tests/".len()..].contains(&b'/'))
         });
-    let product = manual || (!paths.is_empty() && !pvt_only);
-    // Only an exclusively Apple-side diff can narrow the portability matrix.
-    // Unknown files and either side of a cross-platform move retain all hosts.
-    let apple_only = !paths.is_empty()
-        && paths.iter().all(|path| {
-            *path == b"Package.swift"
-                || path.starts_with(b"Sources/")
-                || path.starts_with(b"scripts/apple/")
-        });
+    let has_code = !paths.is_empty() && !pvt_only;
+    let apple_only = !paths.is_empty() && paths.iter().all(|path| is_apple_only_path(path));
+    let touches_packaging = paths.iter().any(|path| touches_packaging_or_deps(path));
+    let needs_native = manual
+        || (has_code && !draft && (push || paths.iter().any(|path| needs_native_product(path))));
+    let (plan, runner) = if needs_native {
+        ("product", "xcode-27")
+    } else if pvt_only {
+        ("pvt", "ubuntu-latest")
+    } else if has_code {
+        ("portable", "ubuntu-latest")
+    } else {
+        ("documentation", "ubuntu-latest")
+    };
+    let product = plan == "product";
+    let packaging = manual || (has_code && !draft && (push || touches_packaging));
+    let portable = manual || (!draft && !apple_only && (push || touches_packaging));
+    let portable_ubuntu = !manual && !draft && !portable && !apple_only && product;
     let boolean = |value| if value { "true" } else { "false" };
     let mut outputs = vec![
-        ("runner", if product { "xcode-27" } else { "ubuntu-latest" }),
-        (
-            "plan",
-            if product {
-                "product"
-            } else if pvt_only {
-                "pvt"
-            } else {
-                "documentation"
-            },
-        ),
+        ("runner", runner),
+        ("plan", plan),
         ("product", boolean(product)),
-        ("portable", boolean(manual || !apple_only)),
+        ("portable", boolean(portable)),
+        ("portable_ubuntu", boolean(portable_ubuntu)),
+        ("packaging", boolean(packaging)),
     ];
     outputs.extend(
         RESEARCH_JOBS
@@ -230,8 +277,7 @@ fn select(
                 (
                     job,
                     boolean(research_job.map_or(
-                        // The PVT plan owns standalone replays without the training stack.
-                        manual || (matched && !(pvt_only && job == "portable-evidence")),
+                        manual || (!draft && matched && !(pvt_only && job == "portable-evidence")),
                         |requested| requested == job,
                     )),
                 )
@@ -260,7 +306,6 @@ fn run(request: Request) -> Result<(), Error> {
     };
     let merge = git(&repo, &["merge-base", &base, &head])?;
     let merge = String::from_utf8_lossy(&merge);
-    // Renames keep both the removed and added path visible to their owners.
     let diff = git(
         &repo,
         &[
@@ -274,7 +319,13 @@ fn run(request: Request) -> Result<(), Error> {
             "--",
         ],
     )?;
-    let outputs = select(&diff, request.manual, request.research_job.as_deref())?;
+    let outputs = select(
+        &diff,
+        request.manual,
+        request.push,
+        request.draft,
+        request.research_job.as_deref(),
+    )?;
     println!("base={base}");
     for (name, value) in outputs {
         println!("{name}={value}");
@@ -324,7 +375,7 @@ mod tests {
                 "true",
             ),
         ] {
-            let outputs = select(files, false, None).expect("rules must be valid");
+            let outputs = select(files, false, false, false, None).expect("rules must be valid");
             assert_eq!(outputs[1], ("plan", plan));
             assert!(outputs
                 .iter()
@@ -336,6 +387,37 @@ mod tests {
                         "false"
                     }));
         }
+    }
+
+    #[test]
+    fn draft_and_non_apple_prs_use_portable_plan_without_packaging() {
+        let portable_files = b"crates/xdremux-runtime/src/live_photo_package.rs\0";
+        let outputs = select(portable_files, false, false, false, None).unwrap();
+        assert_eq!(outputs[0], ("runner", "ubuntu-latest"));
+        assert_eq!(outputs[1], ("plan", "portable"));
+        assert_eq!(outputs[2], ("product", "false"));
+        assert_eq!(outputs[3], ("portable", "false"));
+        assert_eq!(outputs[4], ("portable_ubuntu", "false"));
+        assert_eq!(outputs[5], ("packaging", "false"));
+
+        let native_files = b"crates/xdremux-runtime/src/apple_live_styles.rs\0";
+        let draft = select(native_files, false, false, true, None).unwrap();
+        assert_eq!(draft[0], ("runner", "ubuntu-latest"));
+        assert_eq!(draft[1], ("plan", "portable"));
+        assert_eq!(draft[5], ("packaging", "false"));
+
+        let ready = select(native_files, false, false, false, None).unwrap();
+        assert_eq!(ready[0], ("runner", "xcode-27"));
+        assert_eq!(ready[1], ("plan", "product"));
+        assert_eq!(ready[3], ("portable", "false"));
+        assert_eq!(ready[4], ("portable_ubuntu", "true"));
+        assert_eq!(ready[5], ("packaging", "false"));
+
+        let push = select(portable_files, false, true, false, None).unwrap();
+        assert_eq!(push[0], ("runner", "xcode-27"));
+        assert_eq!(push[1], ("plan", "product"));
+        assert_eq!(push[3], ("portable", "true"));
+        assert_eq!(push[5], ("packaging", "true"));
     }
 
     #[test]
@@ -358,7 +440,14 @@ mod tests {
         let paths = b".github/workflows/research.yml\0";
         for job in RESEARCH_JOBS {
             let args = request("workflow_dispatch", job).unwrap();
-            let outputs = select(paths, args.manual, args.research_job.as_deref()).unwrap();
+            let outputs = select(
+                paths,
+                args.manual,
+                args.push,
+                args.draft,
+                args.research_job.as_deref(),
+            )
+            .unwrap();
             assert_eq!(
                 outputs
                     .iter()
@@ -368,11 +457,17 @@ mod tests {
             );
         }
         let all = request("workflow_dispatch", "all").unwrap();
-        assert!(select(paths, all.manual, all.research_job.as_deref())
-            .unwrap()
-            .iter()
-            .filter(|(name, _)| RESEARCH_JOBS.contains(name))
-            .all(|(_, value)| *value == "true"));
+        assert!(select(
+            paths,
+            all.manual,
+            all.push,
+            all.draft,
+            all.research_job.as_deref()
+        )
+        .unwrap()
+        .iter()
+        .filter(|(name, _)| RESEARCH_JOBS.contains(name))
+        .all(|(_, value)| *value == "true"));
         assert!(request("workflow_dispatch", "unknown-job").is_err());
         assert!(request("pull_request", "pvt-native-import").is_err());
     }
