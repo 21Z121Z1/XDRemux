@@ -4,16 +4,10 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use quick_xml::events::Event;
-use quick_xml::Reader;
-use xdremux_motion_photo::{AssetFormat, MotionPhoto};
+use xdremux_motion_photo::{pvt, AssetFormat, MotionPhoto};
 
 use crate::{Result, RuntimeError};
 
-const METADATA: &[u8] = br#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>PFVideoComplementMetadataVersionKey</key><string>1</string></dict></plist>
-"#;
 const MAX_METADATA_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug)]
@@ -180,7 +174,10 @@ pub(crate) fn publish_heif_members(
     let video = staging.path().join(members.video.file_name().unwrap());
     super::live_photo::write_synced_new(&image, still)?;
     super::live_photo::write_synced_new(&video, movie)?;
-    super::live_photo::write_synced_new(&staging.path().join("metadata.plist"), METADATA)?;
+    super::live_photo::write_synced_new(
+        &staging.path().join("metadata.plist"),
+        pvt::metadata_plist(),
+    )?;
     publish_staging(staging, output)?;
     Ok(members)
 }
@@ -190,91 +187,7 @@ fn invalid_package() -> RuntimeError {
 }
 
 fn validate_metadata(bytes: &[u8]) -> Result<()> {
-    // Deliberately bounded to the observed XML recipe, not a general Apple
-    // property-list implementation. No external entities are fetched.
-    let expected: [&[u8]; 10] = [
-        b"plist",
-        b"dict",
-        b"key",
-        b"PFVideoComplementMetadataVersionKey",
-        b"/key",
-        b"string",
-        b"1",
-        b"/string",
-        b"/dict",
-        b"/plist",
-    ];
-    let mut position = 0;
-    let mut declaration = false;
-    let mut doctype = false;
-    let mut reader = Reader::from_reader(bytes);
-    loop {
-        let token = match reader
-            .read_event()
-            .map_err(|error| RuntimeError::external("PVT metadata XML", error))?
-        {
-            Event::Start(value) => {
-                let name = value.name();
-                let attributes = value
-                    .attributes()
-                    .collect::<std::result::Result<Vec<_>, _>>()
-                    .map_err(|error| RuntimeError::external("PVT metadata XML", error))?;
-                if name.as_ref() == "plist" {
-                    if attributes.len() != 1
-                        || attributes[0].key.as_ref() != "version"
-                        || attributes[0].value.as_ref() != "1.0"
-                    {
-                        return Err(invalid_package());
-                    }
-                } else if !attributes.is_empty() {
-                    return Err(invalid_package());
-                }
-                if !matches!(position, 0 | 1 | 2 | 5) {
-                    return Err(invalid_package());
-                }
-                name.as_ref().as_bytes().to_vec()
-            }
-            Event::End(value) => {
-                if !matches!(position, 4 | 7 | 8 | 9) {
-                    return Err(invalid_package());
-                }
-                [b"/".as_slice(), value.name().as_ref().as_bytes()].concat()
-            }
-            Event::Text(value) => {
-                if value
-                    .as_ref()
-                    .as_bytes()
-                    .iter()
-                    .all(u8::is_ascii_whitespace)
-                {
-                    continue;
-                }
-                if !matches!(position, 3 | 6) {
-                    return Err(invalid_package());
-                }
-                value.as_ref().as_bytes().to_vec()
-            }
-            Event::Comment(_) => continue,
-            Event::Decl(_) if position == 0 && !declaration && !doctype => {
-                declaration = true;
-                continue;
-            }
-            Event::DocType(_) if position == 0 && !doctype => {
-                doctype = true;
-                continue;
-            }
-            Event::Eof => break,
-            _ => return Err(invalid_package()),
-        };
-        if expected.get(position).copied() != Some(token.as_slice()) {
-            return Err(invalid_package());
-        }
-        position += 1;
-    }
-    if position != expected.len() {
-        return Err(invalid_package());
-    }
-    Ok(())
+    pvt::validate_metadata(bytes).map_err(|error| RuntimeError::external("PVT validation", error))
 }
 
 pub(crate) fn read_members(package: &Path) -> Result<PackageMembers> {
@@ -374,8 +287,8 @@ mod tests {
 
     #[test]
     fn metadata_requires_the_observed_string_version_and_one_complete_document() {
-        validate_metadata(METADATA).unwrap();
-        let text = String::from_utf8(METADATA.to_vec()).unwrap();
+        validate_metadata(pvt::metadata_plist()).unwrap();
+        let text = String::from_utf8(pvt::metadata_plist().to_vec()).unwrap();
         for malformed in [
             text.replace("<string>1</string>", "<integer>1</integer>"),
             text.replace("<string>1</string>", "<true/>"),
@@ -405,7 +318,7 @@ mod tests {
         );
         fs::write(package.join("still.jpeg"), &still).unwrap();
         fs::write(package.join("different.mov"), &movie).unwrap();
-        fs::write(package.join("metadata.plist"), METADATA).unwrap();
+        fs::write(package.join("metadata.plist"), pvt::metadata_plist()).unwrap();
         let report = crate::validate_media_file(&package).unwrap();
         let crate::ValidationReport::LivePhoto(report) = report else {
             panic!("pair required");
@@ -443,7 +356,7 @@ mod tests {
         let image = package.join("capture.jpg");
         let video = package.join("capture.mov");
         fs::write(&image, &still).unwrap();
-        fs::write(package.join("metadata.plist"), METADATA).unwrap();
+        fs::write(package.join("metadata.plist"), pvt::metadata_plist()).unwrap();
         fs::write(&video, &other_movie).unwrap();
         assert!(crate::validate_media_file(&package).is_err());
         fs::write(&video, &movie[..movie.len() / 2]).unwrap();
