@@ -604,6 +604,82 @@ class StylesRevisionComparisonTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 compare(a, with_slack({"2": 0, "10": 2, "0": 1}, live_values={"0": 1, "1": 1, "2": 1, "10": 0}))
 
+    def test_styles_equivalence_ignores_tiff_pointer_offset_and_tag84_position_shifts(self):
+        base_values = {"0": 1, "1": 0}
+        live_bplist = plistlib.dumps(base_values, fmt=plistlib.FMT_BINARY, sort_keys=False)
+
+        def build(*, extra_ifd0_tags=(), pad_before=0, tag25_value=1, extra_values=None):
+            values = live_bplist if extra_values is None else extra_values
+            maker = (b"Apple iOS\x00\x00\x01MM" + struct.pack(">H", 2)
+                     + struct.pack(">HHII", 25, 9, 1, tag25_value)
+                     + struct.pack(">HHII", 84, 7, len(values), 44)
+                     + bytes(4) + values)
+            # Pad before ExifIFD and compensate with trailing slack after MakerNote
+            # so Exif item byte length (and thus iloc extents) stays identical while
+            # both ExifIFD's offset and tag 84's physical file offset move.
+            max_pad = 96
+            entry_count = 1 + len(extra_ifd0_tags)
+            ifd0_offset = 8
+            ifd0_size = 2 + 12 * entry_count + 4
+            pad_after = max_pad - pad_before - 12 * len(extra_ifd0_tags)
+            exif_ifd_offset = ifd0_offset + ifd0_size + pad_before
+            note_offset = exif_ifd_offset + 2 + 12 + 4
+            entries = [(0x8769, 4, 1, exif_ifd_offset), *extra_ifd0_tags]
+            ifd0 = (struct.pack(">H", len(entries))
+                    + b"".join(struct.pack(">HHII", *e) for e in sorted(entries))
+                    + bytes(4))
+            exif_ifd = (struct.pack(">H", 1)
+                        + struct.pack(">HHII", 0x927C, 7, len(maker), note_offset)
+                        + bytes(4))
+            tiff = (b"MM\x00\x2a" + struct.pack(">I", ifd0_offset)
+                    + ifd0 + b"\x5a" * pad_before + exif_ifd + maker + b"\xa5" * pad_after)
+            exif = bytes(4) + tiff
+            def box(kind, payload):
+                return struct.pack(">I4s", 8 + len(payload), kind) + payload
+            infe = box(b"infe", b"\x02\x00\x00\x00" + struct.pack(">HH4s", 1, 0, b"Exif") + b"\x00")
+            iinf = box(b"iinf", bytes(4) + struct.pack(">H", 1) + infe)
+            def meta(offset):
+                iloc = box(b"iloc", bytes(4) + b"\x44\x00"
+                           + struct.pack(">HHHHII", 1, 1, 0, 1, offset, len(exif)))
+                return box(b"meta", bytes(4) + iinf + iloc)
+            header = meta(len(meta(0)) + 8)
+            return header + box(b"mdat", exif + b"pixel")
+
+        with tempfile.TemporaryDirectory() as raw:
+            paths = [Path(raw) / f"{i}.heic" for i in range(2)]
+            def compare(a, b):
+                for path, data in zip(paths, (a, b)):
+                    path.write_bytes(data)
+                outputs = {comparison.digest(path): path for path in paths}
+                checksums = [comparison.digest(path) for path in paths]
+                report = {"output_comparison": comparison.compare_output_hashes([
+                    {"arm": role, "output_sha256": checksum}
+                    for role, checksum in zip(("baseline", "candidate"), checksums)
+                ])}
+                comparison.require_equivalent_outputs(report, "Styles", outputs)
+                return report["output_comparison"]
+
+            a = build(pad_before=0)
+            b_extra_field = build(pad_before=37,
+                                  extra_ifd0_tags=[(0x010E, 2, 4, int.from_bytes(b"abc\x00", "big"))])
+            # The extra IFD0 field is reachable live metadata, so b must differ.
+            with self.assertRaises(RuntimeError):
+                compare(a, b_extra_field)
+            b2 = build(pad_before=37)
+            self.assertNotEqual(a, b2)
+            with tempfile.TemporaryDirectory() as pos_check:
+                pa, pb = Path(pos_check) / "a.heic", Path(pos_check) / "b.heic"
+                pa.write_bytes(a)
+                pb.write_bytes(b2)
+                self.assertNotEqual(comparison.styles_tag84_span(a),
+                                    comparison.styles_tag84_span(b2))
+            self.assertEqual(compare(a, b2)["equivalence"], "apple-makernote-tag84-only")
+            reordered = plistlib.dumps({"1": 0, "0": 1}, fmt=plistlib.FMT_BINARY, sort_keys=False)
+            self.assertEqual(compare(a, build(pad_before=61, extra_values=reordered))["equivalence"],
+                             "apple-makernote-tag84-only")
+            with self.assertRaises(RuntimeError):
+                compare(a, build(pad_before=37, tag25_value=2))
+
     def test_matching_complete_byte_variants_need_no_metadata_normalization(self):
         # Reproduce the real CI observation: both arms emit both exact hashes.
         # The raw-byte-only mode and Portrait still demand one unique hash.
