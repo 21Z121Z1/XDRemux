@@ -37,6 +37,17 @@ The selection order is `--lang`, `XDREMUX_LANG`, `LC_ALL`, `LC_MESSAGES`, `LANG`
 
 Unsupported environment locales fall back to English. An unsupported explicit `--lang` value is a usage error. JSON, subcommands, option names, enum values, schemas, and exit codes remain unchanged.
 
+### Portable ONNX inference (`xdremux-infer`)
+
+`bin/xdremux-infer` is bundled beside `bin/xdremux` and discovered automatically from `bin/` (`XDREMUX_INFER` overrides it). Model weights are bring-your-own via `models.json` plus ONNX files. Verify availability with `./bin/xdremux models verify --models-dir "/path/to/models" --json` (non-zero exit code when ONNX Runtime cannot be loaded, even if model hashes match).
+
+ONNX Runtime (**1.23.2**, MIT) is intentionally not inside the archive. Fetch the verified official library and its MIT `LICENSE` with `scripts/distribution/fetch_onnxruntime.py`:
+
+- Linux x86_64: `--target linux-x64`, archive SHA-256 `1fa4dcaef22f6f7d5cd81b28c2800414350c10116f5fdd46a2160082551c5f9b`; put `libonnxruntime.so` in `bin/` next to `xdremux-infer`.
+- Windows x86_64: `--target windows-x64`, archive SHA-256 `0b38df9af21834e41e73d602d90db5cb06dbd1ca618948b8f1d66d607ac9f3cd`; put `onnxruntime.dll` in `bin\` next to `xdremux-infer.exe`.
+
+Alternatively set `ORT_DYLIB_PATH` to the absolute library path. Retain the MIT `LICENSE` when redistributing ONNX Runtime.
+
 ### Signatures and notices
 
 The Windows package is unsigned. SmartScreen or download-origin warnings require user review; do not disable system-wide security protections.
@@ -81,6 +92,17 @@ libheif 已内建 libde265、x265 和 libsharpyuv 并关闭动态插件加载，
 选择顺序为 `--lang`、`XDREMUX_LANG`、`LC_ALL`、`LC_MESSAGES`、`LANG`，最后为 `en`。空环境变量会被忽略。`zh_CN.UTF-8` 等受支持的 `zh` 区域设置选择简体中文，`C` 和 `POSIX` 选择英文。
 
 不支持的环境语言回退到英文。显式指定不支持的 `--lang` 值时返回用法错误。JSON、子命令、选项名、枚举值、模式和退出码保持不变。
+
+### 跨平台 ONNX 推理（`xdremux-infer`）
+
+`bin/xdremux-infer` 随包放在 `bin/` 中并会被自动查找（`XDREMUX_INFER` 可覆盖路径）。模型权重由用户通过 `models.json` 与 ONNX 文件自备。使用 `./bin/xdremux models verify --models-dir "/path/to/models" --json` 校验可用性：当 ONNX Runtime 无法加载时，即使模型文件哈希匹配也返回非零退出码。
+
+ONNX Runtime（**1.23.2**，MIT 许可证）不内置于压缩包内。请用仓库脚本 `scripts/distribution/fetch_onnxruntime.py` 获取经过 SHA-256 校验的官方运行库及 MIT `LICENSE`：
+
+- Linux x86_64：`--target linux-x64`，压缩包 SHA-256 为 `1fa4dcaef22f6f7d5cd81b28c2800414350c10116f5fdd46a2160082551c5f9b`；把 `libonnxruntime.so` 放到 `bin/`（与 `xdremux-infer` 同目录）。
+- Windows x86_64：`--target windows-x64`，压缩包 SHA-256 为 `0b38df9af21834e41e73d602d90db5cb06dbd1ca618948b8f1d66d607ac9f3cd`；把 `onnxruntime.dll` 放到 `bin\`（与 `xdremux-infer.exe` 同目录）。
+
+也可设置 `ORT_DYLIB_PATH` 指向动态库绝对路径。再分发 ONNX Runtime 时请保留 MIT `LICENSE` 文件。
 
 ### 签名与许可声明
 

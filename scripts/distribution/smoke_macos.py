@@ -13,6 +13,7 @@ import tempfile
 if __package__:
     from .common import (
         run_fixture_smoke_checks,
+        run_portable_smoke_checks,
         verify_archive_checksum,
         verify_bundled_sources,
         verify_license_payload,
@@ -21,6 +22,7 @@ if __package__:
 else:
     from common import (
         run_fixture_smoke_checks,
+        run_portable_smoke_checks,
         verify_archive_checksum,
         verify_bundled_sources,
         verify_license_payload,
@@ -57,6 +59,7 @@ def main() -> None:
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--dev-cli", type=Path)
     parser.add_argument("--fixtures", required=True, type=Path)
+    parser.add_argument("--ort-library", required=True, type=Path)
     parser.add_argument("--arch", required=True, choices=(PRODUCT_ARCH,))
     parser.add_argument("--expected-head", required=True)
     parser.add_argument("--output", required=True, type=Path)
@@ -147,6 +150,10 @@ def main() -> None:
                 raise ValueError("Packaged adapter protocol handshake failed")
             dev_cli = args.dev_cli.resolve() if args.dev_cli else None
             run_fixture_smoke_checks(cli, args.fixtures, work, run, report, dev_cli=dev_cli, run_dev_fn=run_dev)
+            run_portable_smoke_checks(
+                cli, work, evidence, report, fixtures=args.fixtures,
+                ort_library=args.ort_library, validator=dev_cli or cli, validate_fn=run_dev,
+            )
             report["passed"] = True
     finally:
         report["scratch_removed"] = work is not None and not work.exists()
