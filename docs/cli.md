@@ -188,7 +188,7 @@ xdremux convert motion.jpg --apple styles --motion-format pair -o motion.heic
 
 `--apple portrait` 生成完整 5 路语义蒙版（macOS Apple 适配器或跨平台 `--inference-backend portable`）；`--apple portrait-oppo` 使用 OPPO 深度与已有蒙版而不调用 Vision（效果受限）。单文件可指定 `--inference-backend portable`，无须适配器或模型即可写出新 HEIC。此路径要求原始 OPPO 资源，拒绝原地替换和批处理。`--apple styles` 支持 HDR 静态图（macOS 或 portable）、受支持的 DNG 预览图（macOS）与 Apple 实况照片（仅 macOS 27 Apple 适配器路径）。
 
-Apple 实况照片在 v1.5 中提供非破坏性 Mode A（`bypassed = 1`）：保留原始压缩主视频与 AAC 音频样本及其展示时间，附加 Main10 Linear Thumbnail、人物/皮肤/天空蒙版与 `smartstyle`/纹理元数据轨道。支持 HEIC/MOV `pair` 与 `.pvt` 容器，以及批处理、`-j` 并发和 `--resume` 断点续传。主动向主视频重编码的 Mode B（`bypassed = 0`）与跨平台 portable 实况照片摄影风格仍属研究功能，v1.5 公开 CLI 不提供对应参数；`--apple styles --inference-backend portable` 仅作用于 HDR 静态图（ProXDR/ISO HDR 静态图或受支持的 OPPO DNG 预览），对动态照片始终走 Apple 适配器（非 macOS 平台报错）。在依赖“照片”App 编辑、保存或重新打开结果前，请先按[验证手册](validation/)在目标设备上验证。
+Apple 实况照片在 v1.5 中提供非破坏性 Mode A（`bypassed = 1`）：保留原始压缩主视频与 AAC 音频样本及其展示时间，附加 Main10 Linear Thumbnail、人物/皮肤/天空蒙版与 `smartstyle`/纹理元数据轨道。支持 HEIC/MOV `pair` 与 `.pvt` 容器，以及批处理、`-j` 并发和 `--resume` 断点续传。主动向主视频重编码的 Mode B（`bypassed = 0`）与跨平台 portable 实况照片摄影风格仍属研究功能，v1.5 公开 CLI 不提供对应参数；`--apple styles --inference-backend portable` 仅作用于 HDR 静态图（ProXDR/ISO HDR 静态图或受支持的 OPPO DNG 预览），对动态照片始终走 Apple 适配器（非 macOS 平台报错）。在依赖“照片”App 编辑、保存或重新打开结果前，请先按[验证手册](validation/README.md)在目标设备上验证。
 
 ### 批量与恢复选项
 

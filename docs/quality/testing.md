@@ -53,7 +53,7 @@
 
 兼容的工作流按平台、主机 ABI、工具链、清单、构建配置和原生依赖提供方共享 Cargo 依赖缓存。CI 的调试任务使用 1 级优化，保留溢出检查和调试断言。发布配置不变。各任务按检出的提交构建工作区并生成新的验证证据。
 
-`performance.yml` 保留自动执行的产品耗时、RSS、helper 启动次数预算及原生 release RGB8 检查。独立 codec、VideoToolbox 测量通过手动重放执行。PR 还在同一 runner 上对照准确的 PR base 比较 Styles 和 Portrait。Portrait 必须逐字节一致。Styles 接受完全相同的实测完整文件哈希集合（每个版本的 profile 输出也必须属于其计时样本集合），否则要求证明差异仅限 MakerNote Tag 84 二进制 plist 序列化，类型和值一致且该字段之外的每个字节不变。样本集合一致证明跨版本存在逐字节相同的对应输出，不代表未来每次渲染均确定。手动重放支持指定比较基准及原始字节严格一致模式。这些比较补充未变更的性能预算检查，不能证明真机「照片」行为。
+`performance.yml` 保留自动执行的产品耗时、RSS、helper 启动次数预算及原生 release RGB8 检查。独立 codec、VideoToolbox 测量通过手动重放执行。PR 还在同一 runner 上对照准确的 PR base 比较 Styles 和 Portrait。Portrait 必须逐字节一致。Styles 接受完全相同的实测完整文件哈希集合（每个版本的 profile 输出也必须属于其计时样本集合），否则要求 Styles 等价键完全一致：非 Exif item 字节逐字节相同，Exif item 容器总字节数不变且所有可达 IFD 标签值相同（忽略未被引用的空隙字节与物理 IFD 指针偏移），MakerNote Tag 84 二进制 plist 的类型化语义值一致（忽略 bplist 键序列化顺序）。HEVC 瓦片、蒙版像素、其它 MakerNote 字段与物理 Exif 容器大小绝不放宽。样本集合一致证明跨版本存在逐字节相同的对应输出，不代表未来每次渲染均确定。手动重放支持指定比较基准及原始字节严格一致模式。这些比较补充未变更的性能预算检查，不能证明真机「照片」行为。
 
 ### 保留性能参考值
 
