@@ -427,6 +427,7 @@ final class LiveFrameVisionObserver {
             )
         }
         let count = images.count
+        liveVideoTrace("observeBatch enter count=\(count) matte=\(matteWidth)x\(matteHeight)")
         let empty = Data(count: matteWidth * matteHeight)
         let errorBox = ErrorBox()
         let group = DispatchGroup()
@@ -439,8 +440,10 @@ final class LiveFrameVisionObserver {
                 for image in images {
                     try autoreleasepool {
                         let started = ProcessInfo.processInfo.systemUptime
+                        if items.isEmpty { liveVideoTrace("person lane perform begin") }
                         let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
                         try handler.perform([self.personRequest])
+                        if items.isEmpty { liveVideoTrace("person lane perform end") }
                         let elapsed = ProcessInfo.processInfo.systemUptime - started
                         let data: Data = (self.personRequest.results?.first).map {
                             resampleL8PixelBuffer($0.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
@@ -462,8 +465,10 @@ final class LiveFrameVisionObserver {
                 for image in images {
                     try autoreleasepool {
                         let started = ProcessInfo.processInfo.systemUptime
+                        if items.isEmpty { liveVideoTrace("skin lane perform begin") }
                         let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
                         try handler.perform([humanRequest])
+                        if items.isEmpty { liveVideoTrace("skin lane perform end") }
                         let elapsed = ProcessInfo.processInfo.systemUptime - started
                         let obsList = (humanRequest.results ?? []).compactMap { $0 as? VNPixelBufferObservation }
                         let data: Data = (obsList.first(where: { $0.featureName == "human_attribute_skin" })).map {
@@ -487,14 +492,18 @@ final class LiveFrameVisionObserver {
                     try autoreleasepool {
                         let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
                         let skyStart = ProcessInfo.processInfo.systemUptime
+                        if items.isEmpty { liveVideoTrace("sky lane sky perform begin") }
                         try handler.perform([skyRequest])
+                        if items.isEmpty { liveVideoTrace("sky lane sky perform end") }
                         let skyElapsed = ProcessInfo.processInfo.systemUptime - skyStart
                         let skyData: Data = (skyRequest.results?.first as? VNPixelBufferObservation).map {
                             resampleL8PixelBuffer($0.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
                         } ?? empty
 
                         let faceStart = ProcessInfo.processInfo.systemUptime
+                        if items.isEmpty { liveVideoTrace("sky lane face perform begin") }
                         try handler.perform([self.faceRequest])
+                        if items.isEmpty { liveVideoTrace("sky lane face perform end") }
                         let faceElapsed = ProcessInfo.processInfo.systemUptime - faceStart
                         let faces: [LiveStyleFaceObservation] = (self.faceRequest.results ?? []).map { face in
                             let box = face.boundingBox
@@ -521,6 +530,7 @@ final class LiveFrameVisionObserver {
         }
 
         group.wait()
+        liveVideoTrace("observeBatch group.wait returned")
         if let error = errorBox.get() {
             throw error
         }

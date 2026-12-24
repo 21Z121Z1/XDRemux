@@ -50,6 +50,7 @@ private func liveVideoReaderOutput(_ track: AVAssetTrack) -> AVAssetReaderTrackO
        info[kCMFormatDescriptionExtension_FullRangeVideo as String] as? Bool != true {
         format = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
     }
+    liveVideoTrace("select decoder output pixelFormat=0x\(String(format, radix: 16)) descCount=\(track.formatDescriptions.count)")
     let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
         kCVPixelBufferPixelFormatTypeKey as String: format,
     ])
@@ -71,8 +72,11 @@ func observeLiveStyleVideo(
                 userInfo: [NSLocalizedDescriptionKey: message])
     }
 
+    installLiveVideoCrashDiagnostics()
+    liveVideoTrace("enter observeLiveStyleVideo input=\(URL(fileURLWithPath: inputPath).lastPathComponent) matteDir=\(matteOutputDir != nil)")
     let asset = AVURLAsset(url: URL(fileURLWithPath: inputPath))
     let tracks = asset.tracks(withMediaType: .video).filter(\.isEnabled)
+    liveVideoTrace("loaded asset videoTracks=\(tracks.count)")
     guard tracks.count == 1, let track = tracks.first else {
         throw failure("expected exactly one enabled primary video track")
     }
@@ -122,10 +126,13 @@ func observeLiveStyleVideo(
         try? skyFile?.close()
     }
 
+    liveVideoTrace("reader started, creating CIContext")
     let context = CIContext(options: [
         .workingColorSpace: space, .cacheIntermediates: false,
     ])
+    liveVideoTrace("CIContext created; creating LiveFrameVisionObserver=\(personFile != nil)")
     let observer = personFile == nil ? nil : LiveFrameVisionObserver()
+    liveVideoTrace("LiveFrameVisionObserver created")
     var stamps: [LiveStyleVideoFacts.Time] = []
     var allFaces: [[LiveStyleFaceObservation]] = []
     var visionSeconds = 0.0
@@ -160,6 +167,7 @@ func observeLiveStyleVideo(
     }
     var previous = CMTime.invalid
     while let frame = frames.copyNextSampleBuffer() {
+        if stamps.count < 2 { liveVideoTrace("got sampleBuffer frameIndex=\(stamps.count)") }
         try autoreleasepool {
             let time = frame.presentationTimeStamp
             guard time.isNumeric, !previous.isValid || time > previous,
@@ -167,6 +175,7 @@ func observeLiveStyleVideo(
                 throw failure("primary video has an invalid or non-increasing frame timestamp")
             }
             let image = CIImage(cvPixelBuffer: pixels)
+            if stamps.isEmpty { liveVideoTrace("frame 0 CIImage created extent=\(Int(image.extent.width))x\(Int(image.extent.height))") }
             let extent = image.extent
             guard extent.width >= 2, extent.height >= 2 else { throw failure("invalid video geometry") }
             let scale = min(1, 128 / max(extent.width, extent.height))
@@ -195,6 +204,7 @@ func observeLiveStyleVideo(
                                format: .RGBAf, colorSpace: space)
             }
             try file.write(contentsOf: linear)
+            if stamps.isEmpty { liveVideoTrace("frame 0 CI linear render done") }
 
             if observer != nil, matteWidth != nil, matteHeight != nil {
                 // Materialize a single image at the matte output resolution.
@@ -209,6 +219,7 @@ func observeLiveStyleVideo(
                     scaled, from: CGRect(x: 0, y: 0, width: mw, height: mh),
                     format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)
                 ) else { throw failure("cannot render Vision input") }
+                if stamps.isEmpty { liveVideoTrace("frame 0 Vision CGImage rendered \(mw)x\(mh)") }
                 pendingVisionImages.append(input)
                 if pendingVisionImages.count >= visionBatchSize {
                     try flushVisionBatch()
@@ -219,7 +230,9 @@ func observeLiveStyleVideo(
             previous = time
         }
     }
+    liveVideoTrace("decode loop done frames=\(stamps.count); final flushVisionBatch")
     try flushVisionBatch()
+    liveVideoTrace("observeLiveStyleVideo all Vision done")
     let end = track.timeRange.end
     guard reader.status == .completed, !stamps.isEmpty, end.isNumeric, end > previous else {
         throw reader.error ?? failure("video returned no complete presentation timeline")
@@ -275,8 +288,11 @@ func applyLiveStyleLut(
     guard lutData.count == expectedBytes else {
         throw failure("3D LUT byte count mismatch: got \(lutData.count), expected \(expectedBytes)")
     }
+    installLiveVideoCrashDiagnostics()
+    liveVideoTrace("enter applyLiveStyleLUT input=\(URL(fileURLWithPath: inputPath).lastPathComponent)")
     let asset = AVURLAsset(url: URL(fileURLWithPath: inputPath))
     let tracks = asset.tracks(withMediaType: .video).filter(\.isEnabled)
+    liveVideoTrace("loaded asset videoTracks=\(tracks.count)")
     guard tracks.count == 1, let track = tracks.first else {
         throw failure("expected exactly one enabled primary video track")
     }
