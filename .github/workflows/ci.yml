@@ -2,6 +2,7 @@ name: XDRemux Rust Product Integration
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -11,7 +12,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -42,8 +43,9 @@ jobs:
   exact-head:
     name: exact-head
     needs: changes
-    # Fail on selector errors, while allowing superseded runs to be cancelled.
-    if: ${{ !cancelled() }}
+    # Defer heavy macOS product runs on Draft PRs until ready_for_review, fail on selector
+    # errors, and allow superseded PR runs to be cancelled.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ needs.changes.outputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 120
     env:

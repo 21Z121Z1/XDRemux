@@ -18,6 +18,11 @@ CONCURRENCY = (
     "  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}\n"
     "  cancel-in-progress: true"
 )
+PRODUCT_CONCURRENCY_GROUP = (
+    "group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
+)
+PRODUCT_CANCEL_IN_PROGRESS = "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
+MACOS_POOL_MAPPING = "runs-on: ${{ matrix.os == 'macos-latest' && 'xcode-27' || matrix.os }}"
 
 
 class WorkflowConfigurationTests(unittest.TestCase):
@@ -136,13 +141,34 @@ class WorkflowConfigurationTests(unittest.TestCase):
         self.assertIn("github.event.pull_request.base.sha || github.event.before", workflow)
         self.assertIn("XDREMUX_GATE_BASE: ${{ needs.changes.outputs.base }}", workflow)
         job = workflow.split("  exact-head:\n", 1)[1]
-        self.assertIn("if: ${{ !cancelled() }}", job)
+        self.assertIn("!cancelled()", job)
+        self.assertIn("github.event.pull_request.draft", job)
         self.assertIn('test "$SELECTION_RESULT" = success', job)
 
     def test_completion_gate_pr_trigger_is_always_on_without_paths(self) -> None:
         workflow = self.workflow("ci.yml")
         pull_request = self.event_block(workflow, "pull_request")
-        self.assertEqual(pull_request.strip(), "")
+        self.assertNotIn("paths", pull_request)
+        self.assertIn("ready_for_review", pull_request)
+
+    def test_product_workflows_avoid_queue_timeouts_and_draft_runner_contention(self) -> None:
+        for name in ("ci.yml", "performance.yml", "rust-cli-core.yml", "rust-proxdr-real-fixtures.yml"):
+            with self.subTest(workflow=name):
+                workflow = self.workflow(name)
+                self.assertIn(PRODUCT_CANCEL_IN_PROGRESS, workflow)
+                self.assertNotIn("cancel-in-progress: true", workflow)
+        # Non-PR runs on main or an RC ref must never cancel sibling exact-SHA runs.
+        cli_core = self.workflow("rust-cli-core.yml")
+        self.assertIn("name: portable-cli (${{ matrix.os }})", cli_core)
+        self.assertIn(MACOS_POOL_MAPPING, cli_core)
+        self.assertNotIn("\n    runs-on: ${{ matrix.os }}\n", cli_core)
+        # Draft PRs defer heavy macOS jobs but ready_for_review runs the full gate,
+        # and performance paths keep Rust source filters on PRs.
+        performance = self.workflow("performance.yml")
+        self.assertIn("ready_for_review", self.event_block(performance, "pull_request"))
+        self.assertIn('"crates/*/src/**"', self.event_block(performance, "pull_request"))
+        self.assertIn("!github.event.pull_request.draft", performance.split("  rust-performance:\n", 1)[1])
+        self.assertFalse((WORKFLOW_ROOT / "weekly-agent-fix.yml").exists())
 
     def test_required_workflow_pushes_are_main_only(self) -> None:
         workflows = (
@@ -288,13 +314,12 @@ class WorkflowConfigurationTests(unittest.TestCase):
         self.assertNotIn("|| true", workflow)
 
     def test_workflows_with_new_concurrency_policy_have_the_shared_group(self) -> None:
-        workflows = (
-            "rust-cli-core.yml",
-            "rust-proxdr-real-fixtures.yml",
-        )
-        for name in workflows:
+        for name in ("rust-cli-core.yml", "rust-proxdr-real-fixtures.yml"):
             with self.subTest(workflow=name):
-                self.assertIn(CONCURRENCY, self.workflow(name))
+                workflow = self.workflow(name)
+                self.assertIn(PRODUCT_CONCURRENCY_GROUP, workflow)
+                self.assertIn(PRODUCT_CANCEL_IN_PROGRESS, workflow)
+        self.assertIn(CONCURRENCY, self.workflow("research.yml"))
 
     def test_rust_cli_workflow_is_portability_only(self) -> None:
         workflow = self.workflow("rust-cli-core.yml")

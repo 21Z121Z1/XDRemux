@@ -2,6 +2,7 @@ name: XDRemux Rust Performance and Design
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
@@ -86,10 +87,12 @@ permissions:
 
 concurrency:
   group: xdremux-performance-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   rust-performance:
+    # Draft PRs skip macOS performance runs until marked ready for review.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: xcode-27
     timeout-minutes: 120
     steps:

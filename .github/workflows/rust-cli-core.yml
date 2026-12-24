@@ -79,7 +79,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   platforms:
@@ -124,7 +124,8 @@ jobs:
               (inputs.target == 'macos-latest' && fromJSON('["macos-latest"]')) ||
               (inputs.target == 'windows-latest' && fromJSON('["windows-latest"]')) ||
               fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    # Keep check names stable for release_gate.py while scheduling macOS on the xcode-27 pool.
+    runs-on: ${{ matrix.os == 'macos-latest' && 'xcode-27' || matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
