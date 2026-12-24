@@ -195,6 +195,8 @@ def check(options, temp):
     import shutil
 
     probe = compile_probe(temp)
+    capability = json.loads(run(probe, "--probe-style-capability"))
+    semantic_style_supported = bool(capability.get("semanticStyleSupported"))
     runtime_tags = json.loads(run(probe, "--probe-runtime-tags")) if options.probe_runtime_tags else None
     env = dict(os.environ, XDREMUX_APPLE_ADAPTER=str(options.adapter))
     _, unstyled_path = convert(options, temp, env, "base", "pair", False)
@@ -231,69 +233,96 @@ def check(options, temp):
     else:
         timeline = None
 
-    tone_up_full = preview_full(probe, cover, movie_path, timeline, tone=0.25)
-    saved_controls = check_controls(tone_up_full, bypassed=1, cast=1, tone=0, color=0, intensity=1)
-    tone_up = tone_up_full["frames"]
-    if timeline is None:
-        timeline = [Fraction(*frame["pts"]) for frame in tone_up]
-        require(len(timeline) == 89, f"expected 89 Live Photo frames, got {len(timeline)}")
+    if options.require_semantic_candidates and not semantic_style_supported:
+        raise RuntimeError(
+            "semantic candidates were explicitly required, but Photos SemanticStyle recipe admission "
+            f"is unsupported on this host: {capability.get('reason', '')}"
+        )
 
-    def render(**settings):
-        return preview(probe, cover, movie_path, timeline, **settings)
+    if not semantic_style_supported:
+        reason = capability.get("reason", "NUError Code=9 Unsupported adjustment 'SemanticStyle'")
+        print(
+            f"Photos SemanticStyle editor admission UNSUPPORTED_ON_HOST ({reason}); "
+            "headless Tone/Color/save admission remains UNVERIFIED on this host while native readback, "
+            "auxiliary track structure, PTS and compressed video/AAC invariance checks above all passed",
+            file=sys.stderr,
+            flush=True,
+        )
+        frame_count = len(timeline) if timeline is not None else int(inspect_report["smartstyle_frame_count"])
+        summary = {
+            "frames": frame_count,
+            "exportedAACPackets": None,
+            "movieStyleControls": None,
+            "ffprobeUsed": have_ffprobe,
+            "photosSemanticStyleAdmission": "unsupported-on-host",
+            "photosSemanticStyleUnsupportedReason": reason,
+            "inspectedAuxTracks": inspect_report.get("aux_tracks", []),
+        }
+    else:
+        tone_up_full = preview_full(probe, cover, movie_path, timeline, tone=0.25)
+        saved_controls = check_controls(tone_up_full, bypassed=1, cast=1, tone=0, color=0, intensity=1)
+        tone_up = tone_up_full["frames"]
+        if timeline is None:
+            timeline = [Fraction(*frame["pts"]) for frame in tone_up]
+            require(len(timeline) == 89, f"expected 89 Live Photo frames, got {len(timeline)}")
 
-    tone_down = render(tone=-0.25)
-    color_up, color_down = render(color=0.35), render(color=-0.35)
-    tone_rmse = rmse(tone_up, tone_down, "y")
-    color_rmse = rmse(color_up, color_down, "uv")
-    require(tone_rmse > 2 and color_rmse > 2, "Tone or Color did not affect the rendered video")
-    # The dark mountain region is nearly static in this fixture. A 15 Hz
-    # alternation in a 30 Hz clip reappears as a large odd/even difference.
-    shadows = [frame["shadow"] for frame in tone_up[:72]]
-    parity_delta = abs(statistics.mean(shadows[::2]) - statistics.mean(shadows[1::2]))
-    require(parity_delta < 1, "the fixture shows alternating shadow brightness with Styles enabled")
+        def render(**settings):
+            return preview(probe, cover, movie_path, timeline, **settings)
 
-    if options.require_semantic_candidates:
-        cand = tone_up_full.get("semanticStyleCandidates", {})
-        require(cand.get("windowsWithCandidates", 0) > 0,
-                f"expected active PISemanticStyleLearnNode candidates, got {cand}")
+        tone_down = render(tone=-0.25)
+        color_up, color_down = render(color=0.35), render(color=-0.35)
+        tone_rmse = rmse(tone_up, tone_down, "y")
+        color_rmse = rmse(color_up, color_down, "uv")
+        require(tone_rmse > 2 and color_rmse > 2, "Tone or Color did not affect the rendered video")
+        # The dark mountain region is nearly static in this fixture. A 15 Hz
+        # alternation in a 30 Hz clip reappears as a large odd/even difference.
+        shadows = [frame["shadow"] for frame in tone_up[:72]]
+        parity_delta = abs(statistics.mean(shadows[::2]) - statistics.mean(shadows[1::2]))
+        require(parity_delta < 1, "the fixture shows alternating shadow brightness with Styles enabled")
 
-    off, neutral = render(enabled=False), render()
-    glowy = render(enabled=False, texture="Glowy")
-    preview(probe, pair_path.with_suffix(".heic"), pair_path, timeline, tone=0.25)
-    for batch_cover, batch_movie in batch_results:
-        preview(probe, batch_cover, batch_movie, timeline, tone=0.25)
-    export = temp / "edited.mov"
-    run(probe, cover, movie_path, "0.25", "0.1", "1", "-", export)
-    require(export.is_file() and export.stat().st_size > 0, "Photos export did not write edited.mov")
-    exported_aac_packets = None
-    if have_ffprobe:
-        saved = probe_movie(options.ffprobe, export)
-        saved_video = main_track(saved, "video")
-        require(hlg(saved_video) and pts(saved, saved_video) == timeline, "Photos export lost HLG or video timestamps")
-        # The edit list can trim visible audio. Compare its stored compressed
-        # samples before applying that edit list.
-        raw_audio = ("-ignore_editlist", "1", "-select_streams", "a:0")
-        raw_original = probe_movie(options.ffprobe, movie_path, *raw_audio)
-        raw_export = probe_movie(options.ffprobe, export, *raw_audio)
-        require([p["data_hash"] for p in raw_export["packets"]] == [p["data_hash"] for p in raw_original["packets"]],
-                "Photos export did not pass through the original AAC packets")
-        exported_aac_packets = len(raw_export["packets"])
+        if options.require_semantic_candidates:
+            cand = tone_up_full.get("semanticStyleCandidates", {})
+            require(cand.get("windowsWithCandidates", 0) > 0,
+                    f"expected active PISemanticStyleLearnNode candidates, got {cand}")
 
-    summary = {
-        "frames": len(timeline), "exportedAACPackets": exported_aac_packets,
-        "movieStyleControls": saved_controls,
-        "ffprobeUsed": have_ffprobe,
-        "toneLumaRMSE": tone_rmse, "colorChromaRMSE": color_rmse,
-        "shadowOddEvenDifference": parity_delta,
-        "maxLumaCodeOff": statistics.median(f["max"] for f in off),
-        "maxLumaCodeNeutral": statistics.median(f["max"] for f in neutral),
-        "fractionAbove721Off": statistics.median(f["above721"] for f in off),
-        "fractionAbove721Neutral": statistics.median(f["above721"] for f in neutral),
-        "glowyOnlyLumaRMSE": rmse(glowy, off, "y"), "glowyOnlyChromaRMSE": rmse(glowy, off, "uv"),
-        "auxiliaryTracks": tone_up_full.get("auxiliaryTracks", []),
-        "inspectedAuxTracks": inspect_report.get("aux_tracks", []),
-        "semanticStyleCandidates": tone_up_full.get("semanticStyleCandidates", {}),
-    }
+        off, neutral = render(enabled=False), render()
+        glowy = render(enabled=False, texture="Glowy")
+        preview(probe, pair_path.with_suffix(".heic"), pair_path, timeline, tone=0.25)
+        for batch_cover, batch_movie in batch_results:
+            preview(probe, batch_cover, batch_movie, timeline, tone=0.25)
+        export = temp / "edited.mov"
+        run(probe, cover, movie_path, "0.25", "0.1", "1", "-", export)
+        require(export.is_file() and export.stat().st_size > 0, "Photos export did not write edited.mov")
+        exported_aac_packets = None
+        if have_ffprobe:
+            saved = probe_movie(options.ffprobe, export)
+            saved_video = main_track(saved, "video")
+            require(hlg(saved_video) and pts(saved, saved_video) == timeline, "Photos export lost HLG or video timestamps")
+            # The edit list can trim visible audio. Compare its stored compressed
+            # samples before applying that edit list.
+            raw_audio = ("-ignore_editlist", "1", "-select_streams", "a:0")
+            raw_original = probe_movie(options.ffprobe, movie_path, *raw_audio)
+            raw_export = probe_movie(options.ffprobe, export, *raw_audio)
+            require([p["data_hash"] for p in raw_export["packets"]] == [p["data_hash"] for p in raw_original["packets"]],
+                    "Photos export did not pass through the original AAC packets")
+            exported_aac_packets = len(raw_export["packets"])
+
+        summary = {
+            "frames": len(timeline), "exportedAACPackets": exported_aac_packets,
+            "movieStyleControls": saved_controls,
+            "photosSemanticStyleAdmission": "verified",
+            "ffprobeUsed": have_ffprobe,
+            "toneLumaRMSE": tone_rmse, "colorChromaRMSE": color_rmse,
+            "shadowOddEvenDifference": parity_delta,
+            "maxLumaCodeOff": statistics.median(f["max"] for f in off),
+            "maxLumaCodeNeutral": statistics.median(f["max"] for f in neutral),
+            "fractionAbove721Off": statistics.median(f["above721"] for f in off),
+            "fractionAbove721Neutral": statistics.median(f["above721"] for f in neutral),
+            "glowyOnlyLumaRMSE": rmse(glowy, off, "y"), "glowyOnlyChromaRMSE": rmse(glowy, off, "uv"),
+            "auxiliaryTracks": tone_up_full.get("auxiliaryTracks", []),
+            "inspectedAuxTracks": inspect_report.get("aux_tracks", []),
+            "semanticStyleCandidates": tone_up_full.get("semanticStyleCandidates", {}),
+        }
     if runtime_tags is not None:
         summary["runtimeTags"] = runtime_tags
     print(json.dumps(summary, indent=2))

@@ -195,6 +195,8 @@ class WorkflowConfigurationTests(unittest.TestCase):
         self.assertNotIn("--workspace --all-targets --release", job)
         self.assertNotIn("rust-performance", ci)
         self.assertNotIn("cargo test", ci)
+        self.assertNotIn("Temporary ", ci)
+        self.assertNotIn("probe_photos_style_capability", ci)
 
     def test_required_workflow_pushes_are_main_only(self) -> None:
         for name in ("ci.yml", "rust-proxdr-real-fixtures.yml"):

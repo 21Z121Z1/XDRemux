@@ -140,16 +140,16 @@ func observeLiveStyleVideo(
     var width = 0, height = 0
     var matteWidth: Int?
     var matteHeight: Int?
-    var pendingVisionImages: [CGImage] = []
+    var pendingVisionBuffers: [[CVPixelBuffer]] = [[], [], []]
     let visionBatchSize = 8
     func flushVisionBatch() throws {
         guard let observer, let pf = personFile, let sf = skinFile, let kf = skyFile,
-              let mw = matteWidth, let mh = matteHeight, !pendingVisionImages.isEmpty else {
+              let mw = matteWidth, let mh = matteHeight, !pendingVisionBuffers[0].isEmpty else {
             return
         }
         let batchStart = ProcessInfo.processInfo.systemUptime
         let observations = try observer.observeBatch(
-            images: pendingVisionImages,
+            buffersByLane: pendingVisionBuffers,
             matteWidth: mw,
             matteHeight: mh
         )
@@ -163,7 +163,7 @@ func observeLiveStyleVideo(
             try kf.write(contentsOf: vision.sky)
             allFaces.append(vision.faces)
         }
-        pendingVisionImages.removeAll(keepingCapacity: true)
+        for lane in 0..<pendingVisionBuffers.count { pendingVisionBuffers[lane].removeAll(keepingCapacity: true) }
     }
     var previous = CMTime.invalid
     while let frame = frames.copyNextSampleBuffer() {
@@ -215,13 +215,45 @@ func observeLiveStyleVideo(
                 )).transformed(by: CGAffineTransform(
                     scaleX: CGFloat(mw) / extent.width, y: CGFloat(mh) / extent.height
                 ))
-                guard let input = context.createCGImage(
-                    scaled, from: CGRect(x: 0, y: 0, width: mw, height: mh),
-                    format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)
-                ) else { throw failure("cannot render Vision input") }
-                if stamps.isEmpty { liveVideoTrace("frame 0 Vision CGImage rendered \(mw)x\(mh)") }
-                pendingVisionImages.append(input)
-                if pendingVisionImages.count >= visionBatchSize {
+                let pixelBytes = mw * mh * 4
+                var staged = Data(count: pixelBytes)
+                staged.withUnsafeMutableBytes { dst in
+                    guard let base = dst.baseAddress else { return }
+                    context.render(scaled, toBitmap: base, rowBytes: mw * 4,
+                                   bounds: CGRect(x: 0, y: 0, width: mw, height: mh),
+                                   format: .BGRA8,
+                                   colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+                }
+                // Vision requires IOSurface-backed CVPixelBuffers on macOS. Give each
+                // concurrent lane its own independent IOSurface-backed CVPixelBuffer so
+                // no CGImage texture-cache key or IOSurface is shared across lanes.
+                let ioAttrs = [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary
+                for lane in 0..<3 {
+                    var allocated: CVPixelBuffer?
+                    let pbStatus = CVPixelBufferCreate(
+                        kCFAllocatorDefault, mw, mh, kCVPixelFormatType_32BGRA, ioAttrs, &allocated
+                    )
+                    guard pbStatus == kCVReturnSuccess, let input = allocated,
+                          CVPixelBufferGetIOSurface(input) != nil else {
+                        throw failure("cannot allocate IOSurface-backed Vision pixel buffer")
+                    }
+                    CVPixelBufferLockBaseAddress(input, [])
+                    if let base = CVPixelBufferGetBaseAddress(input) {
+                        let dstStride = CVPixelBufferGetBytesPerRow(input)
+                        staged.withUnsafeBytes { src in
+                            if let srcBase = src.baseAddress {
+                                for row in 0..<mh {
+                                    memcpy(base.advanced(by: row * dstStride),
+                                           srcBase.advanced(by: row * mw * 4), mw * 4)
+                                }
+                            }
+                        }
+                    }
+                    CVPixelBufferUnlockBaseAddress(input, [])
+                    pendingVisionBuffers[lane].append(input)
+                }
+                if stamps.isEmpty { liveVideoTrace("frame 0 Vision IOSurface CVPixelBuffers rendered \(mw)x\(mh)") }
+                if pendingVisionBuffers[0].count >= visionBatchSize {
                     try flushVisionBatch()
                 }
             }

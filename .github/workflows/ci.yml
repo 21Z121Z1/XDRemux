@@ -107,15 +107,6 @@ jobs:
             xcodebuild -version
           } | tee artifacts/product-integration/macos-environment.log
 
-      - name: Temporary Photos Style capability probe (remove before release gate)
-        run: |
-          set -euo pipefail
-          sw_vers
-          /usr/sbin/sysctl -n hw.model || sysctl -n hw.model || true
-          ps -axo comm | grep -i "photo" || true
-          xcrun clang -O2 -fobjc-arc scripts/apple/probe_photos_style_capability.m -o "$RUNNER_TEMP/probe_photos_style" -framework Foundation -lz
-          "$RUNNER_TEMP/probe_photos_style"
-          exit 1
       - name: Run exact-HEAD completion gate
         shell: bash
         env:

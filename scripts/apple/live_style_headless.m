@@ -149,6 +149,52 @@ static id Renderer(NSURL *photo, NSURL *video, double tone, double color, double
     return renderer;
 }
 
+static int ProbeStyleCapability(void) {
+    NSDictionary *document = @{
+        @"metadata": @{@"orientation": @1, @"masterWidth": @1024, @"masterHeight": @1024},
+        @"formatVersion": @1,
+        @"versionInfo": @{@"appVersion": @"XDRemux", @"schemaRevision": @0, @"platform": @"macOS"},
+        @"adjustments": @[Adjustment(@"SemanticStyle", @{
+            @"version": @1, @"tone": @0, @"color": @0, @"enabled": @YES,
+            @"cast": @"Standard", @"intensity": @1
+        }, YES)]
+    };
+    NSData *recipe = Deflate([NSJSONSerialization dataWithJSONObject:document options:0 error:nil]);
+    if (!recipe) {
+        fprintf(stderr, "Failed to encode SemanticStyle capability recipe\n");
+        return 3;
+    }
+    NSError *error = nil;
+    id controller = [[NSClassFromString(@"PLPhotoEditPersistenceManager") new] loadPhotoEditData:recipe
+        formatIdentifier:@"com.apple.photo" formatVersion:@"1.12" importProperties:nil error:&error];
+    NSDictionary *result = nil;
+    if (controller != nil) {
+        result = @{@"semanticStyleSupported": @YES};
+    } else {
+        NSString *desc = error.localizedDescription ?: @"unknown error";
+        BOOL unsupportedSemanticStyle =
+            error.code == 9 &&
+            [desc rangeOfString:@"Unsupported adjustment" options:NSCaseInsensitiveSearch].location != NSNotFound &&
+            [desc rangeOfString:@"SemanticStyle" options:NSCaseInsensitiveSearch].location != NSNotFound;
+        if (!unsupportedSemanticStyle) {
+            fprintf(stderr, "SemanticStyle capability probe failed unexpectedly: %s (domain=%s code=%ld)\n",
+                    desc.UTF8String, (error.domain ?: @"nil").UTF8String, (long)error.code);
+            return 3;
+        }
+        result = @{
+            @"semanticStyleSupported": @NO,
+            @"errorDomain": error.domain ?: @"",
+            @"errorCode": @(error.code),
+            @"reason": desc
+        };
+    }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
+    fwrite(json.bytes, 1, json.length, stdout);
+    fputc('\n', stdout);
+    fflush(stdout);
+    return 0;
+}
+
 static BOOL Wait(dispatch_semaphore_t done, NSTimeInterval seconds) {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:seconds];
     while (dispatch_semaphore_wait(done, DISPATCH_TIME_NOW) != 0) {
@@ -505,6 +551,9 @@ int main(int argc, char **argv) {
         }
         if (argc >= 2 && strcmp(argv[1], "--probe-runtime-tags") == 0) {
             return ProbeRuntimeTags();
+        }
+        if (argc >= 2 && strcmp(argv[1], "--probe-style-capability") == 0) {
+            return ProbeStyleCapability();
         }
         // Collect positional args and optional flags (--full-grid, --with-still, --intensity X, --cast NAME, --grain X).
         NSMutableArray<NSString *> *pos = [NSMutableArray array];

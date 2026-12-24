@@ -68,7 +68,7 @@ Mode A 保留原始压缩视频和音频样本及其展示时间。它按视频�
 
 v1.5 仅发布非破坏性 Mode A；主动重编码主视频的实验性 Mode B（`bypassed = 0`）与跨平台 portable 实况照片路径延期到后续版本，不进入 v1.5 公开 `xdremux convert` 参数面。交互式编辑、保存与重新打开的验收前请先阅读 [CLI 指南](cli.md) 与验证边界。
 
-仓库的[无头「照片」检查](../scripts/apple/check_live_photo_styles.py)使用公开的 ColorOS 16 HLG 样本，检查 Mode A 的原生渲染、Tone 和 Color 响应、开关状态与编辑导出。[配对基准](../scripts/apple/benchmark_live_photo_styles.py)与 `xdremux-dev live-style-bench` 用于对照实验。交互式编辑、保存后重新打开、显示亮度以及与 iPhone 原片的一致性仍需单独在设备上验证。
+仓库的[无头「照片」检查](../scripts/apple/check_live_photo_styles.py)使用公开的 ColorOS 16 HLG 样本，无条件验证 Mode A Live Photo 结构校验、原生 `--apple-styles` 回读、辅助 Styles 轨道结构与覆盖范围，以及 89 帧精确 PTS 时间线上主 HEVC 视频与 AAC 音频压缩包字节完全一致。在私有「照片」Neutrino 栈接受 `SemanticStyle` adjustment 的宿主上，还会进一步检查无头原生渲染、Tone 和 Color 响应、开关状态与编辑导出。对于 Apple 按 OS/硬件门控拒绝 `SemanticStyle` 准入的环境（返回 `NUError Code=9 Unsupported adjustment 'SemanticStyle'`，例如 `VirtualMac2,1` macOS 27.0.1 跑手），明确记为 `unsupported-on-host`，该宿主上的 Photos Tone/Color 与保存后预览准入保持未验证（UNVERIFIED）而不计为通过；若显式传入 `--require-semantic-candidates` 则仍然判失败。[配对基准](../scripts/apple/benchmark_live_photo_styles.py)与 `xdremux-dev live-style-bench` 用于对照实验。交互式编辑、保存后重新打开、显示亮度以及与 iPhone 原片的一致性仍需单独在设备上验证。
 
 ### 同一开关生成纹理风格
 
@@ -272,7 +272,7 @@ Rust 负责实况照片场景重建、蒙版时域稳定、色调曲线、风格
 - **人像（`--apple portrait`）**：同时支持 OPPO 人像 HEIC（保留未虚化 `src.image`、HDR 增益图、实拍 zstd `rear.depth` 深度与先验）以及任意普通静态照片（ProXDR HEIC、ISO HDR HEIC、Ultra HDR JPEG、纯 SDR HEIC 与纯 SDR JPEG）。纯 SDR 输入保持纯 SDR，绝不伪造 HDR 增益图。焦点遵循确定性 5 级优先级：`--focus-point X,Y`、EXIF `SubjectArea`、主检测人脸、人物蒙版质心、中心回退。
 - **摄影风格与净室纹理风格（`--apple styles`）**：严格仅接受包含 HDR 增益图的静态照片（ProXDR HEIC、ISO HDR HEIC 或 Ultra HDR JPEG）或受支持的 OPPO DNG 预览图，显式拒绝纯 SDR 输入。Linear Thumbnail 通过进程内 10-bit 4:2:0 Main10 HEVC（`libheif` + 多位深 `x265`）编码；SmartStyle tag 84 与纹理 tag 25（`0x00202000`）通过纯 Rust EXIF MakerApple 补丁写入；纹理风格的 3 组 `imageStats`（`Mattify`、`UnderEyeBrightening`、`SkinSmoothingStandalone`）、13 路语义辅助蒙版、单人实例蒙版与 version-3 plist 全部由净室解析数学 Rust 代码生成，不包含任何复制的厂商二进制表。
 - **模型许可与研究用途显式准入**：本地权重在 `models.json` 中声明，可通过 `xdremux models list` 与 `xdremux models verify` 离线检查（配合 `scripts/distribution/prepare_models.py` 准备；转换过程从不联网下载模型）。默认 `standard` 与 `high-quality` 配置仅使用可商用开源权重（Apache-2.0 / MIT / GPL-3.0），包括面向牙齿/眼镜提示分割的 Apache-2.0 SAM/MobileSAM/SAM 2.1 Tiny 及净室 Rust 牙齿检测回退。用户自备的 Depth Pro 2（`kind: "depth_pro_2"`，`research_only: true`）默认禁用，仅在显式传入 `--allow-research-models` 时允许用于非商业研究用途。
-- **证据级别区分**：纯 Rust 验证（`xdremux-dev validate --apple-portrait` / `xdremux-dev validate --apple-styles --inference-backend portable`）报告 `evidence_class: "portable-structural"`；macOS 27 上的 ImageIO、`XDStylesNative`、`XDTextureNative` 回读与无头 Photos 渲染（`live_style_headless.m`）对应 `native-framework` 证据。两者均不能替代真实 iPhone 或 iPad 上的 Apple Photos 交互编辑、保存与重新打开验证。
+- **证据级别区分**：纯 Rust 验证（`xdremux-dev validate --apple-portrait` / `xdremux-dev validate --apple-styles --inference-backend portable`）报告 `evidence_class: "portable-structural"`；macOS 27 上的 ImageIO、`XDStylesNative`、`XDTextureNative` 回读与无头 Photos 渲染（`live_style_headless.m`，仅在宿主接受 `SemanticStyle` 时执行；宿主不支持时明确记为 `unsupported-on-host`）对应 `native-framework` 证据。两者均不能替代真实 iPhone 或 iPad 上的 Apple Photos 交互编辑、保存与重新打开验证。
 
 ## 验证与验收
 
