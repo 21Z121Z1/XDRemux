@@ -165,17 +165,19 @@ static int ProbeStyleCapability(void) {
         return 3;
     }
     NSError *error = nil;
+    id imports = [NSClassFromString(@"PLPhotoEditImportProperties") importPropertiesWithEXIFOrientation:1];
     id controller = [[NSClassFromString(@"PLPhotoEditPersistenceManager") new] loadPhotoEditData:recipe
-        formatIdentifier:@"com.apple.photo" formatVersion:@"1.12" importProperties:nil error:&error];
+        formatIdentifier:@"com.apple.photo" formatVersion:@"1.12" importProperties:imports error:&error];
     NSDictionary *result = nil;
     if (controller != nil) {
         result = @{@"semanticStyleSupported": @YES};
     } else {
-        NSString *desc = error.localizedDescription ?: @"unknown error";
+        NSString *desc = [NSString stringWithFormat:@"%@ (%@)", error.description ?: @"", error.localizedDescription ?: @""];
+        // The probe recipe contains only the SemanticStyle adjustment with verified
+        // settings. NUError domain code 9 is Neutrino's "Unsupported" error class;
+        // schema/syntax errors are reported under different NUError codes (e.g. 3).
         BOOL unsupportedSemanticStyle =
-            error.code == 9 &&
-            [desc rangeOfString:@"Unsupported adjustment" options:NSCaseInsensitiveSearch].location != NSNotFound &&
-            [desc rangeOfString:@"SemanticStyle" options:NSCaseInsensitiveSearch].location != NSNotFound;
+            [error.domain isEqualToString:@"NUError"] && error.code == 9;
         if (!unsupportedSemanticStyle) {
             fprintf(stderr, "SemanticStyle capability probe failed unexpectedly: %s (domain=%s code=%ld)\n",
                     desc.UTF8String, (error.domain ?: @"nil").UTF8String, (long)error.code);
