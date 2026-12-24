@@ -182,23 +182,26 @@ jobs:
             --apple-adapter "$XDREMUX_PERF_APPLE_ADAPTER" \
             --output artifacts/performance/apple-adapter-launches.json \
             2>&1 | tee artifacts/performance/apple-adapter-launches.log
-          advisory_args=()
+          # Hosted macOS runners still ship bash 3.2, where expanding an empty
+          # array under `set -u` aborts with "unbound variable". Keep the
+          # optional flag scalar and expand it with `${flag:+...}`.
+          advisory_flag=""
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            advisory_args+=(--advisory-timing)
+            advisory_flag="--advisory-timing"
           fi
           python3 scripts/performance/check_performance_budget.py \
             --baseline benchmarks/macos27-arm64-product-baseline.json \
             --benchmark artifacts/performance/product-benchmark.json \
             --launches artifacts/performance/apple-adapter-launches.json \
             --expected-head "$(git rev-parse HEAD)" \
-            "${advisory_args[@]}" \
+            ${advisory_flag:+"$advisory_flag"} \
             2>&1 | tee artifacts/performance/regression-budget.log
           target/release/examples/performance_numeric \
             --baseline benchmarks/macos27-arm64-product-baseline.json \
             --benchmark artifacts/performance/product-benchmark.json \
             --launches artifacts/performance/apple-adapter-launches.json \
             --expected-head "$(git rev-parse HEAD)" \
-            "${advisory_args[@]}" \
+            ${advisory_flag:+"$advisory_flag"} \
             2>&1 | tee artifacts/performance/regression-budget-rust.log
 
       - name: Upload single-runner performance evidence

@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 import fnmatch
 import re
+import subprocess
 import unittest
 
 from scripts.ci.select_checks import RESEARCH
@@ -197,6 +198,33 @@ class WorkflowConfigurationTests(unittest.TestCase):
         self.assertNotIn("cargo test", ci)
         self.assertNotIn("Temporary ", ci)
         self.assertNotIn("probe_photos_style_capability", ci)
+        # Hosted macOS runners still ship bash 3.2: expanding an empty array
+        # under `set -u` aborts with "unbound variable" (run 51529106751 failed
+        # after the gate and budget measurements had already passed). Optional
+        # flags must stay scalars expanded via `${flag:+...}`.
+        for name in ("ci.yml", "performance.yml"):
+            source = self.workflow(name)
+            self.assertNotIn("advisory_args", source)
+            self.assertNotIn("comparison_args", source)
+        self.assertIn('advisory_flag=""', job)
+        self.assertIn('${advisory_flag:+"$advisory_flag"}', job)
+
+    def test_optional_ci_flags_survive_macos_bash_3_2_under_set_u(self) -> None:
+        # Exercise the exact scalar idiom used by ci.yml and performance.yml
+        # so reverting to an optional bash array fails on the hosted bash 3.2.
+        script = (
+            "set -euo pipefail\n"
+            'advisory_flag=""\n'
+            'if [[ "${1:-}" == pull_request ]]; then advisory_flag="--advisory-timing"; fi\n'
+            'printf "[%s]" ${advisory_flag:+"$advisory_flag"}\n'
+        )
+        for event, expected in (("workflow_dispatch", "[]"), ("pull_request", "[--advisory-timing]")):
+            with self.subTest(event=event):
+                completed = subprocess.run(
+                    ["/bin/bash", "-c", script, "workflow", event],
+                    capture_output=True, text=True, check=True,
+                )
+                self.assertEqual(completed.stdout, expected)
 
     def test_required_workflow_pushes_are_main_only(self) -> None:
         for name in ("ci.yml", "rust-proxdr-real-fixtures.yml"):
