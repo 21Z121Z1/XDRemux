@@ -14,7 +14,7 @@ XDRemux 通过 Rust `xdremux` CLI 提供 Apple 编辑功能。Rust 负责产品�
 
 | `convert` `--apple` 取值 | 请求的结果 |
 | --- | --- |
-| `--apple styles` | 为含 HDR 增益图的静态照片（macOS Apple 适配器或跨平台 `--inference-backend portable`）、受支持的 OPPO DNG 预览图（macOS）与 Apple 实况照片（macOS 或实验性可移植模式）生成摄影风格与纹理风格。 |
+| `--apple styles` | 为含 HDR 增益图的静态照片（macOS Apple 适配器或跨平台 `--inference-backend portable`）、受支持的 OPPO DNG 预览图（macOS）与 Apple 实况照片（macOS 27 Apple 适配器非破坏性 Mode A）生成摄影风格与纹理风格。 |
 | `--apple portrait` | 生成包含完整 5 路语义蒙版的 Apple 人像，通过 `--inference-backend portable` 同时支持 OPPO 人像 HEIC 与任意 HDR 或纯 SDR 静态照片（纯 SDR 绝不伪造 HDR 增益图）。 |
 | `--apple portrait-oppo` | 使用 OPPO 深度与已有源蒙版生成 Apple 人像，不调用 Vision。 |
 | `--apple cinematic` | 为普通视频生成实验性的待预处理电影元数据。详见[电影效果指南](cinematic.md)。 |
@@ -66,9 +66,9 @@ macOS 的 Apple 适配器可输出 HEIC/MOV 文件对或 PVT，默认模式支�
 
 Mode A 保留原始压缩视频和音频样本及其展示时间。它按视频帧率添加 Main10 Linear Thumbnail、人物、皮肤和天空蒙版、色调曲线与纹理元数据。Rust 为整段视频计算曝光尺度和基础增益，配准成功时以封面作为场景参考。封面沿用静态照片的风格生成器。
 
-实验性 Mode B 将风格应用到主视频，重编码为 Main10 HLG，并写入逐帧 FP16 逆向系数和残差轨道 `StyleDeltaMap`。它要求单个动态照片输入和新的配对或 PVT 输出。控制参数和可移植模式的依赖见 [CLI 指南](cli.md)。
+v1.5 仅发布非破坏性 Mode A；主动重编码主视频的实验性 Mode B（`bypassed = 0`）与跨平台 portable 实况照片路径延期到后续版本，不进入 v1.5 公开 `xdremux convert` 参数面。交互式编辑、保存与重新打开的验收前请先阅读 [CLI 指南](cli.md) 与验证边界。
 
-仓库的[无头「照片」检查](../scripts/apple/check_live_photo_styles.py)使用公开的 ColorOS 16 HLG 样本，检查原生渲染、Tone 和 Color 响应、编辑导出以及 Mode B 的开关状态。[配对基准](../scripts/apple/benchmark_live_photo_styles.py)与 `xdremux-dev live-style-bench` 用于对照实验。交互式编辑、保存后重新打开、显示亮度以及与 iPhone 原片的一致性仍需单独在设备上验证。
+仓库的[无头「照片」检查](../scripts/apple/check_live_photo_styles.py)使用公开的 ColorOS 16 HLG 样本，检查 Mode A 的原生渲染、Tone 和 Color 响应、开关状态与编辑导出。[配对基准](../scripts/apple/benchmark_live_photo_styles.py)与 `xdremux-dev live-style-bench` 用于对照实验。交互式编辑、保存后重新打开、显示亮度以及与 iPhone 原片的一致性仍需单独在设备上验证。
 
 ### 同一开关生成纹理风格
 
@@ -263,15 +263,14 @@ python3 scripts/apple/check_rust_cli_oppo_portrait.py
 
 ## 实况照片处理分工
 
-Rust 负责实况照片场景重建、蒙版时域稳定、色调曲线、风格选择、逆向系数和发布。Apple 适配器提供原生框架观测和编解码操作。普通动态照片转换无需 Apple 适配器。
+Rust 负责实况照片场景重建、蒙版时域稳定、色调曲线、风格选择和发布。Apple 适配器提供原生框架观测和编解码操作。普通动态照片转换无需 Apple 适配器。
 
 ## 跨平台无 Apple SPI 推理后端（`--inference-backend portable`）
 
-在 Linux、Windows 以及不使用 Apple SPI 的 macOS 上，`--inference-backend portable`（或在静态照片缺少 `xdremux-apple-adapter` 时的 `auto`）通过可移植 Rust 栈与本地 `xdremux-infer` ONNX Runtime 辅助进程执行 Apple 人像、摄影风格、纹理风格与实况照片摄影风格生成：
+在 Linux、Windows 以及不使用 Apple SPI 的 macOS 上，`--inference-backend portable`（或在静态照片缺少 `xdremux-apple-adapter` 时的 `auto`）通过可移植 Rust 栈与本地 `xdremux-infer` ONNX Runtime 辅助进程执行 Apple 人像、静态照片摄影风格与纹理风格生成（实况照片摄影风格仅走 macOS Apple 适配器）：
 
 - **人像（`--apple portrait`）**：同时支持 OPPO 人像 HEIC（保留未虚化 `src.image`、HDR 增益图、实拍 zstd `rear.depth` 深度与先验）以及任意普通静态照片（ProXDR HEIC、ISO HDR HEIC、Ultra HDR JPEG、纯 SDR HEIC 与纯 SDR JPEG）。纯 SDR 输入保持纯 SDR，绝不伪造 HDR 增益图。焦点遵循确定性 5 级优先级：`--focus-point X,Y`、EXIF `SubjectArea`、主检测人脸、人物蒙版质心、中心回退。
 - **摄影风格与净室纹理风格（`--apple styles`）**：严格仅接受包含 HDR 增益图的静态照片（ProXDR HEIC、ISO HDR HEIC 或 Ultra HDR JPEG）或受支持的 OPPO DNG 预览图，显式拒绝纯 SDR 输入。Linear Thumbnail 通过进程内 10-bit 4:2:0 Main10 HEVC（`libheif` + 多位深 `x265`）编码；SmartStyle tag 84 与纹理 tag 25（`0x00202000`）通过纯 Rust EXIF MakerApple 补丁写入；纹理风格的 3 组 `imageStats`（`Mattify`、`UnderEyeBrightening`、`SkinSmoothingStandalone`）、13 路语义辅助蒙版、单人实例蒙版与 version-3 plist 全部由净室解析数学 Rust 代码生成，不包含任何复制的厂商二进制表。
-- **可移植实况照片摄影风格**仍处于实验阶段。对单个动态照片使用 `--apple styles --inference-backend portable`。本地 `xdremux-infer` 提供蒙版和人脸观测。FFmpeg 解码视频，在 Mode B 下还负责主视频编码。进程内 `libheif` 与支持多位深的 `x265` 编码 10 位缩略图和残差轨道以及 8 位蒙版。缺少依赖时转换失败。
 - **模型许可与研究用途显式准入**：本地权重在 `models.json` 中声明，可通过 `xdremux models list` 与 `xdremux models verify` 离线检查（配合 `scripts/distribution/prepare_models.py` 准备；转换过程从不联网下载模型）。默认 `standard` 与 `high-quality` 配置仅使用可商用开源权重（Apache-2.0 / MIT / GPL-3.0），包括面向牙齿/眼镜提示分割的 Apache-2.0 SAM/MobileSAM/SAM 2.1 Tiny 及净室 Rust 牙齿检测回退。用户自备的 Depth Pro 2（`kind: "depth_pro_2"`，`research_only: true`）默认禁用，仅在显式传入 `--allow-research-models` 时允许用于非商业研究用途。
 - **证据级别区分**：纯 Rust 验证（`xdremux-dev validate --apple-portrait` / `xdremux-dev validate --apple-styles --inference-backend portable`）报告 `evidence_class: "portable-structural"`；macOS 27 上的 ImageIO、`XDStylesNative`、`XDTextureNative` 回读与无头 Photos 渲染（`live_style_headless.m`）对应 `native-framework` 证据。两者均不能替代真实 iPhone 或 iPad 上的 Apple Photos 交互编辑、保存与重新打开验证。
 

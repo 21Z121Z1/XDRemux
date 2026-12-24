@@ -14,7 +14,7 @@ The portable Rust core retains Linux, Windows, and macOS tests. These checks do 
 
 | `convert` `--apple` value | Requested result |
 | --- | --- |
-| `--apple styles` | Photographic Styles and Texture Styles for HDR Gain Map stills (macOS Apple adapter or cross-platform `--inference-backend portable`), supported OPPO DNG previews (macOS), and Apple Live Photo output (macOS or experimental portable mode). |
+| `--apple styles` | Photographic Styles and Texture Styles for HDR Gain Map stills (macOS Apple adapter or cross-platform `--inference-backend portable`), supported OPPO DNG previews (macOS), and non-destructive Mode A Live Photo Styles (macOS 27 Apple adapter). |
 | `--apple portrait` | Apple Portrait with the complete 5-matte semantic resource set, supporting OPPO Portrait HEIC and arbitrary HDR or pure SDR stills via `--inference-backend portable` (pure SDR never fabricates an HDR Gain Map). |
 | `--apple portrait-oppo` | Apple Portrait from OPPO depth and available source masks, without Vision. |
 | `--apple cinematic` | Experimental pending Cinematic metadata for ordinary video. See the [Cinematic guide](cinematic.en.md). |
@@ -66,9 +66,9 @@ The Apple adapter on macOS supports HEIC/MOV pairs and PVT packages, including b
 
 Mode A preserves the original compressed video and audio samples and their presentation times. It adds a Main10 Linear Thumbnail, Person, Skin and Sky masks, tone curves and Texture metadata at the video frame rate. Rust computes the exposure scale and base gain for the clip and uses the cover as a scene reference when registration succeeds. The cover uses the still-image Styles generator.
 
-Experimental Mode B applies a style to the primary video and re-encodes it as Main10 HLG. It adds per-frame FP16 reverse coefficients and a residual `StyleDeltaMap`. It requires a single Motion Photo and a new pair or PVT destination. See the [CLI guide](cli.en.md) for controls and portable mode dependencies.
+v1.5 ships non-destructive Mode A only; experimental Mode B (`bypassed = 0`) primary video re-encoding and the cross-platform portable Live Photo Styles path are deferred to a later release and are not exposed on the public `xdremux convert` CLI. See the [CLI guide](cli.en.md) and verification boundary before relying on interactive editing, save and reopen.
 
-The [headless Photos check](../scripts/apple/check_live_photo_styles.py) exercises the public ColorOS 16 HLG fixture. It checks the native renderer, Tone and Color response, edited export, and the on/off state of Mode B. The [paired benchmark](../scripts/apple/benchmark_live_photo_styles.py) and `xdremux-dev live-style-bench` support controlled experiments. Interactive editing, save and reopen, display brightness and agreement with an iPhone capture require separate device evidence.
+The [headless Photos check](../scripts/apple/check_live_photo_styles.py) exercises the public ColorOS 16 HLG fixture. It checks Mode A native rendering, Tone and Color response, on/off state, and edited export. The [paired benchmark](../scripts/apple/benchmark_live_photo_styles.py) and `xdremux-dev live-style-bench` support controlled experiments. Interactive editing, save and reopen, display brightness and agreement with an iPhone capture require separate device evidence.
 
 ### Texture Styles from the same switch
 
@@ -263,15 +263,14 @@ python3 scripts/apple/check_rust_cli_oppo_portrait.py
 
 ## Live Photo processing responsibilities
 
-Rust owns Live Photo scene reconstruction, temporal mask stabilization, tone curves, style selection, reverse coefficients and publication. The Apple adapter provides framework observations and codec operations. Ordinary Motion Photo conversion requires no Apple adapter.
+Rust owns Live Photo scene reconstruction, temporal mask stabilization, tone curves, style selection, and publication. The Apple adapter provides framework observations and codec operations. Ordinary Motion Photo conversion requires no Apple adapter.
 
 ## Cross-platform Apple-SPI-free inference (`--inference-backend portable`)
 
-On Linux, Windows, and macOS without Apple SPI, `--inference-backend portable` (or `auto` when `xdremux-apple-adapter` is absent for stills) executes Apple Portrait, Photographic Styles, Texture Styles, and Live Photo Photographic Styles through the portable Rust stack plus the local `xdremux-infer` ONNX Runtime helper binary:
+On Linux, Windows, and macOS without Apple SPI, `--inference-backend portable` (or `auto` when `xdremux-apple-adapter` is absent for stills) executes Apple Portrait, still Photographic Styles, and Texture Styles through the portable Rust stack plus the local `xdremux-infer` ONNX Runtime helper binary (Live Photo Styles uses the macOS Apple adapter only):
 
 - **Portrait (`--apple portrait`)**: Supports both OPPO Portrait HEIC (`src.image` + zstd `rear.depth`, retaining unblurred primary, HDR Gain Map, captured depth, and priors) and arbitrary ordinary still photos (ProXDR HEIC, ISO HDR HEIC, Ultra HDR JPEG, pure SDR HEIC, and pure SDR JPEG). Pure SDR inputs stay pure SDR and never fabricate an HDR Gain Map. Focus follows the deterministic 5-tier priority: `--focus-point X,Y`, EXIF `SubjectArea`, primary detected face, person-mask centroid, then center fallback.
 - **Photographic Styles and clean-room Texture Styles (`--apple styles`)**: Strictly requires an HDR Gain Map still (ProXDR HEIC, ISO HDR HEIC, or Ultra HDR JPEG) or supported OPPO DNG preview; pure SDR stills are explicitly rejected. The Linear Thumbnail is encoded in-process as 10-bit 4:2:0 Main10 HEVC (`libheif` + multi-lib `x265`), SmartStyle tag 84 and Texture tag 25 (`0x00202000`) are written by pure-Rust EXIF MakerApple patching, and Texture Styles computes all 3-group `imageStats` (`Mattify`, `UnderEyeBrightening`, `SkinSmoothingStandalone`), 13 semantic auxiliary masks, per-person instances, and version-3 plist using clean-room analytical Rust code with no copied vendor binary tables.
-- **Portable Live Photo Styles** are experimental. For one Motion Photo, use `--apple styles --inference-backend portable`. The local `xdremux-infer` helper supplies masks and face observations. FFmpeg decodes the video and also encodes the primary video in Mode B. In-process `libheif` and multi-bit-depth `x265` encode the 10-bit thumbnail and delta tracks and 8-bit masks. Missing providers fail the conversion.
 - **Model licensing and research-only opt-in**: Local weights are described in `models.json` and inspected offline with `xdremux models list` and `xdremux models verify` (prepared via `scripts/distribution/prepare_models.py`; conversions never download models). Default `standard` and `high-quality` profiles use commercially safe open weights (Apache-2.0 / MIT / GPL-3.0), including Apache-2.0 SAM/MobileSAM/SAM 2.1 Tiny prompting for teeth/glasses plus a clean-room Rust teeth fallback. User-supplied Depth Pro 2 (`kind: "depth_pro_2"`, `research_only: true`) is disabled by default and admitted only when `--allow-research-models` is explicitly passed for non-commercial research use.
 - **Evidence distinction**: Pure-Rust validation (`xdremux-dev validate --apple-portrait` / `xdremux-dev validate --apple-styles --inference-backend portable`) emits `evidence_class: "portable-structural"`. On macOS 27, ImageIO, `XDStylesNative`, `XDTextureNative`, and headless Photos rendering (`live_style_headless.m`) establish `native-framework` evidence. Neither class substitutes for interactive Apple Photos editing, save, and reopen evidence on a physical iPhone or iPad.
 

@@ -125,12 +125,6 @@ fn description(command: &str, id: &str) -> Option<&'static str> {
         ("convert", "apple") => {
             "Apple 编辑功能（逗号分隔：portrait、portrait-oppo、styles、cinematic）。"
         }
-        ("convert", "apply_style") => {
-            "可选 Mode B：主动向实况视频应用指定的 Apple 摄影风格预设（重编码主视频并附带可逆 Key 1 与 StyleDeltaMap）。"
-        }
-        ("convert", "style_tone") => "可选 Mode B 实况摄影风格明暗偏置，范围 [-1.0, 1.0]（默认 0.0）。",
-        ("convert", "style_color") => "可选 Mode B 实况摄影风格色彩偏置，范围 [-1.0, 1.0]（默认 0.0）。",
-        ("convert", "style_intensity") => "可选 Mode B 实况摄影风格强度，范围 [0.0, 1.0]（默认 1.0）。",
         ("convert", "focal_length_35mm") => "覆盖 Cinematic 已记录或自动估计的 35mm 等效焦距。",
         ("convert", "aperture") => "为 Cinematic 渲染元数据假定拍摄光圈。",
         ("convert", "jobs") => "最大并行转换数，必须大于零。",

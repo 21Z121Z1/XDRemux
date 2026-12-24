@@ -362,20 +362,63 @@ private func resampleL8PixelBuffer(
     return out
 }
 
-/// Keep request state local to one ordered clip. Each request executes in its
-/// own singleton `VNImageRequestHandler` so requests overlap across cores
-/// without entering Vision's compound segmentation path.
+/// Keep request state local to one ordered clip and one serial execution lane.
+/// The three lanes run concurrently with each other, while frames within each
+/// lane are visited strictly in presentation order on one thread so stateful
+/// Vision requests see a deterministic timeline. `.balanced` avoids the extra
+/// hair-matting refinement pass that dominates CPU-only `.accurate` person runs
+/// on a 256 px matte thumbnail (measured mask MAD < 0.1/255 on the fixture).
 final class LiveFrameVisionObserver {
-    private let personRequest = makePersonSegmentationRequest()
-    private let humanRequest = (NSClassFromString("VNGenerateHumanAttributesSegmentationRequest") as? VNRequest.Type)?.init()
-    private let skyRequest = (NSClassFromString("VNGenerateSkySegmentationRequest") as? VNRequest.Type)?.init()
+    private static let personQueue = DispatchQueue(label: "xdremux.live-vision.person", qos: .userInitiated)
+    private static let humanQueue = DispatchQueue(label: "xdremux.live-vision.human", qos: .userInitiated)
+    private static let skyFaceQueue = DispatchQueue(label: "xdremux.live-vision.sky-face", qos: .userInitiated)
+
+    private let personRequest: VNGeneratePersonSegmentationRequest = {
+        let request = VNGeneratePersonSegmentationRequest()
+        request.qualityLevel = .balanced
+        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        return request
+    }()
+    private let humanRequest: VNRequest? = (NSClassFromString("VNGenerateHumanAttributesSegmentationRequest") as? VNRequest.Type)?.init()
+    private let skyRequest: VNRequest? = (NSClassFromString("VNGenerateSkySegmentationRequest") as? VNRequest.Type)?.init()
     private let faceRequest = VNDetectFaceRectanglesRequest()
 
-    func observe(
-        image: CGImage,
+    private final class LaneOutput<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: T?
+        func set(_ value: T) {
+            lock.lock()
+            stored = value
+            lock.unlock()
+        }
+        func get() -> T? {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+    }
+
+    private final class ErrorBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Error?
+        func record(_ error: Error) {
+            lock.lock()
+            if stored == nil { stored = error }
+            lock.unlock()
+        }
+        func get() -> Error? {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+    }
+
+    func observeBatch(
+        images: [CGImage],
         matteWidth: Int,
         matteHeight: Int
-    ) throws -> LiveFrameVisionObservation {
+    ) throws -> [LiveFrameVisionObservation] {
+        guard !images.isEmpty else { return [] }
         guard let humanRequest, let skyRequest else {
             throw NSError(
                 domain: "XDRemuxAppleAdapter",
@@ -383,79 +426,130 @@ final class LiveFrameVisionObserver {
                 userInfo: [NSLocalizedDescriptionKey: "Vision human-attributes or sky segmentation is unavailable"]
             )
         }
-        let entries: [(String, VNRequest)] = [
-            ("human", humanRequest),
-            ("person", personRequest),
-            ("sky", skyRequest),
-            ("face", faceRequest),
-        ]
+        let count = images.count
+        let empty = Data(count: matteWidth * matteHeight)
+        let errorBox = ErrorBox()
         let group = DispatchGroup()
-        let lock = NSLock()
-        var firstError: Error?
-        var requestSeconds: [String: Double] = [:]
-        for (name, request) in entries {
-            DispatchQueue.global(qos: .userInitiated).async(group: group) {
-                let started = ProcessInfo.processInfo.systemUptime
-                do {
+
+        let personLane = LaneOutput<[(Data, Double)]>()
+        Self.personQueue.async(group: group) {
+            do {
+                var items: [(Data, Double)] = []
+                items.reserveCapacity(count)
+                for image in images {
                     try autoreleasepool {
+                        let started = ProcessInfo.processInfo.systemUptime
                         let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
-                        try handler.perform([request])
+                        try handler.perform([self.personRequest])
+                        let elapsed = ProcessInfo.processInfo.systemUptime - started
+                        let data: Data = (self.personRequest.results?.first).map {
+                            resampleL8PixelBuffer($0.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
+                        } ?? empty
+                        items.append((data, elapsed))
                     }
-                    let elapsed = ProcessInfo.processInfo.systemUptime - started
-                    lock.lock()
-                    requestSeconds[name] = elapsed
-                    lock.unlock()
-                } catch {
-                    lock.lock()
-                    if firstError == nil {
-                        firstError = error
-                    }
-                    lock.unlock()
                 }
+                personLane.set(items)
+            } catch {
+                errorBox.record(error)
             }
-        }
-        group.wait()
-        if let firstError {
-            throw firstError
         }
 
-        let empty = Data(count: matteWidth * matteHeight)
-        let personData: Data = {
-            guard let obs = personRequest.results?.first else { return empty }
-            return resampleL8PixelBuffer(obs.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
-        }()
-        let skinData: Data = {
-            let obsList = humanRequest.results?.compactMap { $0 as? VNPixelBufferObservation } ?? []
-            guard let obs = obsList.first(where: { $0.featureName == "human_attribute_skin" }) else {
-                return empty
+        let skinLane = LaneOutput<[(Data, Double)]>()
+        Self.humanQueue.async(group: group) {
+            do {
+                var items: [(Data, Double)] = []
+                items.reserveCapacity(count)
+                for image in images {
+                    try autoreleasepool {
+                        let started = ProcessInfo.processInfo.systemUptime
+                        let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+                        try handler.perform([humanRequest])
+                        let elapsed = ProcessInfo.processInfo.systemUptime - started
+                        let obsList = (humanRequest.results ?? []).compactMap { $0 as? VNPixelBufferObservation }
+                        let data: Data = (obsList.first(where: { $0.featureName == "human_attribute_skin" })).map {
+                            resampleL8PixelBuffer($0.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
+                        } ?? empty
+                        items.append((data, elapsed))
+                    }
+                }
+                skinLane.set(items)
+            } catch {
+                errorBox.record(error)
             }
-            return resampleL8PixelBuffer(obs.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
-        }()
-        let skyData: Data = {
-            guard let obs = skyRequest.results?.first as? VNPixelBufferObservation else { return empty }
-            return resampleL8PixelBuffer(obs.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
-        }()
-        let faces: [LiveStyleFaceObservation] = (faceRequest.results ?? []).map { face in
-            let box = face.boundingBox
-            // Vision boundingBox origin is lower-left; normalize to upper-left [x, y, w, h].
-            let yTop = max(0.0, min(1.0, 1.0 - Double(box.origin.y + box.size.height)))
-            let pitchDeg = (face.pitch?.doubleValue ?? 0.0) * 180.0 / Double.pi
-            let yawDeg = (face.yaw?.doubleValue ?? 0.0) * 180.0 / Double.pi
-            let rollDeg = (face.roll?.doubleValue ?? 0.0) * 180.0 / Double.pi
-            return LiveStyleFaceObservation(
-                bboxXywh: [Double(box.origin.x), yTop, Double(box.size.width), Double(box.size.height)],
-                confidence: Double(face.confidence),
-                pitchDeg: pitchDeg,
-                yawDeg: yawDeg,
-                rollDeg: rollDeg
+        }
+
+        let skyFaceLane = LaneOutput<[(Data, [LiveStyleFaceObservation], Double, Double)]>()
+        Self.skyFaceQueue.async(group: group) {
+            do {
+                var items: [(Data, [LiveStyleFaceObservation], Double, Double)] = []
+                items.reserveCapacity(count)
+                for image in images {
+                    try autoreleasepool {
+                        let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+                        let skyStart = ProcessInfo.processInfo.systemUptime
+                        try handler.perform([skyRequest])
+                        let skyElapsed = ProcessInfo.processInfo.systemUptime - skyStart
+                        let skyData: Data = (skyRequest.results?.first as? VNPixelBufferObservation).map {
+                            resampleL8PixelBuffer($0.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
+                        } ?? empty
+
+                        let faceStart = ProcessInfo.processInfo.systemUptime
+                        try handler.perform([self.faceRequest])
+                        let faceElapsed = ProcessInfo.processInfo.systemUptime - faceStart
+                        let faces: [LiveStyleFaceObservation] = (self.faceRequest.results ?? []).map { face in
+                            let box = face.boundingBox
+                            // Vision boundingBox origin is lower-left; normalize to upper-left [x, y, w, h].
+                            let yTop = max(0.0, min(1.0, 1.0 - Double(box.origin.y + box.size.height)))
+                            let pitchDeg = (face.pitch?.doubleValue ?? 0.0) * 180.0 / Double.pi
+                            let yawDeg = (face.yaw?.doubleValue ?? 0.0) * 180.0 / Double.pi
+                            let rollDeg = (face.roll?.doubleValue ?? 0.0) * 180.0 / Double.pi
+                            return LiveStyleFaceObservation(
+                                bboxXywh: [Double(box.origin.x), yTop, Double(box.size.width), Double(box.size.height)],
+                                confidence: Double(face.confidence),
+                                pitchDeg: pitchDeg,
+                                yawDeg: yawDeg,
+                                rollDeg: rollDeg
+                            )
+                        }
+                        items.append((skyData, faces, skyElapsed, faceElapsed))
+                    }
+                }
+                skyFaceLane.set(items)
+            } catch {
+                errorBox.record(error)
+            }
+        }
+
+        group.wait()
+        if let error = errorBox.get() {
+            throw error
+        }
+        guard let persons = personLane.get(), persons.count == count,
+              let skins = skinLane.get(), skins.count == count,
+              let skies = skyFaceLane.get(), skies.count == count else {
+            throw NSError(
+                domain: "XDRemuxAppleAdapter",
+                code: 21,
+                userInfo: [NSLocalizedDescriptionKey: "Vision lane did not produce one observation per frame"]
             )
         }
-        return LiveFrameVisionObservation(
-            person: personData,
-            skin: skinData,
-            sky: skyData,
-            faces: faces,
-            requestSeconds: requestSeconds
-        )
+
+        var result: [LiveFrameVisionObservation] = []
+        result.reserveCapacity(count)
+        for index in 0..<count {
+            result.append(LiveFrameVisionObservation(
+                person: persons[index].0,
+                skin: skins[index].0,
+                sky: skies[index].0,
+                faces: skies[index].1,
+                requestSeconds: [
+                    "person": persons[index].1,
+                    "human": skins[index].1,
+                    "sky": skies[index].2,
+                    "face": skies[index].3,
+                ]
+            ))
+        }
+        return result
     }
 }

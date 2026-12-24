@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the OPPO Live Photo Styles conversion in the macOS Photos renderer."""
+"""Exercise Mode A (non-destructive) Live Photo Styles in the macOS Photos renderer."""
 
 import argparse
 import json
@@ -18,10 +18,10 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "fixtures/motion-photo/oppo/coloros16-dualstream-ultrahdr-01.jpg"
 
 
-def run(*args, env=None):
+def run(*args, env=None, timeout=180):
     started = time.monotonic()
     try:
-        process = subprocess.run(args, text=True, capture_output=True, env=env, timeout=180)
+        process = subprocess.run(args, text=True, capture_output=True, env=env, timeout=timeout)
     except subprocess.TimeoutExpired as error:
         stderr = error.stderr or ""
         if isinstance(stderr, bytes):
@@ -113,21 +113,19 @@ def check_controls(result, *, bypassed, cast, tone, color, intensity):
     return controls
 
 
-def inspect_tracks(dev_cli, movie, env, *, active):
+def inspect_tracks(dev_cli, movie, env):
     report = json.loads(run(dev_cli, "live-style-bench", "inspect", movie, env=env))
     expected = {"smart-style-linear-thumbnail", "person", "skin", "sky"}
-    if active:
-        expected.add("smart-style-delta-map")
     tracks = report["aux_tracks"]
     require(len(tracks) == len(expected) and {t["tag"].rsplit(".", 1)[-1] for t in tracks} == expected,
-            f"unexpected Styles auxiliary tracks: {tracks}")
+            f"unexpected Mode A Styles auxiliary tracks: {tracks}")
     require(all(t["sample_count"] == 89 and t["vmap_target"] == report["primary_track_id"] for t in tracks),
             f"incomplete or unpaired Styles auxiliary tracks: {tracks}")
     require(report["smartstyle_frame_count"] == report["texture_frame_count"] == 89,
             "Style and Texture metadata must cover all 89 frames")
-    require(report["key1_byte_lengths"] == ([1152] if active else []), "unexpected reverse coefficient size")
-    require(all(("1" in keys.split()) == active for keys in report["smartstyle_key_sets"]),
-            "unexpected reverse coefficient presence")
+    require(report["key1_byte_lengths"] == [], "Mode A must not carry a reverse Key 1 coefficient")
+    require(all("1" not in keys.split() for keys in report["smartstyle_key_sets"]),
+            "Mode A smartstyle metadata must not carry reverse Key 1")
     return report
 
 
@@ -151,7 +149,7 @@ def convert(options, temp, env, name, fmt, styled, extra_flags=()):
     extension = ".pvt" if fmt == "pvt" else ".heic"
     output = temp / (name + extension)
     flags = (["--apple", "styles"] if styled else []) + list(extra_flags)
-    run(options.cli, "convert", FIXTURE, "--motion-format", fmt, "-o", output, *flags, env=env)
+    run(options.cli, "convert", FIXTURE, "--motion-format", fmt, "-o", output, *flags, env=env, timeout=420)
     cover = output / (name + ".heic") if extension == ".pvt" else output
     report = json.loads(run(dev_cli_for(options.cli), "validate", "--json", cover, env=env))
     require(report["valid"] and report["kind"] == "live-photo", f"{fmt} did not validate as a Live Photo")
@@ -167,8 +165,8 @@ def batch_styled(options, temp, env, fmt):
     dev_cli = dev_cli_for(options.cli)
     args = (options.cli, "convert", FIXTURE, "-o", temp / f"batch-{fmt}",
             "--motion-format", fmt, "--json")
-    plain = json.loads(run(*args, env=env))["successes"][0]
-    styled = json.loads(run(*args, "--apple", "styles", "--resume", env=env))["successes"][0]
+    plain = json.loads(run(*args, env=env, timeout=420))["successes"][0]
+    styled = json.loads(run(*args, "--apple", "styles", "--resume", env=env, timeout=420))["successes"][0]
     plain_paths = [Path(path).resolve(strict=True) for path in plain["outputs"]]
     styled_paths = [Path(path).resolve(strict=True) for path in styled["outputs"]]
     require(styled["status"] == "converted" and styled_paths != plain_paths,
@@ -206,7 +204,7 @@ def check(options, temp):
 
     have_ffprobe = shutil.which(options.ffprobe) is not None
     dev_cli = dev_cli_for(options.cli)
-    inspect_report = inspect_tracks(dev_cli, movie_path, env, active=False)
+    inspect_report = inspect_tracks(dev_cli, movie_path, env)
 
     if have_ffprobe:
         base = probe_movie(options.ffprobe, unstyled_path)
@@ -296,39 +294,6 @@ def check(options, temp):
         "inspectedAuxTracks": inspect_report.get("aux_tracks", []),
         "semanticStyleCandidates": tone_up_full.get("semanticStyleCandidates", {}),
     }
-    if options.check_mode_b:
-        mode_b_cover, mode_b_movie = convert(
-            options, temp, env, "styled-mode-b", "pvt", True,
-            extra_flags=("--apply-style", "amber", "--style-tone", "-0.25", "--style-color", "0.25", "--style-intensity", "0.85"),
-        )
-        mode_b_inspect = inspect_tracks(dev_cli, mode_b_movie, env, active=True)
-        aux_tags = [t["tag"] for t in mode_b_inspect.get("aux_tracks", [])]
-        require(any("delta-map" in tag for tag in aux_tags),
-                f"Mode B MOV missing StyleDeltaMap auxiliary track: {aux_tags}")
-        if have_ffprobe:
-            active = probe_movie(options.ffprobe, mode_b_movie)
-            primary = main_track(active, "video")
-            require(hlg(primary) and pts(active, primary) == timeline,
-                    "active Styles changed Main10 HLG signaling or presentation times")
-            require(compressed_packets(active, main_track(active, "audio")) ==
-                    compressed_packets(base, main_track(base, "audio")),
-                    "active Styles changed the AAC packets")
-            require([p["data_hash"] for p in track_packets(active, primary)] !=
-                    [p["data_hash"] for p in track_packets(base, main_track(base, "video"))],
-                    "active Styles did not replace the primary video")
-        mode_b_off = preview_full(probe, mode_b_cover, mode_b_movie, timeline, enabled=False)
-        mode_b_on = preview_full(probe, mode_b_cover, mode_b_movie, timeline, tone=0.25, enabled=True)
-        on_off = rmse(mode_b_on["frames"], mode_b_off["frames"], "y")
-        require(on_off > 0, "Mode B preview did not respond to enabling Styles and applying Tone")
-        summary["modeB"] = {
-            "movieStyleControls": check_controls(
-                mode_b_on, bypassed=0, cast=2, tone=-0.25, color=0.25, intensity=0.85,
-            ),
-            "auxTracks": aux_tags,
-            "offFrames": len(mode_b_off["frames"]),
-            "onOffLumaRMSE": on_off,
-            "semanticStyleCandidates": mode_b_on.get("semanticStyleCandidates", {}),
-        }
     if runtime_tags is not None:
         summary["runtimeTags"] = runtime_tags
     print(json.dumps(summary, indent=2))
@@ -341,7 +306,6 @@ def main():
     parser.add_argument("--ffprobe", default="ffprobe")
     parser.add_argument("--probe-runtime-tags", action="store_true")
     parser.add_argument("--require-semantic-candidates", action="store_true")
-    parser.add_argument("--check-mode-b", action="store_true")
     options = parser.parse_args()
     options.cli = options.cli.resolve()
     options.adapter = options.adapter.resolve()

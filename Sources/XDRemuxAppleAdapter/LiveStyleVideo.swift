@@ -133,6 +133,31 @@ func observeLiveStyleVideo(
     var width = 0, height = 0
     var matteWidth: Int?
     var matteHeight: Int?
+    var pendingVisionImages: [CGImage] = []
+    let visionBatchSize = 8
+    func flushVisionBatch() throws {
+        guard let observer, let pf = personFile, let sf = skinFile, let kf = skyFile,
+              let mw = matteWidth, let mh = matteHeight, !pendingVisionImages.isEmpty else {
+            return
+        }
+        let batchStart = ProcessInfo.processInfo.systemUptime
+        let observations = try observer.observeBatch(
+            images: pendingVisionImages,
+            matteWidth: mw,
+            matteHeight: mh
+        )
+        visionSeconds += ProcessInfo.processInfo.systemUptime - batchStart
+        for vision in observations {
+            for (name, elapsed) in vision.requestSeconds {
+                visionRequestSeconds[name, default: 0.0] += elapsed
+            }
+            try pf.write(contentsOf: vision.person)
+            try sf.write(contentsOf: vision.skin)
+            try kf.write(contentsOf: vision.sky)
+            allFaces.append(vision.faces)
+        }
+        pendingVisionImages.removeAll(keepingCapacity: true)
+    }
     var previous = CMTime.invalid
     while let frame = frames.copyNextSampleBuffer() {
         try autoreleasepool {
@@ -171,10 +196,10 @@ func observeLiveStyleVideo(
             }
             try file.write(contentsOf: linear)
 
-            if let observer, let pf = personFile, let sf = skinFile, let kf = skyFile,
-               let mw = matteWidth, let mh = matteHeight {
+            if observer != nil, matteWidth != nil, matteHeight != nil {
                 // Materialize a single image at the matte output resolution.
                 // Otherwise each Vision request renders the full HDR source.
+                let mw = matteWidth!, mh = matteHeight!
                 let scaled = image.transformed(by: CGAffineTransform(
                     translationX: -extent.minX, y: -extent.minY
                 )).transformed(by: CGAffineTransform(
@@ -184,26 +209,17 @@ func observeLiveStyleVideo(
                     scaled, from: CGRect(x: 0, y: 0, width: mw, height: mh),
                     format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)
                 ) else { throw failure("cannot render Vision input") }
-                let start = ProcessInfo.processInfo.systemUptime
-                let vision = try observer.observe(
-                    image: input,
-                    matteWidth: mw,
-                    matteHeight: mh
-                )
-                visionSeconds += ProcessInfo.processInfo.systemUptime - start
-                for (name, elapsed) in vision.requestSeconds {
-                    visionRequestSeconds[name, default: 0.0] += elapsed
+                pendingVisionImages.append(input)
+                if pendingVisionImages.count >= visionBatchSize {
+                    try flushVisionBatch()
                 }
-                try pf.write(contentsOf: vision.person)
-                try sf.write(contentsOf: vision.skin)
-                try kf.write(contentsOf: vision.sky)
-                allFaces.append(vision.faces)
             }
 
             stamps.append(LiveStyleVideoFacts.Time(time))
             previous = time
         }
     }
+    try flushVisionBatch()
     let end = track.timeRange.end
     guard reader.status == .completed, !stamps.isEmpty, end.isNumeric, end > previous else {
         throw reader.error ?? failure("video returned no complete presentation timeline")
