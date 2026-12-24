@@ -59,7 +59,7 @@ int main(void) {
                 id (*g)(id, SEL) = (void *)[ctrl methodForSelector:NSSelectorFromString(@"availableKeys")];
                 @try {
                     id v = g(ctrl, NSSelectorFromString(@"availableKeys"));
-                    NSArray *ks = [v isKindOfClass:[NSSet class]] ? [(NSSet *)v sortedArrayUsingSelector:@selector(compare:)] : v;
+                    NSArray *ks = [v isKindOfClass:[NSSet class]] ? [[(NSSet *)v allObjects] sortedArrayUsingSelector:@selector(compare:)] : v;
                     NSMutableArray *matched = [NSMutableArray array];
                     for (id k in ks) { NSString *s = [k description]; if ([s rangeOfString:@"t" options:0].location != NSNotFound && ([s containsString:@"yle"] || [s containsString:@"tyle"])) [matched addObject:s]; }
                     printf("  style-like availableKeys: %s\n", [[matched componentsJoinedByString:@", "] UTF8String]);
