@@ -1,6 +1,7 @@
 #import "spi_call.h"
 #import "include/xdremux_texture.h"
 #import <MetalKit/MetalKit.h>
+#include <unistd.h>
 
 
 static id<MTLTexture> Texture(id<MTLDevice> device, MTLPixelFormat format, size_t width, size_t height) {
@@ -44,8 +45,29 @@ static void RecordGPUExecution(NSMutableDictionary *report, id executionStatus, 
     report[@"native_GPU_execution"] = @{@"diagnostic_counters_are_not_execution_proof": @YES, @"status": Call(executionStatus, @"status", @[]), @"completed_command_buffers": Call(executionStatus, @"completedCommandBuffersCount", @[]), @"failures": [failures copy]};
 }
 
-int xdremux_texture_statistics(const char *inputPath, const char *outputPath, const char *directoryPath, uint32_t selectedPerson, const char *effectName, const char *tuningJSON) {
-    @autoreleasepool {
+static BOOL IsConcurrentContainerMutation(NSException *exception) {
+    return [exception.name isEqualToString:NSGenericException] &&
+           [exception.reason containsString:@"was mutated while being enumerated"];
+}
+
+// The private processor retains the output person-stats dictionary it is given
+// and can still be finishing a native update after a stage returns. Copy it
+// into private containers with bounded settle retries so diagnostic
+// serialization never enumerates a container another thread is mutating.
+static NSDictionary *SnapshotStats(NSMutableDictionary *stats, NSUInteger *retries) {
+    for (NSUInteger attempt = 0;; attempt++) {
+        @try {
+            return JSONCompatible(stats);
+        } @catch (NSException *exception) {
+            if (!IsConcurrentContainerMutation(exception) || attempt >= 31) @throw;
+            if (retries) (*retries)++;
+            usleep(1000);
+        }
+    }
+}
+
+static int XDTextureStatisticsAttempt(const char *inputPath, const char *outputPath, const char *directoryPath, uint32_t selectedPerson, const char *effectName, const char *tuningJSON, NSArray *transientExceptions, NSDictionary * __strong *failure) {
+    {
         NSString *input = @(inputPath), *out = @(outputPath);
         uint64_t landmarkType = 1;
         NSString *effectKind = @(effectName);
@@ -93,7 +115,7 @@ int xdremux_texture_statistics(const char *inputPath, const char *outputPath, co
             if(!personDictionary && !linearOnly) @throw [NSException exceptionWithName:@"PersonSelection" reason:@"no measured person at requested index" userInfo:nil];
             id person=personDictionary?Call(NSClassFromString(@"CMITextureStylesPersonInputData"),@"personDataFromDictionary:",@[personDictionary]):nil;
             report[@"person_index"]=@(personIndex); report[@"fresh_Vision_observations_used_as_replay_inputs"]=@NO;
-            if(person){report[@"person_before_stats"]=PersonDictionary(person);report[@"unadjusted_native_person_dictionary_before_stats"]=Call(person,@"dictionaryRepresentation",@[]);}
+            if(person){report[@"person_before_stats"]=JSONCompatible(PersonDictionary(person));report[@"unadjusted_native_person_dictionary_before_stats"]=JSONCompatible(Call(person,@"dictionaryRepresentation",@[]));}
             NSDictionary *roleFiles=@{@"skin":@"semanticskinmattev2",@"face":@"semanticfaceskinmatte",@"instance":selected[@"instance_role"] ?: @"semanticpersonmatte",@"person":@"semanticpersonmatte",@"hair":@"semantichairmatte",@"glasses":@"semanticglassesmattev2",@"teeth":@"semanticteethmattev2",@"nose":@"semanticnosematte",@"lips":@"semanticlipsmatte",@"eyebrows":@"semanticeyebrowsmatte",@"body":@"semanticnonfaceskinmatte",@"hands":@"semantichandsmatte",@"ears":@"semanticearsmatte",@"tattoo":@"semantictattoomatte"};
             NSMutableDictionary *contextTextures=[NSMutableDictionary new],*inputFacts=[NSMutableDictionary new];
             for(NSString *role in roleFiles) {
@@ -218,29 +240,43 @@ int xdremux_texture_statistics(const char *inputPath, const char *outputPath, co
             Call(nativeContext, @"setExecutionStatus:", @[executionStatus]);
             NSMutableArray *gpuFailures = [NSMutableArray new];
             NSMutableArray *callOrder=[NSMutableArray new];report[@"native_call_order"]=callOrder;
+            NSUInteger snapshotRetries = 0;
             for (NSString *stage in @[@"setup", @"prewarm", @"prepareToProcess:", @"calculateStats", @"process"]) {
                 [callOrder addObject:stage];
-                report[@"stage"] = stage; Write(report, out);
+                report[@"stage"] = stage;
+                report[@"last_operation"] = [stage stringByAppendingString:@":begin"];
+                Write(report, out);
                 id<MTLCommandBuffer> explicitCommand = nil;
                 if ([stage isEqual:@"calculateStats"] || [stage isEqual:@"process"]) {
                     explicitCommand = [queue commandBuffer];
                     explicitCommand.label = [@"Texture producer " stringByAppendingString:stage];
+                    report[@"last_operation"] = [stage stringByAppendingString:@":bindCommandBuffer"];
                     Call(nativeContext, @"setCommandBuffer:", @[explicitCommand]);
                 }
+                report[@"last_operation"] = [stage stringByAppendingString:@":invoke"];
                 NSNumber *status = Call(effect, stage, [stage containsString:@":"] ? @[@0] : @[]);
+                report[@"last_operation"] = [stage stringByAppendingString:@":status"];
                 report[stage] = status; Write(report, out);
-                if ([stage isEqual:@"setup"]) Call(effect, @"setMetalCommandQueue:", @[queue]);
+                if ([stage isEqual:@"setup"]) {
+                    report[@"last_operation"] = @"setup:rebindCommandQueue";
+                    Call(effect, @"setMetalCommandQueue:", @[queue]);
+                }
                 if ([stage isEqual:@"calculateStats"] || [stage isEqual:@"process"] || [stage isEqual:@"finishProcessing"]) {
+                    report[@"last_operation"] = [stage stringByAppendingString:@":forceCommit"];
                     Call(nativeContext, @"forceCommit", @[]);
+                    report[@"last_operation"] = [stage stringByAppendingString:@":waitForIdle"];
                     Call(nativeContext, @"waitForIdle", @[]);
                 }
                 if (explicitCommand) {
+                    report[@"last_operation"] = [stage stringByAppendingString:@":commandBufferWait"];
                     if (explicitCommand.status == MTLCommandBufferStatusNotEnqueued || explicitCommand.status == MTLCommandBufferStatusEnqueued) [explicitCommand commit];
                     [explicitCommand waitUntilCompleted];
                     report[[stage stringByAppendingString:@"_command"]] = @{@"status": @(explicitCommand.status), @"error": explicitCommand.error.description ?: @""};
                 }
+                report[@"last_operation"] = [stage stringByAppendingString:@":gpuReceipt"];
                 RecordGPUExecution(report, executionStatus, gpuFailures);
                 Write(report, out);
+                report[@"last_operation"] = [stage stringByAppendingString:@":intermediates"];
                 @try {
                     NSDictionary *states = [effect valueForKey:@"_perPersonIntermediatesAndStats"];
                     id state = states[Call(person,@"faceID",@[])];
@@ -250,40 +286,71 @@ int xdremux_texture_statistics(const char *inputPath, const char *outputPath, co
                         report[@"native_intermediates"] = details;
                     }
                 } @catch (NSException *diagnostic) { report[@"intermediate_inspection_error"] = diagnostic.reason ?: @""; }
-                report[stage] = status; report[@"native_output_person_stats"] = nativeStats; Write(report, out);
+                // Report only private snapshots: the native processor retains
+                // the live stats dictionary and may still be updating it.
+                report[@"last_operation"] = [stage stringByAppendingString:@":statsSnapshot"];
+                report[stage] = status; report[@"native_output_person_stats"] = SnapshotStats(nativeStats, &snapshotRetries); report[@"native_stats_snapshot_retries"] = @(snapshotRetries);
+                report[@"last_operation"] = [stage stringByAppendingString:@":stageReport"];
+                Write(report, out);
                 if (status.intValue != 0) break;
             }
             BOOL productionCompleted=YES;
             for(NSString *stage in @[@"setup",@"prewarm",@"prepareToProcess:",@"calculateStats",@"process"])
                 productionCompleted &= report[stage]!=nil && [report[stage] intValue]==0;
             if (productionCompleted && nativeStats.count) {
+                report[@"last_operation"] = @"registerStatistics";
                 id effectName = Call(NSClassFromString(@"CMITextureStylesProcessor"), @"effectTypeToEffectName:", @[report[@"native_effect_type"] ?: @3]);
                 report[@"native_effect_name"] = effectName;
                 Call(person, @"setImageStats:", @[@{effectName: nativeStats}]);
+                report[@"last_operation"] = @"normalizePerson";
                 id normalized = Call(person, @"normalizeRelativeToCropRect:", @[[NSValue valueWithRect:full]]);
-                report[@"normalized_person_with_stats"] = PersonDictionary(normalized);
-                report[@"unadjusted_native_normalized_person_dictionary"] = Call(normalized,@"dictionaryRepresentation",@[]);
+                report[@"last_operation"] = @"normalizedPersonSnapshot";
+                report[@"normalized_person_with_stats"] = JSONCompatible(PersonDictionary(normalized));
+                report[@"unadjusted_native_normalized_person_dictionary"] = JSONCompatible(Call(normalized,@"dictionaryRepresentation",@[]));
+                report[@"native_output_person_stats"] = SnapshotStats(nativeStats, &snapshotRetries);
+                report[@"native_stats_snapshot_retries"] = @(snapshotRetries);
                 report[@"statistics_generation_completed"] = @YES;
             }
             // All statistics and rendering use the prepared effect before its
             // terminal finish. Fence both the native context and caller queue.
+            report[@"last_operation"] = @"terminalFence";
             Call(nativeContext,@"forceCommit",@[]);Call(nativeContext,@"waitForIdle",@[]);
             id<MTLCommandBuffer> fence=[queue commandBuffer];[fence commit];[fence waitUntilCompleted];
             report[@"terminal_queue_fence_status"]=@(fence.status);
-            [callOrder addObject:@"finishProcessing"];report[@"stage"]=@"finishProcessing";Write(report,out);
+            [callOrder addObject:@"finishProcessing"];report[@"stage"]=@"finishProcessing";report[@"last_operation"]=@"finishProcessing:invoke";Write(report,out);
             report[@"finishProcessing"]=Call(effect,@"finishProcessing",@[]);
+            report[@"last_operation"]=@"finishProcessing:fence";
             Call(nativeContext,@"forceCommit",@[]);Call(nativeContext,@"waitForIdle",@[]);
+            report[@"last_operation"]=@"finishProcessing:gpuReceipt";
             RecordGPUExecution(report, executionStatus, gpuFailures);
             BOOL operationsCompleted=productionCompleted && [report[@"finishProcessing"] intValue]==0 && fence.status==MTLCommandBufferStatusCompleted;
             report[@"native_statistics_operations_completed"]=@(operationsCompleted);
             report[@"native_returned_empty_statistics"]=@(operationsCompleted && !nativeStats.count);
             report[@"stage"]=@"finished";
+            report[@"last_operation"]=@"finished";
             CGImageRelease(image); CFRelease(source);
             CGColorSpaceRelease(srgb); CGColorSpaceRelease(working);
         } @catch (NSException *exception) {
-            report[@"exception"] = @{@"name": exception.name, @"reason": exception.reason ?: @""};
+            NSDictionary *record = @{@"name": exception.name ?: @"", @"reason": exception.reason ?: @"", @"stage": report[@"stage"] ?: @"", @"operation": report[@"last_operation"] ?: @""};
+            report[@"exception"] = record;
+            if (failure) *failure = record;
         }
+        if (transientExceptions.count) report[@"transient_exceptions"] = transientExceptions;
         Write(report, out);
         return report[@"exception"] ? 1 : 0;
     }
+}
+
+int xdremux_texture_statistics(const char *inputPath, const char *outputPath, const char *directoryPath, uint32_t selectedPerson, const char *effectName, const char *tuningJSON) {
+    NSMutableArray *transient = [NSMutableArray array];
+    for (NSUInteger attempt = 0; attempt < 2; attempt++) {
+        @autoreleasepool {
+            NSDictionary *failure = nil;
+            int status = XDTextureStatisticsAttempt(inputPath, outputPath, directoryPath, selectedPerson, effectName, tuningJSON, [transient copy], &failure);
+            if (status == 0) return 0;
+            if (attempt == 1 || !failure || ![failure[@"name"] isEqualToString:NSGenericException] || ![failure[@"reason"] containsString:@"was mutated while being enumerated"]) return status;
+            [transient addObject:failure];
+        }
+    }
+    return 1;
 }
