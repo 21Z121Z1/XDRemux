@@ -195,18 +195,18 @@ jobs:
           STRICT_RAW_BYTES: ${{ inputs.strict_raw_bytes }}
         run: |
           baseline="${XDREMUX_PERF_PR_BASE_SHA:-refs/remotes/origin/main}"
-          comparison_flags=""
+          comparison_args=()
           if [[ -n "$COMPARISON_BASE" ]]; then
             [[ "$COMPARISON_BASE" =~ ^[[:xdigit:]]{40}$ ]]
             baseline="$COMPARISON_BASE"
           fi
           if [[ "$STRICT_RAW_BYTES" == true ]]; then
-            comparison_flags="$comparison_flags --require-byte-identical"
+            comparison_args+=(--require-byte-identical)
           elif [[ "${{ github.event_name }}" == pull_request || -n "$COMPARISON_BASE" ]]; then
-            comparison_flags="$comparison_flags --require-equivalent"
+            comparison_args+=(--require-equivalent)
           fi
           if [[ "$PROFILE_REFERENCE" == true ]]; then
-            comparison_flags="$comparison_flags --profile-reference"
+            comparison_args+=(--profile-reference)
           fi
           python3 scripts/performance/compare_apple_styles_revisions.py \
             --cli "$GITHUB_WORKSPACE/target/release/xdremux" \
@@ -215,7 +215,7 @@ jobs:
             --expected-head "$(git rev-parse HEAD)" \
             --include-portrait \
             --output-dir artifacts/performance/styles-revision-comparison \
-            ${comparison_flags:+$comparison_flags} \
+            "${comparison_args[@]}" \
             2>&1 | tee artifacts/performance/styles-revision-comparison.log
 
       - name: Write performance summary

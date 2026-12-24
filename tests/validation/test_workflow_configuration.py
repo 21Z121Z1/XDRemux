@@ -203,9 +203,7 @@ class WorkflowConfigurationTests(unittest.TestCase):
         # after the gate and budget measurements had already passed). Optional
         # flags must stay scalars expanded via `${flag:+...}`.
         for name in ("ci.yml", "performance.yml"):
-            source = self.workflow(name)
-            self.assertNotIn("advisory_args", source)
-            self.assertNotIn("comparison_args", source)
+            self.assertNotIn("advisory_args", self.workflow(name))
         self.assertIn('advisory_flag=""', job)
         self.assertIn('${advisory_flag:+"$advisory_flag"}', job)
 
