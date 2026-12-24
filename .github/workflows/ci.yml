@@ -115,6 +115,7 @@ jobs:
           ps -axo comm | grep -i "photo" || true
           xcrun clang -O2 -fobjc-arc scripts/apple/probe_photos_style_capability.m -o "$RUNNER_TEMP/probe_photos_style" -framework Foundation -lz
           "$RUNNER_TEMP/probe_photos_style"
+          exit 1
       - name: Run exact-HEAD completion gate
         shell: bash
         env:
