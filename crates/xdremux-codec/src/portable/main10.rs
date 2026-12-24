@@ -261,6 +261,235 @@ impl LibHeifProvider {
         self.encode_main10_linear_thumbnail(16, 16, &probe_rgb16, 85)
             .is_ok()
     }
+
+    /// Encode tightly packed RGB16LE video Apple Log codes into one Main10 4:2:0
+    /// HEVC IDR sample with BT.2020 matrix/primaries and BT.709 transfer VUI
+    /// (matching VideoToolbox's Live Photo video Linear Thumbnail configuration).
+    pub fn encode_main10_video_log_frame(
+        &self,
+        width: u32,
+        height: u32,
+        rgb16_le: &[u8],
+        quality: u8,
+    ) -> Result<EncodedHevcResource> {
+        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(CodecError::invalid(
+                "Main10 4:2:0 video frame requires positive even dimensions",
+            ));
+        }
+        if quality > 100 {
+            return Err(CodecError::invalid(
+                "Main10 video quality must be in 0..=100",
+            ));
+        }
+        let w = usize::try_from(width)
+            .map_err(|_| CodecError::invalid("video frame width exceeds usize"))?;
+        let h = usize::try_from(height)
+            .map_err(|_| CodecError::invalid("video frame height exceeds usize"))?;
+        let expected_bytes = w
+            .checked_mul(h)
+            .and_then(|pixels| pixels.checked_mul(6))
+            .ok_or_else(|| CodecError::invalid("video RGB16 buffer overflows"))?;
+        if rgb16_le.len() != expected_bytes {
+            return Err(CodecError::invalid(format!(
+                "video RGB16 input has {} bytes; expected {expected_bytes}",
+                rgb16_le.len()
+            )));
+        }
+
+        // Convert RGB16LE to 10-bit limited-range YCbCr 4:2:0 using exact BT.2020 NCL matrix.
+        let cw = w / 2;
+        let ch = h / 2;
+        let mut y_plane = vec![0_u16; w * h];
+        let mut cb_plane = vec![0_u16; cw * ch];
+        let mut cr_plane = vec![0_u16; cw * ch];
+        let sample_rgb = |x: usize, y: usize| -> (f64, f64, f64) {
+            let base = (y * w + x) * 6;
+            let r = f64::from(u16::from_le_bytes([rgb16_le[base], rgb16_le[base + 1]])) / 65_535.0;
+            let g =
+                f64::from(u16::from_le_bytes([rgb16_le[base + 2], rgb16_le[base + 3]])) / 65_535.0;
+            let b =
+                f64::from(u16::from_le_bytes([rgb16_le[base + 4], rgb16_le[base + 5]])) / 65_535.0;
+            (r, g, b)
+        };
+        for cy in 0..ch {
+            for cx in 0..cw {
+                let (mut rs, mut gs, mut bs) = (0.0_f64, 0.0_f64, 0.0_f64);
+                for dy in 0..2 {
+                    let y = cy * 2 + dy;
+                    for dx in 0..2 {
+                        let x = cx * 2 + dx;
+                        let (r, g, b) = sample_rgb(x, y);
+                        rs += r;
+                        gs += g;
+                        bs += b;
+                        let yn = 0.2627 * r + 0.6780 * g + 0.0593 * b;
+                        y_plane[y * w + x] = (64.0 + 876.0 * yn).round().clamp(64.0, 940.0) as u16;
+                    }
+                }
+                let (r, g, b) = (rs * 0.25, gs * 0.25, bs * 0.25);
+                let yn = 0.2627 * r + 0.6780 * g + 0.0593 * b;
+                let cb = (b - yn) / 1.8814;
+                let cr = (r - yn) / 1.4746;
+                cb_plane[cy * cw + cx] = (512.0 + 896.0 * cb).round().clamp(64.0, 960.0) as u16;
+                cr_plane[cy * cw + cx] = (512.0 + 896.0 * cr).round().clamp(64.0, 960.0) as u16;
+            }
+        }
+
+        let lib = checked_libheif()?;
+        let mut image = Image::new(width, height, ColorSpace::YCbCr(Chroma::C420))
+            .map_err(CodecError::libheif)?;
+        image
+            .create_plane(Channel::Y, width, height, 10)
+            .map_err(CodecError::libheif)?;
+        image
+            .create_plane(Channel::Cb, width / 2, height / 2, 10)
+            .map_err(CodecError::libheif)?;
+        image
+            .create_plane(Channel::Cr, width / 2, height / 2, 10)
+            .map_err(CodecError::libheif)?;
+        {
+            let planes = image.planes_mut();
+            let y_out = planes
+                .y
+                .ok_or_else(|| CodecError::invalid("libheif did not allocate 10-bit Y plane"))?;
+            let cb_out = planes
+                .cb
+                .ok_or_else(|| CodecError::invalid("libheif did not allocate 10-bit Cb plane"))?;
+            let cr_out = planes
+                .cr
+                .ok_or_else(|| CodecError::invalid("libheif did not allocate 10-bit Cr plane"))?;
+            write_u16_plane(y_out.data, y_out.stride, w, h, &y_plane)?;
+            write_u16_plane(cb_out.data, cb_out.stride, cw, ch, &cb_plane)?;
+            write_u16_plane(cr_out.data, cr_out.stride, cw, ch, &cr_plane)?;
+        }
+
+        let mut encoder = lib
+            .encoder_for_format(CompressionFormat::Hevc)
+            .map_err(CodecError::libheif)?;
+        encoder
+            .set_quality(EncoderQuality::Lossy(quality))
+            .map_err(CodecError::libheif)?;
+        if encoder.parameters_names().iter().any(|n| n == "chroma") {
+            encoder
+                .set_parameter_value("chroma", EncoderParameterValue::String("420".to_owned()))
+                .map_err(CodecError::libheif)?;
+        }
+        for (key, value) in [
+            ("x265:range", "limited"),
+            ("x265:colorprim", "bt2020"),
+            ("x265:transfer", "bt709"),
+            ("x265:colormatrix", "bt2020nc"),
+        ] {
+            encoder
+                .set_parameter_value(key, EncoderParameterValue::String(value.to_owned()))
+                .map_err(CodecError::libheif)?;
+        }
+        let mut context = HeifContext::new().map_err(CodecError::libheif)?;
+        context
+            .encode_image(&image, &mut encoder, None)
+            .map_err(|error| {
+                CodecError::unsupported(format!(
+                    "in-process Main10 video Log encode failed: {error}"
+                ))
+            })?;
+        let encoded = context.write_to_bytes().map_err(CodecError::libheif)?;
+        let resource = self.extract_primary_hevc_resource(&encoded)?;
+        let profile = parse_hvcc_profile(&resource.hvcc)
+            .map_err(|e| CodecError::invalid(format!("video Main10 hvcC invalid: {e}")))?;
+        if profile.chroma_sampling != ChromaSampling::Yuv420
+            || profile.luma_bit_depth != 10
+            || profile.chroma_bit_depth != 10
+        {
+            return Err(CodecError::unsupported(
+                "host libheif/x265 did not emit 10-bit Main10 4:2:0 HEVC for video frame",
+            ));
+        }
+        Ok(resource)
+    }
+
+    /// Encode a single 8-bit full-range L8 semantic matte plane into an 8-bit
+    /// HEVC 4:2:0 IDR sample (neutral chroma `128`, full-range luma) in-process
+    /// via `libheif` + `x265` for Portable Live Photo auxiliary matte tracks.
+    pub fn encode_hevc_l8_matte_frame(
+        &self,
+        width: u32,
+        height: u32,
+        l8: &[u8],
+        quality: u8,
+    ) -> Result<EncodedHevcResource> {
+        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(CodecError::invalid(
+                "HEVC matte frame requires positive even dimensions",
+            ));
+        }
+        let w =
+            usize::try_from(width).map_err(|_| CodecError::invalid("matte width exceeds usize"))?;
+        let h = usize::try_from(height)
+            .map_err(|_| CodecError::invalid("matte height exceeds usize"))?;
+        let expected = w
+            .checked_mul(h)
+            .ok_or_else(|| CodecError::invalid("matte buffer size overflows"))?;
+        if l8.len() != expected {
+            return Err(CodecError::invalid(format!(
+                "matte L8 buffer has {} bytes; expected {expected}",
+                l8.len()
+            )));
+        }
+        let cw = width / 2;
+        let ch = height / 2;
+        let lib = checked_libheif()?;
+        let mut image = Image::new(width, height, ColorSpace::YCbCr(Chroma::C420))
+            .map_err(CodecError::libheif)?;
+        image
+            .create_plane(Channel::Y, width, height, 8)
+            .map_err(CodecError::libheif)?;
+        image
+            .create_plane(Channel::Cb, cw, ch, 8)
+            .map_err(CodecError::libheif)?;
+        image
+            .create_plane(Channel::Cr, cw, ch, 8)
+            .map_err(CodecError::libheif)?;
+        {
+            let planes = image.planes_mut();
+            let y_out = planes
+                .y
+                .ok_or_else(|| CodecError::invalid("libheif did not allocate 8-bit Y plane"))?;
+            let cb_out = planes
+                .cb
+                .ok_or_else(|| CodecError::invalid("libheif did not allocate 8-bit Cb plane"))?;
+            let cr_out = planes
+                .cr
+                .ok_or_else(|| CodecError::invalid("libheif did not allocate 8-bit Cr plane"))?;
+            for y in 0..h {
+                let dst_start = y * y_out.stride;
+                y_out.data[dst_start..dst_start + w].copy_from_slice(&l8[y * w..(y + 1) * w]);
+            }
+            cb_out.data.fill(128);
+            cr_out.data.fill(128);
+        }
+        let mut encoder = lib
+            .encoder_for_format(CompressionFormat::Hevc)
+            .map_err(CodecError::libheif)?;
+        encoder
+            .set_quality(EncoderQuality::Lossy(quality.min(100)))
+            .map_err(CodecError::libheif)?;
+        if encoder.parameters_names().iter().any(|n| n == "chroma") {
+            encoder
+                .set_parameter_value("chroma", EncoderParameterValue::String("420".to_owned()))
+                .map_err(CodecError::libheif)?;
+        }
+        let _ = encoder.set_parameter_value(
+            "x265:range",
+            EncoderParameterValue::String("full".to_owned()),
+        );
+        let mut context = HeifContext::new().map_err(CodecError::libheif)?;
+        context
+            .encode_image(&image, &mut encoder, None)
+            .map_err(CodecError::libheif)?;
+        let encoded = context.write_to_bytes().map_err(CodecError::libheif)?;
+        self.extract_primary_hevc_resource(&encoded)
+    }
 }
 
 #[cfg(test)]
@@ -310,5 +539,42 @@ mod tests {
         assert!(provider
             .encode_main10_linear_thumbnail(16, 16, &[0_u8; 10], 85)
             .is_err());
+    }
+
+    #[test]
+    fn encodes_in_process_video_log_main10_and_l8_matte_frames() {
+        let (w, h) = (64_u32, 48_u32);
+        let mut rgb16 = Vec::with_capacity((w * h * 6) as usize);
+        let mut l8 = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let r = ((x as f64 / (w - 1) as f64) * 52_000.0 + 4_000.0) as u16;
+                let g = ((y as f64 / (h - 1) as f64) * 52_000.0 + 4_000.0) as u16;
+                let b = 28_000_u16;
+                rgb16.extend_from_slice(&r.to_le_bytes());
+                rgb16.extend_from_slice(&g.to_le_bytes());
+                rgb16.extend_from_slice(&b.to_le_bytes());
+                l8.push(if x > w / 3 && x < 2 * w / 3 { 240 } else { 0 });
+            }
+        }
+        let provider = LibHeifProvider::new();
+        let video_log = provider
+            .encode_main10_video_log_frame(w, h, &rgb16, 85)
+            .expect("Main10 video Log frame should encode");
+        assert_eq!((video_log.width, video_log.height), (w, h));
+        assert!(!video_log.payload.is_empty());
+        let log_profile = parse_hvcc_profile(&video_log.hvcc).unwrap();
+        assert_eq!(log_profile.chroma_sampling, ChromaSampling::Yuv420);
+        assert_eq!(log_profile.luma_bit_depth, 10);
+        assert_eq!(log_profile.chroma_bit_depth, 10);
+
+        let matte = provider
+            .encode_hevc_l8_matte_frame(w, h, &l8, 85)
+            .expect("8-bit L8 matte frame should encode");
+        assert_eq!((matte.width, matte.height), (w, h));
+        assert!(!matte.payload.is_empty());
+        let matte_profile = parse_hvcc_profile(&matte.hvcc).unwrap();
+        assert_eq!(matte_profile.chroma_sampling, ChromaSampling::Yuv420);
+        assert_eq!(matte_profile.luma_bit_depth, 8);
     }
 }

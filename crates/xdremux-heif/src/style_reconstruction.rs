@@ -389,6 +389,217 @@ pub fn extract_style_reconstruction_resources(
     })
 }
 
+fn auxc_uri_str(source: &[u8], range: std::ops::Range<usize>) -> Option<String> {
+    let boxes = parse_boxes(source, range).ok()?;
+    let property = boxes.first()?;
+    let payload = source.get(property.data_start + 4..property.data_end)?;
+    let end = payload
+        .iter()
+        .position(|b| *b == 0)
+        .unwrap_or(payload.len());
+    Some(String::from_utf8_lossy(&payload[..end]).into_owned())
+}
+
+fn is_strippable_style_or_matte_uri(uri: &str) -> bool {
+    let lower = uri.to_ascii_lowercase();
+    if lower.contains("hdrgainmap") || lower.contains("gainmap") {
+        return false;
+    }
+    lower.contains("linearthumbnail")
+        || lower.contains("styledeltamap")
+        || lower.contains("portraiteffectsmatte")
+        || lower.contains("semanticskinmatte")
+        || lower.contains("semanticskymatte")
+        || lower.contains("semantichairmatte")
+        || lower.contains("semanticteethmatte")
+        || lower.contains("semanticglassesmatte")
+        || lower.contains("semanticpersonmatte")
+        || lower.starts_with("tag:apple.com,2026:photo:aux:")
+        || lower.starts_with("tag:apple.com,2023:photo:aux:")
+}
+
+/// Remove Photographic Styles, Texture Styles, Linear Thumbnail, StyleDeltaMap,
+/// and Apple semantic matte auxiliary items from a still HEIC while preserving
+/// the primary image, HDR Gain Map (`tmap` and/or Apple `hdrgainmap`), EXIF,
+/// XMP, and original compressed HEVC item payloads verbatim.
+pub fn strip_apple_styles_still_heif(source: &[u8]) -> Result<Vec<u8>> {
+    let roots = parse_boxes(source, 0..source.len())?;
+    let ftyp = roots
+        .iter()
+        .find(|b| b.kind == FourCC::new(*b"ftyp"))
+        .ok_or_else(|| invalid("missing HEIF ftyp box"))?;
+    let mut metas = roots.iter().filter(|b| b.kind == FourCC::new(*b"meta"));
+    let root = metas
+        .next()
+        .ok_or_else(|| invalid("missing HEIF meta box"))?;
+    if metas.next().is_some() {
+        return Err(invalid("ambiguous HEIF meta box"));
+    }
+    let meta = parse_meta_box(source, root)?;
+    let meta_children = parse_boxes(source, root.data_start + 4..root.data_end)?;
+    let hdlr = meta_children
+        .iter()
+        .find(|b| b.kind == FourCC::new(*b"hdlr"))
+        .ok_or_else(|| invalid("missing HEIF handler"))?;
+
+    let mut dropped_roots = BTreeSet::new();
+    for item in &meta.iinf.entries {
+        if item.item_id == meta.primary_item_id {
+            continue;
+        }
+        if item.item_type == Some(FourCC::new(*b"uri ")) {
+            let raw = &source[item.box_range.clone()];
+            if raw.windows(6).any(|w| w == b"styles" || w == b"Styles")
+                || raw.windows(7).any(|w| w == b"texture")
+                || raw.ends_with(STYLE_URI)
+            {
+                dropped_roots.insert(item.item_id);
+                continue;
+            }
+        }
+        let has_strippable_auxc = meta
+            .ipma
+            .entries
+            .iter()
+            .find(|e| e.item_id == item.item_id)
+            .is_some_and(|entry| {
+                entry.associations.iter().any(|assoc| {
+                    meta.properties.iter().any(|prop| {
+                        prop.index == u32::from(assoc.property_index)
+                            && prop.kind == FourCC::new(*b"auxC")
+                            && auxc_uri_str(source, prop.box_range.clone())
+                                .as_deref()
+                                .is_some_and(is_strippable_style_or_matte_uri)
+                    })
+                })
+            });
+        if has_strippable_auxc {
+            dropped_roots.insert(item.item_id);
+        }
+    }
+
+    // Collect all items reachable from non-dropped roots (primary, tmap, kept aux, exif, etc.)
+    // while dropping any tiles owned exclusively by dropped roots.
+    let mut dropped_all = BTreeSet::new();
+    for &drop_id in &dropped_roots {
+        dropped_all.extend(image_ids(&meta, drop_id));
+    }
+    let mut protected = image_ids(&meta, meta.primary_item_id);
+    for item in &meta.iinf.entries {
+        if !dropped_roots.contains(&item.item_id) && !dropped_all.contains(&item.item_id) {
+            protected.extend(image_ids(&meta, item.item_id));
+        }
+    }
+    let kept_ids: BTreeSet<u32> = meta
+        .iinf
+        .entries
+        .iter()
+        .map(|item| item.item_id)
+        .filter(|id| protected.contains(id) && !dropped_roots.contains(id))
+        .collect();
+
+    let mut mdat = Vec::new();
+    let mut locations = Vec::new();
+    let mut infos = Vec::new();
+    for item in &meta.iinf.entries {
+        if !kept_ids.contains(&item.item_id) {
+            continue;
+        }
+        infos.push(source[item.box_range.clone()].to_vec());
+        if let Some(loc) = meta.iloc.entries.iter().find(|e| e.item_id == item.item_id) {
+            let bytes = crate::validation::item_payload(source, meta.idat.as_ref(), loc)?;
+            locations.push(IlocEntry {
+                item_id: item.item_id,
+                construction_method: 0,
+                data_reference_index: 0,
+                base_offset: 0,
+                extents: vec![IlocExtent {
+                    index: None,
+                    offset: mdat.len() as u64,
+                    length: bytes.len() as u64,
+                }],
+            });
+            mdat.extend_from_slice(&bytes);
+        }
+    }
+
+    let associations = meta
+        .ipma
+        .entries
+        .iter()
+        .filter(|e| kept_ids.contains(&e.item_id))
+        .cloned()
+        .collect::<Vec<_>>();
+    let refs = meta
+        .iref
+        .as_ref()
+        .map(|r| {
+            r.entries
+                .iter()
+                .filter_map(|entry| {
+                    if !kept_ids.contains(&entry.from_item_id) {
+                        return None;
+                    }
+                    let targets = entry
+                        .to_item_ids
+                        .iter()
+                        .copied()
+                        .filter(|t| kept_ids.contains(t))
+                        .collect::<Vec<_>>();
+                    (!targets.is_empty()).then_some(xdremux_format::isobmff::IrefEntry {
+                        kind: entry.kind,
+                        from_item_id: entry.from_item_id,
+                        to_item_ids: targets,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let props = meta
+        .properties
+        .iter()
+        .flat_map(|p| source[p.box_range.clone()].iter().copied())
+        .collect::<Vec<_>>();
+    let mut iprp_body = make_box(FourCC::new(*b"ipco"), &props)?;
+    iprp_body.extend(make_ipma_box(1, 1, &associations)?);
+    let iprp = make_box(FourCC::new(*b"iprp"), &iprp_body)?;
+
+    // Preserve any grpl (e.g., altr for tmap) whose entities are all kept.
+    let grpl_bytes: Vec<u8> = meta_children
+        .iter()
+        .filter(|b| b.kind == FourCC::new(*b"grpl"))
+        .flat_map(|b| source[b.box_range()].iter().copied())
+        .collect();
+
+    let iinf_version = if meta.iinf.entries.len() > u16::MAX as usize {
+        1
+    } else {
+        0
+    };
+    let build_meta = |locs: &[IlocEntry]| -> Result<Vec<u8>> {
+        let mut body = source[hdlr.box_range()].to_vec();
+        body.extend(make_pitm_box(1, meta.primary_item_id)?);
+        body.extend(make_iloc_box(2, 8, 8, 0, 0, locs)?);
+        body.extend(make_iinf_box(iinf_version, &infos)?);
+        body.extend(&iprp);
+        if !refs.is_empty() {
+            body.extend(make_iref_box(1, &refs)?);
+        }
+        body.extend(&grpl_bytes);
+        Ok(make_full_box(FourCC::new(*b"meta"), 0, 0, &body)?)
+    };
+    let ftyp_bytes = &source[ftyp.box_range()];
+    let offset = (ftyp_bytes.len() + build_meta(&locations)?.len() + 8) as u64;
+    for entry in &mut locations {
+        entry.extents[0].offset += offset;
+    }
+    let mut output = ftyp_bytes.to_vec();
+    output.extend(build_meta(&locations)?);
+    output.extend(make_box(FourCC::new(*b"mdat"), &mdat)?);
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -620,6 +831,17 @@ mod tests {
         assert_ne!(
             primary_image_signature(&changed).unwrap(),
             primary_image_signature(&fixture()).unwrap()
+        );
+    }
+    #[test]
+    fn strip_removes_styles_and_preserves_primary_image_signature() {
+        let source = fixture();
+        assert!(extract_style_reconstruction_resources(&source).is_ok());
+        let stripped = strip_apple_styles_still_heif(&source).unwrap();
+        assert!(extract_style_reconstruction_resources(&stripped).is_err());
+        assert_eq!(
+            primary_image_signature(&stripped).unwrap(),
+            primary_image_signature(&source).unwrap()
         );
     }
 }
