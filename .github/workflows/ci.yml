@@ -107,23 +107,14 @@ jobs:
             xcodebuild -version
           } | tee artifacts/product-integration/macos-environment.log
 
-      - name: Temporary live-styles crash diagnostic (remove before release gate)
+      - name: Temporary Photos Style capability probe (remove before release gate)
         run: |
           set -euo pipefail
-          swift build -c release --product xdremux-apple-adapter
-          cargo build --locked --release -p xdremux-cli --bin xdremux --bin xdremux-dev
-          python3 - <<'PYEOF'
-          import os, subprocess, tempfile
-          adapter = subprocess.check_output(["swift", "build", "-c", "release", "--show-bin-path"], text=True).strip() + "/xdremux-apple-adapter"
-          env = dict(os.environ, XDREMUX_TRACE_LIVE_STYLES="1")
-          with tempfile.TemporaryDirectory() as d:
-              proc = subprocess.run([
-                  "python3", "scripts/apple/check_live_photo_styles.py",
-                  "--cli", os.path.join(os.environ["GITHUB_WORKSPACE"], "target/release/xdremux"),
-                  "--adapter", adapter, "--probe-runtime-tags",
-              ], env=env)
-          raise SystemExit(proc.returncode)
-          PYEOF
+          sw_vers
+          /usr/sbin/sysctl -n hw.model || sysctl -n hw.model || true
+          ps -axo comm | grep -i "photo" || true
+          xcrun clang -O2 -fobjc-arc scripts/apple/probe_photos_style_capability.m -o "$RUNNER_TEMP/probe_photos_style" -framework Foundation -lz
+          "$RUNNER_TEMP/probe_photos_style"
       - name: Run exact-HEAD completion gate
         shell: bash
         env:
