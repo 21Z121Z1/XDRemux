@@ -29,13 +29,21 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
-let arguments = CommandLine.arguments
-guard arguments.count == 3 else {
+let rawArguments = Array(CommandLine.arguments.dropFirst())
+// Xcode 27.3's `swift script.swift` driver can pass the full swift-frontend
+// invocation to -interpret, with script arguments following the last "--".
+let arguments: [String]
+if let separator = rawArguments.lastIndex(of: "--") {
+    arguments = Array(rawArguments[rawArguments.index(after: separator)...])
+} else {
+    arguments = rawArguments
+}
+guard arguments.count == 2 else {
     fail("usage: read_oriented_heif_imageio.swift <heic> <expected.json>")
 }
 
-let heicURL = URL(fileURLWithPath: arguments[1])
-let expectedURL = URL(fileURLWithPath: arguments[2])
+let heicURL = URL(fileURLWithPath: arguments[0])
+let expectedURL = URL(fileURLWithPath: arguments[1])
 let expectedData = try Data(contentsOf: expectedURL)
 let expected = try JSONDecoder().decode(Expected.self, from: expectedData)
 
