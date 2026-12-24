@@ -130,6 +130,86 @@ jobs:
           python3 scripts/ci/agent_completion_gate.py verify \
             ".codex/verification-receipts/$(git rev-parse HEAD).json"
 
+      # Single-runner release gate: real-fixture corpus check and strict performance
+      # budget execute on this same xcode-27 runner and checkout after the exact-HEAD
+      # receipt, instead of spawning sibling macOS jobs that compete for the
+      # single-slot xcode-27 pool. Cross-revision baseline rebuilds stay in the
+      # manual performance.yml diagnostics workflow.
+      - name: Verify real fixture identities and canonical corpus
+        if: needs.changes.outputs.product == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd fixtures && shasum -a 256 -c SHA256SUMS)
+          cargo build --locked -p xdremux-cli --bin xdremux --bin xdremux-dev --example revision_equivalence
+          target/debug/examples/revision_equivalence --check-only target/debug/xdremux \
+            2>&1 | tee artifacts/product-integration/real-fixture-corpus.log
+
+      - name: Build targeted release product for performance budget
+        if: needs.changes.outputs.product == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/performance
+          cargo build --locked --release -p xdremux-cli \
+            --bin xdremux --bin xdremux-dev \
+            --example performance_numeric --example performance_measure \
+            2>&1 | tee artifacts/performance/rust-release-build.log
+          swift build -c release --product xdremux-apple-adapter \
+            2>&1 | tee artifacts/performance/apple-adapter-build.log
+          echo "XDREMUX_PERF_APPLE_ADAPTER=$(swift build -c release --show-bin-path)/xdremux-apple-adapter" >> "$GITHUB_ENV"
+
+      - name: Measure and enforce stable-runner performance budget
+        if: needs.changes.outputs.product == 'true'
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          XDREMUX_PERF_NUMERIC: ${{ github.workspace }}/target/release/examples/performance_numeric
+          XDREMUX_PERF_MEASURE: ${{ github.workspace }}/target/release/examples/performance_measure
+        run: |
+          set -euo pipefail
+          python3 -m unittest tests.test_product_benchmark tests.test_performance_budget \
+            2>&1 | tee artifacts/performance/design-policy.log
+          python3 scripts/performance/benchmark_rust_product.py \
+            --cli "$GITHUB_WORKSPACE/target/release/xdremux" \
+            --apple-adapter "$XDREMUX_PERF_APPLE_ADAPTER" \
+            --warmup 1 \
+            --iterations 5 \
+            --output artifacts/performance/product-benchmark.json \
+            2>&1 | tee artifacts/performance/product-benchmark.log
+          python3 scripts/performance/characterize_apple_adapter_launches.py \
+            --cli "$GITHUB_WORKSPACE/target/release/xdremux" \
+            --apple-adapter "$XDREMUX_PERF_APPLE_ADAPTER" \
+            --output artifacts/performance/apple-adapter-launches.json \
+            2>&1 | tee artifacts/performance/apple-adapter-launches.log
+          advisory_args=()
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            advisory_args+=(--advisory-timing)
+          fi
+          python3 scripts/performance/check_performance_budget.py \
+            --baseline benchmarks/macos27-arm64-product-baseline.json \
+            --benchmark artifacts/performance/product-benchmark.json \
+            --launches artifacts/performance/apple-adapter-launches.json \
+            --expected-head "$(git rev-parse HEAD)" \
+            "${advisory_args[@]}" \
+            2>&1 | tee artifacts/performance/regression-budget.log
+          target/release/examples/performance_numeric \
+            --baseline benchmarks/macos27-arm64-product-baseline.json \
+            --benchmark artifacts/performance/product-benchmark.json \
+            --launches artifacts/performance/apple-adapter-launches.json \
+            --expected-head "$(git rev-parse HEAD)" \
+            "${advisory_args[@]}" \
+            2>&1 | tee artifacts/performance/regression-budget-rust.log
+
+      - name: Upload single-runner performance evidence
+        if: ${{ always() && needs.changes.outputs.product == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: xdremux-ci-performance-${{ env.EXPECTED_HEAD }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: artifacts/performance/
+
       - name: Upload completion receipt
         if: always()
         uses: actions/upload-artifact@v7

@@ -320,6 +320,17 @@ jobs:
             --expected-semver "$env:RELEASE_SEMVER"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item "$env:RUNNER_TEMP\staging\$name-linkage.json" "$env:RUNNER_TEMP\release-evidence\"
+      - name: Exercise Windows models verify helper and ORT lookup contracts on real Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:RUSTFLAGS = "-C target-feature=+crt-static"
+          $env:PATH = "$env:RUNNER_TEMP\xdremux-native\prefix\bin;$env:PATH"
+          $cargoConfig = "$env:RUNNER_TEMP\heif-links.toml"
+          cargo test --locked --release --target x86_64-pc-windows-msvc -p xdremux-cli --test models_verify --config $cargoConfig
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --release --target x86_64-pc-windows-msvc -p xdremux-infer --bin xdremux-infer ort_runner::tests --config $cargoConfig
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v7
         with:
           name: release-asset-windows-x86_64

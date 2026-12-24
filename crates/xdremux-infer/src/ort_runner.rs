@@ -37,41 +37,50 @@ pub struct OrtRunner {
     sessions: BTreeMap<String, Session>,
 }
 
-fn candidate_ort_dylib_paths() -> Vec<PathBuf> {
+fn candidate_ort_dylib_paths_with(
+    explicit: Option<std::ffi::OsString>,
+    exe_dir: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
-    if let Ok(explicit) = std::env::var("ORT_DYLIB_PATH") {
+    if let Some(explicit) = explicit {
         let p = PathBuf::from(explicit);
         if !p.as_os_str().is_empty() {
             candidates.push(p);
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            #[cfg(target_os = "macos")]
-            candidates.push(dir.join("libonnxruntime.dylib"));
-            #[cfg(target_os = "linux")]
-            candidates.push(dir.join("libonnxruntime.so"));
-            #[cfg(target_os = "windows")]
-            candidates.push(dir.join("onnxruntime.dll"));
-        }
+    if let Some(dir) = exe_dir {
+        #[cfg(target_os = "macos")]
+        candidates.push(dir.join("libonnxruntime.dylib"));
+        #[cfg(target_os = "linux")]
+        candidates.push(dir.join("libonnxruntime.so"));
+        #[cfg(target_os = "windows")]
+        candidates.push(dir.join("onnxruntime.dll"));
     }
     #[cfg(target_os = "macos")]
     {
         candidates.push(PathBuf::from("/opt/homebrew/lib/libonnxruntime.dylib"));
         candidates.push(PathBuf::from("/usr/local/lib/libonnxruntime.dylib"));
-        candidates.push(PathBuf::from("libonnxruntime.dylib"));
     }
     #[cfg(target_os = "linux")]
     {
         candidates.push(PathBuf::from("/usr/lib/libonnxruntime.so"));
         candidates.push(PathBuf::from("/usr/local/lib/libonnxruntime.so"));
-        candidates.push(PathBuf::from("libonnxruntime.so"));
     }
-    #[cfg(target_os = "windows")]
-    {
-        candidates.push(PathBuf::from("onnxruntime.dll"));
-    }
+    // Never fall back to a bare library filename. On Windows a bare
+    // `onnxruntime.dll` makes LoadLibrary search System32 and bind the OS inbox
+    // Windows ML runtime instead of a verified packaged ORT (or fail closed when
+    // ORT is intentionally absent); on other platforms bare names also depend on
+    // cwd or loader environment search paths. Trust only explicit ORT_DYLIB_PATH,
+    // the helper's sibling directory, or known absolute system library paths.
     candidates
+}
+
+fn candidate_ort_dylib_paths() -> Vec<PathBuf> {
+    let explicit = std::env::var_os("ORT_DYLIB_PATH");
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    candidate_ort_dylib_paths_with(explicit, exe_dir.as_deref())
 }
 
 fn platform_execution_providers() -> (Vec<ExecutionProviderDispatch>, &'static str) {
@@ -1061,4 +1070,70 @@ fn partition_person_mask_for_face(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::candidate_ort_dylib_paths_with;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn default_ort_candidates_are_directory_qualified_not_bare_filenames() {
+        let exe_dir = if cfg!(windows) {
+            Path::new("C:\\xdremux-test-helper\\bin")
+        } else {
+            Path::new("/tmp/xdremux-test-helper/bin")
+        };
+        let candidates = candidate_ort_dylib_paths_with(None, Some(exe_dir));
+        assert!(!candidates.is_empty());
+        for candidate in &candidates {
+            assert!(
+                candidate.is_absolute()
+                    && candidate
+                        .parent()
+                        .is_some_and(|p| !p.as_os_str().is_empty()),
+                "candidate must be directory-qualified, never a bare loader name: {}",
+                candidate.display()
+            );
+        }
+
+        #[cfg(windows)]
+        for candidate in &candidates {
+            assert_eq!(
+                candidate.parent(),
+                Some(exe_dir),
+                "Windows default discovery must only check the helper sibling directory"
+            );
+        }
+
+        let without_exe = candidate_ort_dylib_paths_with(None, None);
+        assert!(without_exe.iter().all(|p| p.is_absolute()));
+        #[cfg(windows)]
+        assert!(
+            without_exe.is_empty(),
+            "no bare System32 or cwd fallback on Windows"
+        );
+    }
+
+    #[test]
+    fn explicit_ort_dylib_path_is_first_and_empty_value_is_ignored() {
+        let exe_dir = if cfg!(windows) {
+            Path::new("C:\\xdremux-test-helper\\bin")
+        } else {
+            Path::new("/tmp/xdremux-test-helper/bin")
+        };
+        let explicit = candidate_ort_dylib_paths_with(
+            Some(std::ffi::OsString::from(
+                "/custom/ort/libonnxruntime-custom",
+            )),
+            Some(exe_dir),
+        );
+        assert_eq!(
+            explicit.first(),
+            Some(&PathBuf::from("/custom/ort/libonnxruntime-custom"))
+        );
+
+        let empty = candidate_ort_dylib_paths_with(Some(std::ffi::OsString::new()), Some(exe_dir));
+        assert_eq!(empty, candidate_ort_dylib_paths_with(None, Some(exe_dir)));
+    }
 }

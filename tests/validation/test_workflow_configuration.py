@@ -22,7 +22,6 @@ PRODUCT_CONCURRENCY_GROUP = (
     "group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}"
 )
 PRODUCT_CANCEL_IN_PROGRESS = "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
-MACOS_POOL_MAPPING = "runs-on: ${{ matrix.os == 'macos-latest' && 'xcode-27' || matrix.os }}"
 
 
 class WorkflowConfigurationTests(unittest.TestCase):
@@ -157,36 +156,61 @@ class WorkflowConfigurationTests(unittest.TestCase):
                 workflow = self.workflow(name)
                 self.assertIn(PRODUCT_CANCEL_IN_PROGRESS, workflow)
                 self.assertNotIn("cancel-in-progress: true", workflow)
-        # Non-PR runs on main or an RC ref must never cancel sibling exact-SHA runs.
+        # Portable CLI tests run on their native OS pools only (never macos-latest
+        # competing on xcode-27 with exact-head), and macOS packages are manual replay.
         cli_core = self.workflow("rust-cli-core.yml")
         self.assertIn("name: portable-cli (${{ matrix.os }})", cli_core)
-        self.assertIn(MACOS_POOL_MAPPING, cli_core)
-        self.assertNotIn("\n    runs-on: ${{ matrix.os }}\n", cli_core)
-        # Draft PRs defer heavy macOS jobs but ready_for_review runs the full gate,
-        # and performance paths keep Rust source filters on PRs.
+        self.assertIn("\n    runs-on: ${{ matrix.os }}\n", cli_core)
+        self.assertIn('fromJSON(\'["ubuntu-latest", "windows-latest"]\')', cli_core)
+        macos_package_if = cli_core.split("  macos-package:\n", 1)[1].split("    runs-on:", 1)[0]
+        self.assertIn("github.event_name == 'workflow_dispatch'", macos_package_if)
+        # Deep performance diagnostics are manual-only so main/PR runs have one
+        # xcode-27 owner (ci.yml exact-head). Non-draft PRs still run exact-head fully.
         performance = self.workflow("performance.yml")
-        self.assertIn("ready_for_review", self.event_block(performance, "pull_request"))
-        self.assertIn('"crates/*/src/**"', self.event_block(performance, "pull_request"))
+        performance_events = performance.split("permissions:", 1)[0]
+        self.assertIn("  workflow_dispatch:", performance_events)
+        self.assertNotIn("  pull_request:", performance_events)
+        self.assertNotIn("  push:", performance_events)
         self.assertIn("!github.event.pull_request.draft", performance.split("  rust-performance:\n", 1)[1])
+        self.assertIn("!github.event.pull_request.draft", self.workflow("ci.yml").split("  exact-head:\n", 1)[1])
         self.assertFalse((WORKFLOW_ROOT / "weekly-agent-fix.yml").exists())
 
+    def test_release_gate_is_single_runner_and_non_competing(self) -> None:
+        from scripts.distribution.release_gate import REQUIRED_NAMED_CHECKS, REQUIRED_WORKFLOWS
+
+        self.assertEqual(REQUIRED_WORKFLOWS, (".github/workflows/ci.yml",))
+        self.assertEqual(REQUIRED_NAMED_CHECKS, ("exact-head",))
+        ci = self.workflow("ci.yml")
+        job = ci.split("  exact-head:\n", 1)[1]
+        self.assertIn("runs-on: ${{ needs.changes.outputs.runner || 'ubuntu-latest' }}", job)
+        for step in (
+            "Run exact-HEAD completion gate",
+            "Verify real fixture identities and canonical corpus",
+            "Build targeted release product for performance budget",
+            "Measure and enforce stable-runner performance budget",
+        ):
+            self.assertIn(f"- name: {step}", job)
+        self.assertIn("scripts/performance/check_performance_budget.py", job)
+        self.assertIn("performance_numeric", job)
+        self.assertNotIn("--workspace --all-targets --release", job)
+        self.assertNotIn("rust-performance", ci)
+        self.assertNotIn("cargo test", ci)
+
     def test_required_workflow_pushes_are_main_only(self) -> None:
-        workflows = (
-            "ci.yml",
-            "performance.yml",
-            "rust-cli-core.yml",
-            "rust-proxdr-real-fixtures.yml",
-        )
-        for name in workflows:
+        for name in ("ci.yml", "rust-proxdr-real-fixtures.yml"):
             with self.subTest(workflow=name):
                 push = self.event_block(self.workflow(name), "push")
                 self.assertRegex(
                     push,
                     r"(?m)(?:^    branches:\s*\[main\]$|^    branches:\n(?:      - main\n)+)",
                 )
+        for name in ("performance.yml", "rust-cli-core.yml"):
+            with self.subTest(no_push_workflow=name):
+                events = self.workflow(name).split("permissions:", 1)[0]
+                self.assertIsNone(re.search(r"(?m)^  push:\n", events))
 
     def test_push_path_filters_remain_present(self) -> None:
-        for name in ("performance.yml", "rust-cli-core.yml", "rust-proxdr-real-fixtures.yml"):
+        for name in ("rust-proxdr-real-fixtures.yml",):
             with self.subTest(workflow=name):
                 push = self.event_block(self.workflow(name), "push")
                 self.assertRegex(push, r"(?m)^    paths(?:-ignore)?:")
@@ -240,7 +264,7 @@ class WorkflowConfigurationTests(unittest.TestCase):
         for name, field, supported in (
             ("research.yml", "job", RESEARCH),
             ("rust-cli-core.yml", "target", (
-                "ubuntu-latest", "macos-latest", "windows-latest",
+                "ubuntu-latest", "windows-latest",
                 "linux-package", "windows-package", "macos-package",
             )),
         ):
@@ -324,7 +348,7 @@ class WorkflowConfigurationTests(unittest.TestCase):
     def test_rust_cli_workflow_is_portability_only(self) -> None:
         workflow = self.workflow("rust-cli-core.yml")
         self.assertIn("name: Rust CLI portability", workflow)
-        self.assertIn('fromJSON(\'["ubuntu-latest", "macos-latest", "windows-latest"]\')', workflow)
+        self.assertIn('fromJSON(\'["ubuntu-latest", "windows-latest"]\')', workflow)
         self.assertNotIn("agent_completion_gate.py", workflow)
         self.assertNotIn("cargo clippy", workflow)
         self.assertNotIn("cargo fmt", workflow)
@@ -351,7 +375,7 @@ class WorkflowConfigurationTests(unittest.TestCase):
                         package_job.index("actions/upload-artifact@"))
         self.assertNotIn("continue-on-error", package_job)
         self.assertNotIn("|| true", package_job)
-        for event in ("push", "pull_request"):
+        for event in ("pull_request",):
             self.assertIn('"scripts/distribution/**"', self.event_block(workflow, event))
             self.assertIn('"Package.swift"', self.event_block(workflow, event))
             self.assertIn('"Sources/**"', self.event_block(workflow, event))

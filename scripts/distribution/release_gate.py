@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Fail-closed release eligibility gate for an exact Git commit SHA.
 
-Before ``release.yml`` creates a Draft Release, every required product workflow must have a
-completed, successful push/workflow_dispatch run on the exact commit SHA being packaged, and
-critical named checks (exact-head, rust-performance, all three portable-cli jobs, and real
-ProXDR fixtures) must have completed successfully on that same SHA. Cancelled, skipped,
-in-progress, missing, or foreign-SHA evidence is never accepted as success.
+Before ``release.yml`` creates a Draft Release, ``ci.yml`` must have a completed,
+successful push/workflow_dispatch run on the exact commit SHA being packaged and its
+single-runner ``exact-head`` check must have completed successfully on that same SHA.
+That one job runs the full product plan, real-fixture corpus verification, performance
+budget and strict Styles revision equivalence on one ``xcode-27`` runner instead of
+spawning competing sibling macOS jobs. Cancelled, skipped, in-progress, missing, or
+foreign-SHA evidence is never accepted as success.
 
 Packaging and Draft Release creation do not replace product CI, so this module lives inside
 the existing release workflow rather than running or re-implementing any test suite.
@@ -27,18 +29,11 @@ else:
 
 REQUIRED_WORKFLOWS = (
     ".github/workflows/ci.yml",
-    ".github/workflows/rust-cli-core.yml",
-    ".github/workflows/performance.yml",
-    ".github/workflows/rust-proxdr-real-fixtures.yml",
 )
 
 # Exact check-run names that must individually report completed+success on the target SHA.
 REQUIRED_NAMED_CHECKS = (
     "exact-head",
-    "rust-performance",
-    "portable-cli (ubuntu-latest)",
-    "portable-cli (windows-latest)",
-    "portable-cli (macos-latest)",
 )
 
 
@@ -112,15 +107,6 @@ def evaluate_release_gate(
             "passed": ok,
         })
 
-    proxdr_successes = [
-        check for check in latest_by_name.values()
-        if str(check.get("name", "")).startswith("real-proxdr")
-        and check.get("status") == "completed"
-        and check.get("conclusion") == "success"
-    ]
-    if not proxdr_successes:
-        problems.append(f"No successful real-proxdr check run found on exact SHA {sha}")
-
     return {
         "schema_version": 1,
         "sha": sha,
@@ -130,7 +116,6 @@ def evaluate_release_gate(
         "bilingual_notes": repo_meta.get("bilingual_notes"),
         "workflows": workflows_report,
         "required_checks": checks_report,
-        "proxdr_success_count": len(proxdr_successes),
         "problems": problems,
         "passed": not problems,
     }

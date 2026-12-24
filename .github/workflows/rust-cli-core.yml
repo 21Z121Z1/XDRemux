@@ -1,35 +1,6 @@
 name: Rust CLI portability
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "Package.swift"
-      - "Sources/**"
-      - "scripts/distribution/**"
-      - "tests/test_macos_distribution.py"
-      - "tests/test_cross_platform_distribution.py"
-      - "crates/xdremux-classification/**"
-      - "crates/test_support/**"
-      - "crates/xdremux-cli/**"
-      - "crates/xdremux-infer/**"
-      - "crates/xdremux-runtime/**"
-      - "models/**"
-      - "crates/xdremux-source/**"
-      - "crates/xdremux-engine/**"
-      - "crates/xdremux-codec/**"
-      - "crates/xdremux-heif/**"
-      - "crates/xdremux-hdr/**"
-      - "crates/xdremux-metadata/**"
-      - "crates/xdremux-format/**"
-      - "crates/xdremux-container/**"
-      - "crates/xdremux-motion-photo/**"
-      - ".github/actions/setup-rust-ci/**"
-      - "scripts/ci/rust/**"
-      - ".github/workflows/rust-cli-core.yml"
-      - "!**/*.md"
   pull_request:
     paths:
       - "Cargo.toml"
@@ -68,7 +39,6 @@ on:
         options:
           - all
           - ubuntu-latest
-          - macos-latest
           - windows-latest
           - linux-package
           - windows-package
@@ -121,11 +91,11 @@ jobs:
       matrix:
         os: >-
           ${{ (inputs.target == 'ubuntu-latest' && fromJSON('["ubuntu-latest"]')) ||
-              (inputs.target == 'macos-latest' && fromJSON('["macos-latest"]')) ||
               (inputs.target == 'windows-latest' && fromJSON('["windows-latest"]')) ||
-              fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
-    # Keep check names stable for release_gate.py while scheduling macOS on the xcode-27 pool.
-    runs-on: ${{ matrix.os == 'macos-latest' && 'xcode-27' || matrix.os }}
+              fromJSON('["ubuntu-latest", "windows-latest"]') }}
+    # macOS CLI and native consumers run inside ci.yml exact-head on the single
+    # xcode-27 runner; portable-cli covers non-Apple OS portability here.
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -399,9 +369,13 @@ jobs:
 
   macos-package:
     name: macos-package (arm64)
+    needs: platforms
+    # macOS packaging is owned by release.yml on release and by explicit manual replay;
+    # never contend for the single xcode-27 runner alongside ci.yml exact-head.
     if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.target == 'all' || inputs.target == 'macos-package'
+      needs.platforms.outputs.portable != 'false' &&
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.target == 'all' || inputs.target == 'macos-package')
     runs-on: xcode-27
     timeout-minutes: 120
     env:

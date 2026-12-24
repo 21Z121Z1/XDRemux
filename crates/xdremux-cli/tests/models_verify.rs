@@ -11,7 +11,11 @@ fn run_with_fake_helper(ort_available: bool) -> (bool, serde_json::Value) {
         b"{\"profiles\":{\"standard\":{}}}\n",
     )
     .expect("models.json");
-    let helper = temp.path().join("fake-xdremux-infer");
+    let helper = if cfg!(windows) {
+        temp.path().join("fake-xdremux-infer.cmd")
+    } else {
+        temp.path().join("fake-xdremux-infer")
+    };
     let schema = fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../xdremux-infer/src/protocol.rs"),
     )
@@ -35,14 +39,30 @@ fn run_with_fake_helper(ort_available: bool) -> (bool, serde_json::Value) {
             "research_models_enabled": []
         }
     });
-    fs::write(
-        &helper,
-        format!(
-            "#!/bin/sh\nIFS= read -r _line\nprintf '%s\\n' '{}'\n",
-            response
-        ),
-    )
-    .expect("write fake helper");
+    if cfg!(windows) {
+        // Windows CreateProcess cannot execute POSIX #! scripts directly; Rust's
+        // std::process::Command runs .cmd files via cmd.exe. Keep the JSON free of
+        // cmd.exe metacharacters and use CRLF batch lines.
+        let json_line = response.to_string();
+        assert!(
+            !json_line.contains(['&', '|', '<', '>', '^', '%']),
+            "batch stub JSON must not contain cmd.exe metacharacters: {json_line}"
+        );
+        fs::write(
+            &helper,
+            format!("@echo off\r\nset /p _line=\r\necho {json_line}\r\n"),
+        )
+        .expect("write fake cmd helper");
+    } else {
+        fs::write(
+            &helper,
+            format!(
+                "#!/bin/sh\nIFS= read -r _line\nprintf '%s\\n' '{}'\n",
+                response
+            ),
+        )
+        .expect("write fake helper");
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
