@@ -9,11 +9,23 @@ import re
 import subprocess
 import unittest
 
-from scripts.ci.select_checks import RESEARCH
-
-
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_ROOT = REPOSITORY_ROOT / ".github" / "workflows"
+
+
+def research_jobs_from_rules() -> tuple[str, ...]:
+    jobs: list[str] = []
+    for line in (REPOSITORY_ROOT / "scripts/ci/check-selection.tsv").read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        job = stripped.split("\t", 1)[0]
+        if job not in jobs:
+            jobs.append(job)
+    return tuple(jobs)
+
+
+RESEARCH = research_jobs_from_rules()
 CONCURRENCY = (
     "concurrency:\n"
     "  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}\n"
@@ -143,7 +155,12 @@ class WorkflowConfigurationTests(unittest.TestCase):
         job = workflow.split("  exact-head:\n", 1)[1]
         self.assertIn("!cancelled()", job)
         self.assertIn("github.event.pull_request.draft", job)
-        self.assertIn('test "$SELECTION_RESULT" = success', job)
+        self.assertIn('test "$CHANGES_RESULT" = success', job)
+        self.assertIn('test "$PORTABLE_CHECKS_RESULT" = success', job)
+        self.assertIn('test "$PORTABLE_TESTS_RESULT" = success', job)
+        self.assertIn('test "$APPLE_NATIVE_RESULT" = success', job)
+        self.assertIn("xdremux-ci gate merge-verify", job)
+        self.assertIn("XDREMUX_RECEIPT_VERIFY", job)
 
     def test_completion_gate_pr_trigger_is_always_on_without_paths(self) -> None:
         workflow = self.workflow("ci.yml")
@@ -177,35 +194,39 @@ class WorkflowConfigurationTests(unittest.TestCase):
         self.assertFalse((WORKFLOW_ROOT / "weekly-agent-fix.yml").exists())
 
     def test_release_gate_is_single_runner_and_non_competing(self) -> None:
-        from scripts.distribution.release_gate import REQUIRED_NAMED_CHECKS, REQUIRED_WORKFLOWS
-
-        self.assertEqual(REQUIRED_WORKFLOWS, (".github/workflows/ci.yml",))
-        self.assertEqual(REQUIRED_NAMED_CHECKS, ("exact-head",))
+        release_gate_rs = (REPOSITORY_ROOT / "scripts/ci/rust/src/release_gate.rs").read_text(encoding="utf-8")
+        self.assertIn('REQUIRED_WORKFLOWS: [&str; 1] = [".github/workflows/ci.yml"]', release_gate_rs)
+        self.assertIn('REQUIRED_NAMED_CHECKS: [&str; 1] = ["exact-head"]', release_gate_rs)
         ci = self.workflow("ci.yml")
-        job = ci.split("  exact-head:\n", 1)[1]
-        self.assertIn("runs-on: ${{ needs.changes.outputs.runner || 'ubuntu-latest' }}", job)
+        # Exactly one job in ci.yml allocates an xcode-27 runner (apple-native);
+        # portable checks/tests and the exact-head aggregator run on ubuntu-latest.
+        self.assertEqual(len(re.findall(r"(?m)^    runs-on: xcode-27$", ci)), 1)
+        apple_job = ci.split("  apple-native:\n", 1)[1].split("\n  exact-head:\n", 1)[0]
+        self.assertIn("runs-on: xcode-27", apple_job)
         for step in (
-            "Run exact-HEAD completion gate",
-            "Verify real fixture identities and canonical corpus",
-            "Build targeted release product for performance budget",
+            "Build targeted release product and Apple adapter once",
+            "Run minimal real Apple Framework consumer DAG",
             "Measure and enforce stable-runner performance budget",
         ):
-            self.assertIn(f"- name: {step}", job)
-        self.assertIn("scripts/performance/check_performance_budget.py", job)
-        self.assertIn("performance_numeric", job)
-        self.assertNotIn("--workspace --all-targets --release", job)
+            self.assertIn(f"- name: {step}", apple_job)
+        self.assertIn("scripts/performance/check_performance_budget.py", apple_job)
+        self.assertIn("performance_numeric", apple_job)
+        self.assertIn("characterize_apple_adapter_launches.py", apple_job)
+        self.assertNotIn("--workspace --all-targets --release", apple_job)
         self.assertNotIn("rust-performance", ci)
         self.assertNotIn("cargo test", ci)
         self.assertNotIn("Temporary ", ci)
         self.assertNotIn("probe_photos_style_capability", ci)
         # Hosted macOS runners still ship bash 3.2: expanding an empty array
-        # under `set -u` aborts with "unbound variable" (run 51529106751 failed
-        # after the gate and budget measurements had already passed). Optional
-        # flags must stay scalars expanded via `${flag:+...}`.
+        # under `set -u` aborts with "unbound variable". Optional flags must
+        # stay scalars expanded via `${flag:+...}`.
         for name in ("ci.yml", "performance.yml"):
             self.assertNotIn("advisory_args", self.workflow(name))
-        self.assertIn('advisory_flag=""', job)
-        self.assertIn('${advisory_flag:+"$advisory_flag"}', job)
+        self.assertIn('advisory_flag=""', apple_job)
+        self.assertIn('${advisory_flag:+"$advisory_flag"}', apple_job)
+        exact_job = ci.split("  exact-head:\n", 1)[1]
+        self.assertIn("runs-on: ubuntu-latest", exact_job)
+        self.assertIn("needs: [changes, docs-or-pvt, portable-checks, portable-tests, apple-native]", exact_job)
 
     def test_optional_ci_flags_survive_macos_bash_3_2_under_set_u(self) -> None:
         # Exercise the exact scalar idiom used by ci.yml and performance.yml
@@ -326,19 +347,27 @@ class WorkflowConfigurationTests(unittest.TestCase):
 
     def test_native_dependency_cache_preserves_installation_and_release_smoke_test(self):
         workflow = self.workflow("rust-cli-core.yml")
+        native_action = (REPOSITORY_ROOT / ".github/actions/setup-native-hevc/action.yml").read_text(encoding="utf-8")
         portable = workflow.split("  linux-package:", 1)[0]
-        self.assertIn("scripts/distribution/windows.py build-native --arch x86_64", portable)
+        self.assertIn("uses: ./.github/actions/setup-native-hevc", portable)
         self.assertIn('rustc-link-lib = ["heif"]', portable)
         self.assertIn("Copy-Item $cargoConfig .cargo/config.toml", portable)
         self.assertIn(r"xdremux-native\prefix\bin", portable)
         self.assertIn("cache-group: pinned-hevc-debug", portable)
         self.assertNotIn("vcpkg.exe", portable)
-        self.assertIn("CMAKE_C_COMPILER_LAUNCHER: ccache", workflow)
-        self.assertIn("CMAKE_CXX_COMPILER_LAUNCHER: ccache", workflow)
-        self.assertIn("CCACHE_COMPILERCHECK: content", workflow)
-        self.assertIn("scripts/distribution/build_native.py --arch arm64", workflow)
         self.assertIn("scripts/distribution/smoke_macos.py", workflow)
         self.assertNotIn("cache-hit", workflow)
+        # Sealed exact-key native prefix cache: no fuzzy restore-keys, no ImageVersion churn, fail-closed verify on hit.
+        self.assertIn("uses: actions/cache@v6", native_action)
+        self.assertIsNone(re.search(r"(?m)^\s*restore-keys:", native_action))
+        self.assertNotIn("ImageVersion", native_action)
+        self.assertIn("ImageOS", native_action)
+        self.assertIn("xdremux-ci native-cache verify", native_action)
+        self.assertIn("xdremux-ci native-cache seal", native_action)
+        self.assertIn("scripts/distribution/linux.py build-native", native_action)
+        self.assertIn("scripts/distribution/windows.py build-native", native_action)
+        self.assertIn("scripts/distribution/build_native.py", native_action)
+        self.assertIn("uses: ./.github/actions/setup-native-hevc", self.workflow("release.yml"))
 
     def test_portability_and_fixtures_test_the_requested_exact_head(self) -> None:
         for name in ("rust-cli-core.yml", "rust-proxdr-real-fixtures.yml"):
@@ -395,7 +424,7 @@ class WorkflowConfigurationTests(unittest.TestCase):
         self.assertNotRegex(package_job, r"runs-on: .*-(?:large|xlarge)")
         self.assertIn("swift build -c release --product xdremux-apple-adapter", package_job)
         self.assertNotIn("platforms/apple", package_job)
-        self.assertIn("scripts/distribution/build_native.py", package_job)
+        self.assertIn("uses: ./.github/actions/setup-native-hevc", package_job)
         self.assertIn("scripts/distribution/macos.py archive", package_job)
         self.assertIn("scripts/distribution/smoke_macos.py", package_job)
         self.assertIn('--fixtures "$GITHUB_WORKSPACE/fixtures"', package_job)
@@ -459,22 +488,31 @@ class WorkflowConfigurationTests(unittest.TestCase):
         workflow = self.workflow("ci.yml")
         self.assertIn("ref: ${{ env.EXPECTED_HEAD }}", workflow)
         self.assertIn("XDREMUX_ORIENTATION_OUTPUT:", workflow)
-        plan = (REPOSITORY_ROOT / "scripts/ci/product-plan.json").read_text()
-        self.assertIn("scripts/apple/read_oriented_heif_imageio.swift", plan)
-        self.assertIn("artifacts/product-integration/orientation/expected.json", plan)
+        apple_plan = (REPOSITORY_ROOT / "scripts/ci/apple-native-plan.json").read_text(encoding="utf-8")
+        product_plan = (REPOSITORY_ROOT / "scripts/ci/product-plan.json").read_text(encoding="utf-8")
+        apple_checks = (REPOSITORY_ROOT / "scripts/ci/rust/src/apple_checks.rs").read_text(encoding="utf-8")
+        self.assertIn("apple-orientation", apple_plan)
+        self.assertIn("apple-orientation", product_plan)
+        self.assertIn("scripts/apple/read_oriented_heif_imageio.swift", apple_checks)
+        self.assertIn("artifacts/product-integration/orientation", apple_checks)
 
     def test_completion_gate_owns_repository_policy_regressions(self) -> None:
         workflow = self.workflow("ci.yml")
         self.assertIn('scripts/ci/$PLAN-plan.json', workflow)
-        plan = (REPOSITORY_ROOT / "scripts/ci/product-plan.json").read_text()
-        self.assertIn("tests.validation.test_agent_completion_gate", plan)
-        self.assertIn("tests.validation.test_workflow_configuration", plan)
-        self.assertIn("scripts/validation/check_engine_plan_vectors.sh", plan)
+        self.assertIn('scripts/ci/portable-checks-plan.json', workflow)
+        for plan_name in ("portable-checks-plan.json", "product-plan.json"):
+            plan = (REPOSITORY_ROOT / "scripts/ci" / plan_name).read_text(encoding="utf-8")
+            self.assertIn("xdremux-ci-unit-and-clippy", plan)
+            self.assertIn("tests.validation.test_workflow_configuration", plan)
+            self.assertIn("engine-plan-vectors", plan)
 
     def test_product_checks_have_one_execution_owner(self):
         self.assertFalse((WORKFLOW_ROOT / "completion-gate.yml").exists())
-        self.assertIn("agent_completion_gate.py run", self.workflow("ci.yml"))
-        self.assertNotIn("cargo test", self.workflow("ci.yml"))
+        ci = self.workflow("ci.yml")
+        self.assertIn("xdremux-ci gate run", ci)
+        self.assertIn("xdremux-ci gate merge-verify", ci)
+        self.assertNotIn("agent_completion_gate.py", ci)
+        self.assertNotIn("cargo test", ci)
 
     def test_research_jobs_require_relevant_changes(self):
         workflow = self.workflow("research.yml")
@@ -527,22 +565,24 @@ class WorkflowConfigurationTests(unittest.TestCase):
 
     def test_runner_paths_are_defined_after_runner_allocation(self):
         workflow = self.workflow("ci.yml")
-        job = workflow.split("  exact-head:\n", 1)[1]
-        job_env = re.search(r"(?ms)^    env:\n(.*?)^    steps:", job)[1]
-        self.assertNotIn("runner.", job_env)
-        gate_step = workflow.split("- name: Run exact-HEAD completion gate", 1)[1].split("- name:", 1)[0]
-        self.assertIn("XDREMUX_DERIVED_DATA:", gate_step)
-        self.assertIn("runner.temp", gate_step)
+        for job_name in ("docs-or-pvt", "portable-checks", "portable-tests", "apple-native", "exact-head"):
+            block = workflow.split(f"  {job_name}:\n", 1)[1]
+            job_env_match = re.search(r"(?ms)^    env:\n(.*?)^    steps:", block)
+            if job_env_match:
+                self.assertNotIn("runner.", job_env_match[1], job_name)
+        apple_gate_step = workflow.split("- name: Run minimal real Apple Framework consumer DAG", 1)[1].split("- name:", 1)[0]
+        self.assertIn("XDREMUX_DERIVED_DATA:", apple_gate_step)
+        self.assertIn("runner.temp", apple_gate_step)
 
     def test_portable_packages_run_relocated_smoke_before_upload(self) -> None:
         workflow = self.workflow("rust-cli-core.yml")
         linux_job = workflow.split("  linux-package:\n", 1)[1].split("\n  windows-package:\n", 1)[0]
         windows_job = workflow.split("  windows-package:\n", 1)[1].split("\n  macos-package:\n", 1)[0]
-        self.assertIn("scripts/distribution/linux.py build-native --arch x86_64", linux_job)
+        self.assertIn("uses: ./.github/actions/setup-native-hevc", linux_job)
         self.assertIn("scripts/distribution/linux.py archive", linux_job)
         self.assertIn("scripts/distribution/linux.py smoke", linux_job)
         self.assertLess(linux_job.index("scripts/distribution/linux.py smoke"), linux_job.index("actions/upload-artifact@"))
-        self.assertIn("scripts/distribution/windows.py build-native --arch x86_64", windows_job)
+        self.assertIn("uses: ./.github/actions/setup-native-hevc", windows_job)
         self.assertIn("scripts/distribution/windows.py archive", windows_job)
         self.assertIn("scripts/distribution/windows.py smoke", windows_job)
         self.assertLess(windows_job.index("scripts/distribution/windows.py smoke"), windows_job.index("actions/upload-artifact@"))
@@ -554,6 +594,7 @@ class WorkflowConfigurationTests(unittest.TestCase):
         workflow = self.workflow("release.yml")
         self.assertIn("permissions:\n  contents: read", workflow)
         self.assertIn("scripts/distribution/release.py validate-tag", workflow)
+        self.assertIn("xdremux-ci release-gate", workflow)
         self.assertIn("scripts/distribution/release.py verify-smoke", workflow)
         self.assertIn("scripts/distribution/linux.py smoke", workflow)
         self.assertIn("scripts/distribution/windows.py smoke", workflow)

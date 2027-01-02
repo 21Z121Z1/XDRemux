@@ -6,6 +6,47 @@ use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+fn max_parallel_workers() -> usize {
+    thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(1, 4)
+}
+
+fn run_parallel_ordered<T, R, F>(items: &[T], work: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(usize, &T) -> R + Sync,
+{
+    let workers = max_parallel_workers().min(items.len().max(1));
+    let next = AtomicUsize::new(0);
+    let results: Vec<std::sync::Mutex<Option<R>>> = (0..items.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            let next = &next;
+            let results = &results;
+            let work = &work;
+            scope.spawn(move || loop {
+                let idx = next.fetch_add(1, Ordering::Relaxed);
+                if idx >= items.len() {
+                    break;
+                }
+                let value = work(idx, &items[idx]);
+                *results[idx].lock().unwrap() = Some(value);
+            });
+        }
+    });
+    results
+        .into_iter()
+        .map(|slot| slot.into_inner().unwrap().expect("parallel slot populated"))
+        .collect()
+}
 
 use serde_json::Value;
 use xdremux_format::isobmff::{parse_boxes, parse_meta_box, BoxHeader};
@@ -116,8 +157,7 @@ fn inspect_fixtures(base: Option<&Path>, head: &Path, root: &Path) {
     assert_eq!(fixtures.len(), 14, "expected 14 ProXDR fixtures");
     let head_dev = dev_cli_or_self(head);
     let base_dev = base.map(dev_cli_or_self);
-    let mut records = Vec::with_capacity(fixtures.len());
-    for path in fixtures {
+    let records = run_parallel_ordered(&fixtures, |_, path| {
         let relative = path.strip_prefix(root).unwrap().to_str().unwrap();
         let args = ["inspect", relative, "--json"];
         let candidate = success(&head_dev, root, &args);
@@ -134,10 +174,9 @@ fn inspect_fixtures(base: Option<&Path>, head: &Path, root: &Path) {
                 &candidate.stderr,
             );
         }
-        let record: Value = serde_json::from_slice(&candidate.stdout)
-            .unwrap_or_else(|error| panic!("{relative} inspection: {error}"));
-        records.push(record);
-    }
+        serde_json::from_slice::<Value>(&candidate.stdout)
+            .unwrap_or_else(|error| panic!("{relative} inspection: {error}"))
+    });
     validate_inspections(&records).unwrap_or_else(|error| panic!("{error}"));
     println!("{}", serde_json::to_string_pretty(&records).unwrap());
 }
@@ -563,47 +602,66 @@ fn main() {
     let temporary = tempfile::tempdir().unwrap();
     inspect_fixtures(base.as_deref(), &head, &root);
 
-    for input in REPRESENTATIVE {
-        let output = temporary.path().join(Path::new(input).file_name().unwrap());
+    let rep_logs = run_parallel_ordered(&REPRESENTATIVE, |idx, &input| {
+        let case_dir = temporary.path().join(format!("rep-{idx}"));
+        fs::create_dir_all(&case_dir).unwrap();
+        let output = case_dir.join(Path::new(input).file_name().unwrap());
         if let Some(base) = base.as_deref() {
             compare_conversion(base, &head, &root, input, &output, false, &["--semantic"]);
+            String::new()
         } else {
-            println!("Convert: {input}");
             let args_owned = convert_args(&head, input, output.to_str().unwrap(), false);
             let args: Vec<&str> = args_owned.iter().map(String::as_str).collect();
             let result = success(&head, &root, &args);
-            print!("{}", String::from_utf8_lossy(&result.stdout));
-            eprint!("{}", String::from_utf8_lossy(&result.stderr));
-            let metadata = fs::metadata(output).unwrap();
+            let metadata = fs::metadata(&output).unwrap();
             assert!(
                 metadata.is_file() && metadata.len() > 0,
                 "empty conversion for {input}"
             );
-            println!("output_bytes={}", metadata.len());
+            format!(
+                "Convert: {input}\n{}{}output_bytes={}\n",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr),
+                metadata.len()
+            )
         }
+    });
+    for log in rep_logs {
+        print!("{log}");
     }
     let Some(base) = base else {
         println!("PASS: 14 ProXDR inspections and six representative conversions");
         return;
     };
 
-    for input in [
+    let live_inputs = [
         "fixtures/motion-photo/samsung/heif-ultrahdr-01.heic",
         "fixtures/motion-photo/samsung/jpeg-ultrahdr-01.jpg",
         "fixtures/motion-photo/oppo/coloros15-ultrahdr-01.jpg",
         "fixtures/motion-photo/oppo/coloros16-dualstream-ultrahdr-01.jpg",
         "fixtures/motion-photo/vivo/android-v1-sdr-01.jpg",
         "fixtures/motion-photo/xiaomi/android-v1-ultrahdr-01.jpg",
-    ] {
-        compare_live_photo(&base, &head, &root, temporary.path(), input);
-        println!("Equivalent: {input} Live Photo binding and duplicate publication");
+    ];
+    let live_logs = run_parallel_ordered(&live_inputs, |idx, &input| {
+        let case_dir = temporary.path().join(format!("live-{idx}"));
+        fs::create_dir_all(&case_dir).unwrap();
+        compare_live_photo(&base, &head, &root, &case_dir, input);
+        format!("Equivalent: {input} Live Photo binding and duplicate publication\n")
+    });
+    for log in live_logs {
+        print!("{log}");
     }
 
-    let output = temporary.path().join("output.heic");
-    for input in [REPRESENTATIVE[0], REPRESENTATIVE[3]] {
+    let oppo_inputs = [REPRESENTATIVE[0], REPRESENTATIVE[3]];
+    run_parallel_ordered(&oppo_inputs, |idx, &input| {
+        let case_dir = temporary.path().join(format!("oppo-{idx}"));
+        fs::create_dir_all(&case_dir).unwrap();
+        let output = case_dir.join("output.heic");
         compare_conversion(&base, &head, &root, input, &output, true, &[]);
-    }
-    compare_failure(&base, &head, &root, temporary.path());
+    });
+    let fail_dir = temporary.path().join("failure");
+    fs::create_dir_all(&fail_dir).unwrap();
+    compare_failure(&base, &head, &root, &fail_dir);
     println!("PASS: 14 inspections, 8 still conversions, six Live Photo cases, and failed-publication equivalence");
 }
 

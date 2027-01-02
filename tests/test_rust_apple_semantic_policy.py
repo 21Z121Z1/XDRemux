@@ -30,10 +30,7 @@ ADAPTER = "\n".join(
 APPLE_PROTOCOL_CLIENTS = tuple(
     (path, (ROOT / path).read_text(encoding="utf-8"))
     for path in (
-        "scripts/apple/check_apple_adapter_handshake.sh",
-        "scripts/apple/check_rust_cli_apple_portrait.sh",
-        "scripts/apple/check_rust_cli_oppo_portrait.py",
-        "scripts/apple/check_rust_style_consumer.sh",
+        "scripts/ci/rust/src/apple_checks.rs",
         "scripts/apple/build_apple_device_validation.sh",
         "scripts/performance/benchmark_apple_videotoolbox_primitive.py",
     )
@@ -147,7 +144,9 @@ class RustAppleSemanticPolicyTests(unittest.TestCase):
         for path, client in APPLE_PROTOCOL_CLIENTS:
             constant_versions = {
                 int(version)
-                for version in re.findall(r"\bSCHEMA_VERSION\s*=\s*(\d+)\b", client)
+                for version in re.findall(
+                    r"\bSCHEMA_VERSION(?:\s*:\s*u32)?\s*=\s*(\d+)\b", client
+                )
             }
             if constant_versions:
                 protocol_versions = constant_versions

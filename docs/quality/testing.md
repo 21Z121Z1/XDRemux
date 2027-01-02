@@ -10,10 +10,10 @@
 | --- | --- | --- |
 | 单元与契约测试 | `cargo test --workspace --locked` | Rust 产品、解析器、格式、Apple 功能策略和事务行为。 |
 | 仓库规则检查 | `python3 -m unittest discover -s tests -t . -v` | 跨文件规则、Python 行为、文档和架构契约。 |
-| 真实媒体测试 | `fixtures/` 与 `scripts/validation/` | 版本化或提供的媒体上的行为。 |
+| 真实媒体测试 | `fixtures/` 与 `xdremux-ci motion-fixtures` | 版本化或提供的媒体上的行为。 |
 | 原生框架测试 | macOS 验证任务 | 测试实际调用的 ImageIO、PhotoKit 或其他 Apple 框架行为。 |
 | 真机测试 | 记录或手动执行的设备验证 | 被测相册、Photos 版本、显示器和设备上的行为。 |
-| 完成回执 | `scripts/ci/agent_completion_gate.py` | 声明的检查在指定提交上通过。 |
+| 完成回执 | `xdremux-ci gate`（`scripts/ci/rust/`） | 声明的检查在指定提交上通过。 |
 
 源码检查只能证明静态契约，不能证明转换行为。解析器检查通过不能证明设备行为或相册渲染正确。
 
@@ -37,7 +37,7 @@
 
 ### CI 执行职责
 
-[`ci.yml`](../../.github/workflows/ci.yml) 负责必需的 `exact-head` 检查，通过 completion gate 执行一次产品检查。[产品计划](../../scripts/ci/product-plan.json) 覆盖 Rust 测试、原生消费者、方向回读、Texture、组件一致性和真实 Motion Photo 检查。各项结果绑定同一次检出的提交和 completion receipt。
+[`ci.yml`](../../.github/workflows/ci.yml) 负责必需的 `exact-head` 检查，通过零依赖的 Rust CI 工具 [`xdremux-ci`](../../scripts/ci/rust/Cargo.toml) 执行产品验证。可移植静态检查、规则回归、CLI 冒烟、组件一致性、Motion Photo 样张、ProXDR 样张以及 3 路分片工作区测试在 `ubuntu-latest` 上并行执行（[可移植检查计划](../../scripts/ci/portable-checks-plan.json)与 `portable-tests-shard-{1,2,3}-plan.json`）；仅不可替代的最小 macOS Apple 框架检查与性能预算运行在单个 `xcode-27` 节点上（[Apple 原生计划](../../scripts/ci/apple-native-plan.json)）。`ubuntu-latest` 上的 `exact-head` 汇总任务要求所有预期上游任务成功，并执行 `xdremux-ci gate merge-verify`（由独立 `completion_receipt` 二进制交叉核验）将各分片回执绑定到同一次检出的提交。本地 macOS 单机验收仍可通过 `xdremux-ci local-accept` 运行合并后的[产品计划](../../scripts/ci/product-plan.json)。
 
 所有计划都核对检出的 SHA，并生成新的回执。改动选择器失败时，必需检查也会失败。Actions 日志逐项显示开始时间，任务摘要列出每项耗时、失败退出码或超时。单项失败后仍会执行其他独立检查。
 
@@ -45,13 +45,14 @@
 | --- | --- |
 | 无 | 在 Linux 上执行[文档和链接检查](../../scripts/ci/documentation-plan.json)。 |
 | 仅涉及 PVT 探针、其 Python 测试或启动记录 | 在 Linux 上执行[PVT 回归检查](../../scripts/ci/pvt-plan.json)，覆盖 Rust 和 Python 启动状态观测、模拟器记录回放、文档与 CI 规则。 |
-| 其他路径，包括产品代码、Rust 启动状态观测程序和 CI 配置 | 在 macOS 上执行完整产品检查。手动触发的产品检查始终使用该计划。 |
+| PR 上仅涉及可移植产品代码（不涉及 macOS/Apple 适配器、Styles、Texture、Portrait、方向、CI 或依赖输入） | 在 Linux 上并行执行[可移植检查](../../scripts/ci/portable-checks-plan.json)和 3 路分片工作区测试；PR 跳过 `apple-native`，但推送到 `main` 和手动触发始终运行。 |
+| 涉及 macOS/Apple 路径、Cargo/Swift 清单、CI 配置、推送到 `main` 或手动触发 | 在 Linux 上并行执行可移植检查与 3 路分片测试，同时在 `xcode-27` 上执行[Apple 原生检查](../../scripts/ci/apple-native-plan.json)，由 `exact-head` 汇总验证。 |
 
-[Rust 改动选择器](../../scripts/ci/rust/src/select_checks.rs) 读取以 NUL 分隔的 Git diff，涵盖移动和删除涉及的路径。[路径规则](../../scripts/ci/check-selection.tsv) 按各自的输入选择原生研究任务。修改共享 CI 配置时，验证工作流规则及 Rust 与 Python 选择结果的一致性。在 GitHub Actions 中，**Research evidence** 可通过 `job` 选择单个研究任务，**Rust CLI portability** 可通过 `target` 选择平台或 macOS 打包。两者的手动选项均默认为 `all`。
+[Rust 改动选择器](../../scripts/ci/rust/src/select_checks.rs) 读取以 NUL 分隔的 Git diff，涵盖移动和删除涉及的路径。[路径规则](../../scripts/ci/check-selection.tsv) 按各自的输入选择原生研究任务。修改共享 CI 配置时，验证工作流规则与 `xdremux-ci` Rust 单元测试。在 GitHub Actions 中，**Research evidence** 可通过 `job` 选择单个研究任务，**Rust CLI portability** 可通过 `target` 选择平台或 macOS 打包。两者的手动选项均默认为 `all`。
 
-`rust-proxdr-real-fixtures.yml` 负责样张哈希、检查和代表性真实转换。Linux 单元测试由可移植性工作流负责，样张 job 不再重复执行。跨平台 Rust 测试和迁移目录后的 macOS 安装包检查仍归入 `rust-cli-core.yml`。PR 只涉及 `Sources/`、`Package.swift` 或 Apple 脚本时，可移植性工作流仅构建 macOS 包。混合改动、推送到 main 以及手动全量运行仍覆盖所有平台。
+`rust-proxdr-real-fixtures.yml` 负责样张哈希、检查和代表性真实转换。Linux 和 Windows 单元测试由可移植性工作流负责，样张 job 不再重复执行。跨平台 Rust 测试和迁移目录后的安装包检查仍归入 `rust-cli-core.yml`，并由精确键封印的原生 HEVC 依赖前缀缓存加速（`xdremux-ci native-cache seal` / `verify`，不使用模糊 `restore-keys`）。PR 只涉及 `Sources/`、`Package.swift` 或 Apple 脚本时，可移植性工作流跳过可移植矩阵。混合改动、推送到 main 以及手动全量运行仍覆盖所有平台。
 
-兼容的工作流按平台、主机 ABI、工具链、清单、构建配置和原生依赖提供方共享 Cargo 依赖缓存。CI 的调试任务使用 1 级优化，保留溢出检查和调试断言。发布配置不变。各任务按检出的提交构建工作区并生成新的验证证据。
+兼容的工作流按平台、主机 ABI、工具链、清单、构建配置和原生依赖提供方共享 Cargo 依赖缓存。CI 的调试任务使用 2 级优化（`debug = 0`），保留溢出检查和调试断言。发布配置不变。各任务按检出的提交构建工作区并生成新的验证证据。
 
 `performance.yml` 保留自动执行的产品耗时、RSS、helper 启动次数预算及原生 release RGB8 检查。独立 codec、VideoToolbox 测量通过手动重放执行。PR 还在同一 runner 上对照准确的 PR base 比较 Styles 和 Portrait。Portrait 必须逐字节一致。Styles 接受完全相同的实测完整文件哈希集合（每个版本的 profile 输出也必须属于其计时样本集合），否则要求 Styles 等价键完全一致：非 Exif item 字节逐字节相同，Exif item 容器总字节数不变且所有可达 IFD 标签值相同（忽略未被引用的空隙字节与物理 IFD 指针偏移），MakerNote Tag 84 二进制 plist 的类型化语义值一致（忽略 bplist 键序列化顺序）。HEVC 瓦片、蒙版像素、其它 MakerNote 字段与物理 Exif 容器大小绝不放宽。样本集合一致证明跨版本存在逐字节相同的对应输出，不代表未来每次渲染均确定。手动重放支持指定比较基准及原始字节严格一致模式。这些比较补充未变更的性能预算检查，不能证明真机「照片」行为。
 

@@ -31,7 +31,7 @@ styles-version-control	tests/test_style_version_probe.py
 
 style-tone-response	scripts/apple/run_style_tone_sweep.sh
 style-tone-response	scripts/apple/check_style_tone_response.py
-style-tone-response	scripts/apple/check_rust_style_consumer.sh
+style-tone-response	scripts/ci/rust/src/apple_checks.rs
 style-tone-response	tests/test_style_tone_response.py
 style-tone-response	research/oppo_styles/tools/measure_style_editor_response.py
 

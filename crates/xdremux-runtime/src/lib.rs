@@ -23,6 +23,11 @@ mod cinematic_camera;
 mod harmony_motion;
 mod hdr_look;
 mod heic_sdr_jpeg;
+mod heif_audit;
+pub use heif_audit::{
+    inspect_heif_graph, inspect_heif_graph_bytes, HeifGraphAudit, HeifItemAudit,
+    HeifReferenceAudit, StyleMetadataAudit, TextureMetadataAudit, TexturePersonAudit,
+};
 mod huawei_live_photo;
 pub mod infer_client;
 mod jpeg_export;

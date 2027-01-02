@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "scope": "Minimal irreducible macOS native Apple Framework consumers and macOS-only Rust tests",
+  "checks": [
+    {
+      "name": "rust-macos-native-tests",
+      "kind": "regression",
+      "command": [
+        "xdremux-ci",
+        "test-runner",
+        "--macos-only",
+        "--jobs",
+        "auto",
+        "--log",
+        "artifacts/product-integration/rust-macos-tests.log"
+      ],
+      "timeout_seconds": 1200
+    },
+    {
+      "name": "apple-capability-adapter-handshake",
+      "kind": "functional",
+      "depends_on": [
+        "rust-macos-native-tests"
+      ],
+      "command": [
+        "xdremux-ci",
+        "apple-handshake",
+        "--release",
+        "--skip-build"
+      ],
+      "timeout_seconds": 600,
+      "log_file": "artifacts/product-integration/apple-handshake.log"
+    },
+    {
+      "name": "oriented-heif-imageio-readback",
+      "kind": "integration",
+      "depends_on": [
+        "rust-macos-native-tests"
+      ],
+      "command": [
+        "xdremux-ci",
+        "apple-orientation"
+      ],
+      "timeout_seconds": 600,
+      "log_file": "artifacts/product-integration/orientation-readback.log"
+    },
+    {
+      "name": "rust-driven-apple-portrait-cli",
+      "kind": "functional",
+      "depends_on": [
+        "apple-capability-adapter-handshake"
+      ],
+      "command": [
+        "xdremux-ci",
+        "apple-portrait",
+        "--release",
+        "--skip-build"
+      ],
+      "timeout_seconds": 900,
+      "log_file": "artifacts/product-integration/apple-portrait.log"
+    },
+    {
+      "name": "rust-driven-oppo-native-portrait-cli",
+      "kind": "functional",
+      "depends_on": [
+        "apple-capability-adapter-handshake"
+      ],
+      "command": [
+        "xdremux-ci",
+        "apple-oppo-portrait",
+        "--release",
+        "--skip-build"
+      ],
+      "timeout_seconds": 900,
+      "log_file": "artifacts/product-integration/oppo-native-portrait.log"
+    },
+    {
+      "name": "rust-driven-apple-styles-consumer",
+      "kind": "integration",
+      "depends_on": [
+        "apple-capability-adapter-handshake"
+      ],
+      "command": [
+        "xdremux-ci",
+        "apple-styles",
+        "--release",
+        "--skip-build"
+      ],
+      "timeout_seconds": 1200,
+      "log_file": "artifacts/product-integration/apple-styles.log"
+    },
+    {
+      "name": "rust-native-texture-and-app-switch",
+      "kind": "integration",
+      "depends_on": [
+        "apple-capability-adapter-handshake"
+      ],
+      "command": [
+        "xdremux-ci",
+        "apple-texture",
+        "--release",
+        "--skip-build",
+        "--output",
+        "artifacts/product-integration/texture"
+      ],
+      "timeout_seconds": 1200,
+      "log_file": "artifacts/product-integration/texture.log"
+    }
+  ]
+}

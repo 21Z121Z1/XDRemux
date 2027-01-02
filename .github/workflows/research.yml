@@ -58,7 +58,7 @@ jobs:
           IS_DRAFT: ${{ github.event.pull_request.draft && 'true' || 'false' }}
         run: |
           CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" \
-          cargo run --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- \
+          cargo run --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml --bin select-checks -- \
             --base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$EVENT_NAME" \
             --research-job "$REQUESTED_JOB" --draft "$IS_DRAFT" >> "$GITHUB_OUTPUT"
 
@@ -104,6 +104,8 @@ jobs:
           cargo fmt --manifest-path scripts/ci/rust/Cargo.toml --all -- --check
           cargo test --offline --locked --manifest-path scripts/ci/rust/Cargo.toml \
             --target-dir "$RUNNER_TEMP/xdremux-ci"
+          cargo clippy --offline --locked --manifest-path scripts/ci/rust/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/xdremux-ci" --all-targets -- --deny warnings
           cargo build --offline --locked --manifest-path scripts/ci/rust/Cargo.toml \
             --target-dir "$RUNNER_TEMP/xdremux-ci"
           python -m unittest discover -s tests -t . -p 'test_*.py' -v
@@ -258,6 +260,9 @@ jobs:
 
       - name: Install the HEVC provider and the sweep packages
         shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"

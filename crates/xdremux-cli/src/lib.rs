@@ -2,6 +2,7 @@
 
 mod categorize;
 mod hdr_look;
+mod heif_audit;
 mod i18n;
 mod live_style_bench;
 mod models;
@@ -111,6 +112,8 @@ enum DevCommand {
     ReconstructStyles(reconstruct_styles::ReconstructStylesArgs),
     /// Strip, splice, or inspect Live Photo Photographic Styles resources for paired benchmarks.
     LiveStyleBench(live_style_bench::LiveStyleBenchArgs),
+    /// Inspect HEIF item graph, references, auxC properties, and Styles/Texture binary plists.
+    InspectHeifGraph(heif_audit::InspectHeifGraphArgs),
 }
 
 #[derive(Debug)]
@@ -3369,6 +3372,7 @@ where
             reconstruct_styles::run(arguments, stdout, stderr)
         }
         DevCommand::LiveStyleBench(arguments) => live_style_bench::run(arguments, stdout, stderr),
+        DevCommand::InspectHeifGraph(arguments) => heif_audit::run(arguments, stdout, stderr),
     };
     outcome.exit_code()
 }

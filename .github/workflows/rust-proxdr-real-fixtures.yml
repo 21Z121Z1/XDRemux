@@ -114,6 +114,9 @@ jobs:
           sudo apt-get install -y libheif-dev libheif-plugin-x265 libheif-plugin-libde265
       - name: Install portable HEVC provider on macOS
         if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"

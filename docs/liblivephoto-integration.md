@@ -94,7 +94,7 @@ PVT 不增加另一套 MOV/HEIF 解析器、资产标识符、编码操作或重
 
 公共调用契约使用原始 ColorOS 16 双视频样本。默认 Apple 转换计划拒绝无法映射的厂商资源；显式附属文件策略逐字节保留这些资源。重新读取配对输出后，检查精确时间和编码媒体一致性，并拒绝截断视频。
 
-这项测试不确定第二视频的语义，也不证明原厂相册支持。详见 [liblivephoto_interop.rs](../crates/xdremux-motion-photo/tests/liblivephoto_interop.rs) 和[真实样本检查脚本](../scripts/validation/check_rust_motion_photo_real_fixtures.sh)。
+这项测试不确定第二视频的语义，也不证明原厂相册支持。详见 [liblivephoto_interop.rs](../crates/xdremux-motion-photo/tests/liblivephoto_interop.rs) 和[真实样本检查](../scripts/ci/rust/src/portable_checks.rs)（`xdremux-ci motion-fixtures`）。
 
 完成检查将本地结果绑定到已提交的 `HEAD`。GitHub 在独立环境中运行调用方构建和检查。读取、写入、样本、CI 和设备结果必须分别描述。
 

@@ -28,17 +28,18 @@ python3 -m unittest discover -s tests -t . -v
 
 These tests cover repository rules, documentation, app architecture, and optional research and training code. They do not implement product conversion. A test that inspects source text provides static evidence. It cannot replace a functional conversion test.
 
-## Select a validation script
+## Select a validation check
 
-Reusable portable checks are in `scripts/validation/`.
+Reusable portable checks run through `xdremux-ci` (`scripts/ci/rust/`) and the standalone CLI harnesses in `scripts/validation/`.
 
-| Script | Purpose |
+| Command or script | Purpose |
 | --- | --- |
-| `scripts/validation/check_rust_motion_photo_real_fixtures.sh` | Convert and validate the real Motion Photo corpus. |
+| `xdremux-ci motion-fixtures --jobs auto` | Convert and validate the real Motion Photo corpus in parallel. |
+| `xdremux-ci cli-smoke` | Check CLI smoke, receipt, and categorization contracts. |
 | `scripts/validation/verify_error_messages.sh` | Check selected CLI help and error results. |
 | `scripts/validation/verify_batch_categorize_idempotence.sh` | Check repeated categorized batch behavior. |
 
-`tests/validation/` contains Python self-tests for the completion gate, workflow configuration, and repository layout. Shell launchers do not belong there. See the [regression and real-media guide](../docs/quality/evals.en.md) to select checks.
+`tests/validation/` contains Python self-tests for workflow configuration, Texture native hardening, and repository layout; completion-gate, selector, release-gate, and native-cache unit tests live in `scripts/ci/rust/`. Shell launchers do not belong in `tests/validation/`. See the [regression and real-media guide](../docs/quality/evals.en.md) to select checks.
 
 ## Select the correct fixture location
 
@@ -48,7 +49,7 @@ Use `tests/fixtures/` for small synthetic or metadata-only inputs that can be re
 
 ## Verify the completion gate
 
-`tests/validation/test_agent_completion_gate.py` checks required evidence handling and receipt invalidation. The [validation runbook](../docs/validation/README.en.md) explains how to use the gate for a committed change.
+`cargo test --offline --locked --manifest-path scripts/ci/rust/Cargo.toml` checks change selection, required evidence handling, receipt merging/invalidation, sharded test partitioning, native-cache sealing, and release-gate policy. The [validation runbook](../docs/validation/README.en.md) explains how to use the gate for a committed change.
 
 ## Check documentation
 

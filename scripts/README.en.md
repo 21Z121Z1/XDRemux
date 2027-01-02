@@ -18,8 +18,8 @@ Scripts in this directory build, measure, or validate the Rust product. They do 
 Start with the applicable command:
 
 ```bash
-python3 scripts/ci/agent_completion_gate.py --help
-bash scripts/validation/check_rust_cli_smoke.sh
+cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- --help
+cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- cli-smoke
 python3 -m unittest tests.validation.test_repository_layout -v
 ```
 

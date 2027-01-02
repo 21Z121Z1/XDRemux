@@ -94,7 +94,7 @@ The existing parser and payload conformance checks cover the consumer boundary. 
 
 The public consumer contract uses an original ColorOS 16 dual-stream fixture. The default Apple plan rejects unmapped vendor resources. Explicit sidecar policy preserves each unmapped resource byte-for-byte. Re-reading the pair checks exact time and encoded-media equality. A truncated movie is rejected.
 
-This test does not identify the semantic role of the second video stream or prove Gallery support. See [liblivephoto_interop.rs](../crates/xdremux-motion-photo/tests/liblivephoto_interop.rs) and the [real-fixture gate](../scripts/validation/check_rust_motion_photo_real_fixtures.sh).
+This test does not identify the semantic role of the second video stream or prove Gallery support. See [liblivephoto_interop.rs](../crates/xdremux-motion-photo/tests/liblivephoto_interop.rs) and the [real-fixture gate](../scripts/ci/rust/src/portable_checks.rs) (`xdremux-ci motion-fixtures`).
 
 The completion gate binds local checks to the committed `HEAD`. GitHub runs the consumer build and checks in a separate environment. Reader, writer, fixture, CI, and device results must remain separate claims.
 

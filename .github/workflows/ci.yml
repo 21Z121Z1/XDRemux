@@ -22,6 +22,8 @@ jobs:
       runner: ${{ steps.select.outputs.runner }}
       plan: ${{ steps.select.outputs.plan }}
       product: ${{ steps.select.outputs.product }}
+      apple_native: ${{ steps.select.outputs.apple_native }}
+      portable: ${{ steps.select.outputs.portable }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -37,130 +39,280 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" \
-          cargo run --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- \
+          cargo run --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml --bin select-checks -- \
             --base "$BASE_SHA" --head "$EXPECTED_HEAD" --event "$EVENT_NAME" >> "$GITHUB_OUTPUT"
 
-  exact-head:
-    name: exact-head
+  docs-or-pvt:
+    name: docs-or-pvt
     needs: changes
-    # Defer heavy macOS product runs on Draft PRs until ready_for_review, fail on selector
-    # errors, and allow superseded PR runs to be cancelled.
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ${{ needs.changes.outputs.runner || 'ubuntu-latest' }}
-    timeout-minutes: 120
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.product != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
       XDREMUX_GATE_BASE: ${{ needs.changes.outputs.base }}
-      XDREMUX_ORIENTATION_OUTPUT: ${{ github.workspace }}/artifacts/product-integration/orientation
-      XDREMUX_STYLES_ACCEPTANCE_DIR: ${{ github.workspace }}/artifacts/styles-acceptance
     steps:
-      - name: Require successful check selection
-        env:
-          SELECTION_RESULT: ${{ needs.changes.result }}
-        run: test "$SELECTION_RESULT" = success
-
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.EXPECTED_HEAD }}
           fetch-depth: 0
           persist-credentials: false
-
       - name: Verify exact checked-out head
         shell: bash
-        run: |
-          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          mkdir -p artifacts/product-integration
-
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-
-      - name: Install portable HEVC provider
-        if: needs.changes.outputs.product == 'true'
-        shell: bash
-        run: |
-          brew install libheif
-          if ! command -v ffprobe >/dev/null; then brew install ffmpeg; fi
-          ffprobe -version
-          echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
-
-      - name: Install the Linux build dependency for the PVT boot observer
+      - name: Install Linux libheif for PVT boot observer
         if: needs.changes.outputs.plan == 'pvt'
         run: |
           sudo apt-get update
           sudo apt-get install -y libheif-dev
-
       - uses: ./.github/actions/setup-rust-ci
-        if: needs.changes.outputs.product == 'true' || needs.changes.outputs.plan == 'pvt'
+        if: needs.changes.outputs.plan == 'pvt'
+        with:
+          cache-group: system-hevc-debug
+          save-cache: false
+      - name: Build xdremux-ci runner
+        if: needs.changes.outputs.plan != 'pvt'
+        shell: bash
+        run: |
+          CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" \
+            cargo build --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml
+          echo "$RUNNER_TEMP/xdremux-ci/debug" >> "$GITHUB_PATH"
+      - name: Run non-product plan gate
+        shell: bash
+        env:
+          PLAN: ${{ needs.changes.outputs.plan }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/receipts"
+          xdremux-ci gate run \
+            --base "$XDREMUX_GATE_BASE" \
+            --plan "scripts/ci/$PLAN-plan.json" \
+            --receipt "$RUNNER_TEMP/receipts/docs-or-pvt.json" \
+            --jobs auto
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: xdremux-partial-receipt-docs-or-pvt-${{ env.EXPECTED_HEAD }}
+          path: ${{ runner.temp }}/receipts/docs-or-pvt.json
+          retention-days: 7
+          if-no-files-found: warn
+
+  portable-checks:
+    name: portable-checks
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.product == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      XDREMUX_GATE_BASE: ${{ needs.changes.outputs.base }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          mkdir -p artifacts/product-integration "$RUNNER_TEMP/receipts"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install portable HEVC provider on Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libheif-dev libheif-plugin-x265 libheif-plugin-libde265
+      - uses: ./.github/actions/setup-rust-ci
         with:
           cache-group: system-hevc-debug
           components: rustfmt, clippy
+      - name: Run portable checks DAG
+        shell: bash
+        run: |
+          xdremux-ci gate run \
+            --base "$XDREMUX_GATE_BASE" \
+            --plan scripts/ci/portable-checks-plan.json \
+            --allow-partial-policy \
+            --receipt "$RUNNER_TEMP/receipts/portable-checks.json" \
+            --jobs auto
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: xdremux-partial-receipt-portable-checks-${{ env.EXPECTED_HEAD }}
+          path: ${{ runner.temp }}/receipts/portable-checks.json
+          retention-days: 7
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: xdremux-portable-checks-logs-${{ env.EXPECTED_HEAD }}
+          path: artifacts/product-integration/*.log
+          retention-days: 14
+          if-no-files-found: warn
 
-      - name: Record native runner environment
-        if: needs.changes.outputs.product == 'true'
+  portable-tests:
+    name: portable-tests (${{ matrix.shard }}/3)
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.product == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      XDREMUX_GATE_BASE: ${{ needs.changes.outputs.base }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          mkdir -p artifacts/product-integration "$RUNNER_TEMP/receipts"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install portable HEVC provider on Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libheif-dev libheif-plugin-x265 libheif-plugin-libde265
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          cache-group: system-hevc-debug
+          save-cache: ${{ matrix.shard == 1 }}
+      - name: Run sharded Rust workspace test suite
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          xdremux-ci gate run \
+            --base "$XDREMUX_GATE_BASE" \
+            --plan "scripts/ci/portable-tests-shard-${SHARD}-plan.json" \
+            --allow-partial-policy \
+            --receipt "$RUNNER_TEMP/receipts/portable-tests-${SHARD}.json" \
+            --jobs 1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: xdremux-partial-receipt-portable-tests-${{ matrix.shard }}-${{ env.EXPECTED_HEAD }}
+          path: ${{ runner.temp }}/receipts/portable-tests-${{ matrix.shard }}.json
+          retention-days: 7
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: xdremux-portable-tests-logs-${{ matrix.shard }}-${{ env.EXPECTED_HEAD }}
+          path: artifacts/product-integration/*.log
+          retention-days: 14
+          if-no-files-found: warn
+
+  apple-native:
+    name: apple-native
+    needs: changes
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.apple_native == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      XDREMUX_GATE_BASE: ${{ needs.changes.outputs.base }}
+      XDREMUX_ORIENTATION_OUTPUT: ${{ github.workspace }}/artifacts/product-integration/orientation
+      XDREMUX_STYLES_ACCEPTANCE_DIR: ${{ github.workspace }}/artifacts/styles-acceptance
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          mkdir -p artifacts/product-integration artifacts/performance "$RUNNER_TEMP/receipts"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install portable HEVC provider and record runner environment
+        id: macos-env
         shell: bash
         run: |
           set -euo pipefail
+          brew install libheif
+          if ! command -v ffprobe >/dev/null; then brew install ffmpeg; fi
+          ffprobe -version
+          echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
           {
             sw_vers
             uname -m
             xcodebuild -version
           } | tee artifacts/product-integration/macos-environment.log
-
-      - name: Run exact-HEAD completion gate
-        shell: bash
-        env:
-          PLAN: ${{ needs.changes.outputs.plan }}
-          XDREMUX_DERIVED_DATA: ${{ runner.temp }}/xdremux-app-model-tests
-        run: |
-          python3 scripts/ci/agent_completion_gate.py run \
-            --base "$XDREMUX_GATE_BASE" --plan "scripts/ci/$PLAN-plan.json" \
-            --github-summary "$GITHUB_STEP_SUMMARY"
-          python3 scripts/ci/agent_completion_gate.py verify \
-            ".codex/verification-receipts/$(git rev-parse HEAD).json"
-
-      - name: Cross-check completion receipt with Rust
-        if: needs.changes.outputs.product == 'true'
+          xcode_id="$(xcodebuild -version | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '_')"
+          printf 'xcode=%s\n' "$xcode_id" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-rust-ci
+        with:
+          cache-group: system-hevc-debug
+      - name: Cache Swift adapter build tree
+        uses: actions/cache@v6
+        with:
+          path: .build
+          key: v1-swift-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.macos-env.outputs.xcode }}-${{ hashFiles('Package.swift', 'Sources/**') }}
+          restore-keys: v1-swift-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.macos-env.outputs.xcode }}-
+      - name: Build targeted release product and Apple adapter once
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked -p xdremux-cli --example completion_receipt
-          export XDREMUX_RECEIPT_VERIFY="$GITHUB_WORKSPACE/target/debug/examples/completion_receipt"
-          python3 -m unittest tests.validation.test_agent_completion_gate -v
-          python3 scripts/ci/agent_completion_gate.py verify \
-            ".codex/verification-receipts/$(git rev-parse HEAD).json"
-
-      # Single-runner release gate: real-fixture corpus check and strict performance
-      # budget execute on this same xcode-27 runner and checkout after the exact-HEAD
-      # receipt, instead of spawning sibling macOS jobs that compete for the
-      # single-slot xcode-27 pool. Cross-revision baseline rebuilds stay in the
-      # manual performance.yml diagnostics workflow.
-      - name: Verify real fixture identities and canonical corpus
-        if: needs.changes.outputs.product == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          (cd fixtures && shasum -a 256 -c SHA256SUMS)
-          cargo build --locked -p xdremux-cli --bin xdremux --bin xdremux-dev --example revision_equivalence
-          target/debug/examples/revision_equivalence --check-only target/debug/xdremux \
-            2>&1 | tee artifacts/product-integration/real-fixture-corpus.log
-
-      - name: Build targeted release product for performance budget
-        if: needs.changes.outputs.product == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts/performance
           cargo build --locked --release -p xdremux-cli \
             --bin xdremux --bin xdremux-dev \
             --example performance_numeric --example performance_measure \
             2>&1 | tee artifacts/performance/rust-release-build.log
           swift build -c release --product xdremux-apple-adapter \
             2>&1 | tee artifacts/performance/apple-adapter-build.log
-          echo "XDREMUX_PERF_APPLE_ADAPTER=$(swift build -c release --show-bin-path)/xdremux-apple-adapter" >> "$GITHUB_ENV"
-
+          adapter="$(swift build -c release --show-bin-path)/xdremux-apple-adapter"
+          test -x "$adapter"
+          {
+            echo "XDREMUX_CLI=$GITHUB_WORKSPACE/target/release/xdremux"
+            echo "XDREMUX_DEV_CLI=$GITHUB_WORKSPACE/target/release/xdremux-dev"
+            echo "XDREMUX_APPLE_ADAPTER=$adapter"
+            echo "XDREMUX_PERF_APPLE_ADAPTER=$adapter"
+          } >> "$GITHUB_ENV"
+      - name: Run minimal real Apple Framework consumer DAG
+        shell: bash
+        env:
+          XDREMUX_DERIVED_DATA: ${{ runner.temp }}/xdremux-app-model-tests
+        run: |
+          xdremux-ci gate run \
+            --base "$XDREMUX_GATE_BASE" \
+            --plan scripts/ci/apple-native-plan.json \
+            --allow-partial-policy \
+            --receipt "$RUNNER_TEMP/receipts/apple-native.json" \
+            --jobs auto
       - name: Measure and enforce stable-runner performance budget
-        if: needs.changes.outputs.product == 'true'
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -170,58 +322,67 @@ jobs:
           set -euo pipefail
           python3 -m unittest tests.test_product_benchmark tests.test_performance_budget \
             2>&1 | tee artifacts/performance/design-policy.log
-          python3 scripts/performance/benchmark_rust_product.py \
-            --cli "$GITHUB_WORKSPACE/target/release/xdremux" \
-            --apple-adapter "$XDREMUX_PERF_APPLE_ADAPTER" \
-            --warmup 1 \
-            --iterations 5 \
-            --output artifacts/performance/product-benchmark.json \
-            2>&1 | tee artifacts/performance/product-benchmark.log
           python3 scripts/performance/characterize_apple_adapter_launches.py \
             --cli "$GITHUB_WORKSPACE/target/release/xdremux" \
             --apple-adapter "$XDREMUX_PERF_APPLE_ADAPTER" \
             --output artifacts/performance/apple-adapter-launches.json \
             2>&1 | tee artifacts/performance/apple-adapter-launches.log
-          # Hosted macOS runners still ship bash 3.2, where expanding an empty
-          # array under `set -u` aborts with "unbound variable". Keep the
-          # optional flag scalar and expand it with `${flag:+...}`.
-          advisory_flag=""
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            advisory_flag="--advisory-timing"
+            # On PRs, enforce structural Apple adapter launch maxima as a hard gate
+            # without running 54 advisory timing repetitions on the single xcode-27 slot.
+            python3 - <<'PY' 2>&1 | tee artifacts/performance/regression-budget.log
+          import json
+          from pathlib import Path
+          baseline = json.loads(Path("benchmarks/macos27-arm64-product-baseline.json").read_text())
+          launches = json.loads(Path("artifacts/performance/apple-adapter-launches.json").read_text())
+          limits = baseline["apple_adapter_process_launches"]
+          observed = launches["cases"]
+          for name, limit in limits.items():
+              actual = observed.get(name)
+              print(f"  {name}: observed={actual} max={limit}")
+              if actual is None or actual > limit:
+                  raise SystemExit(f"Apple adapter launch regression for {name}: {actual} > {limit}")
+          print("PASS PR Apple adapter structural launch gate")
+          PY
+          else
+            python3 scripts/performance/benchmark_rust_product.py \
+              --cli "$GITHUB_WORKSPACE/target/release/xdremux" \
+              --apple-adapter "$XDREMUX_PERF_APPLE_ADAPTER" \
+              --warmup 1 \
+              --iterations 5 \
+              --output artifacts/performance/product-benchmark.json \
+              2>&1 | tee artifacts/performance/product-benchmark.log
+            advisory_flag=""
+            python3 scripts/performance/check_performance_budget.py \
+              --baseline benchmarks/macos27-arm64-product-baseline.json \
+              --benchmark artifacts/performance/product-benchmark.json \
+              --launches artifacts/performance/apple-adapter-launches.json \
+              --expected-head "$(git rev-parse HEAD)" \
+              ${advisory_flag:+"$advisory_flag"} \
+              2>&1 | tee artifacts/performance/regression-budget.log
+            target/release/examples/performance_numeric \
+              --baseline benchmarks/macos27-arm64-product-baseline.json \
+              --benchmark artifacts/performance/product-benchmark.json \
+              --launches artifacts/performance/apple-adapter-launches.json \
+              --expected-head "$(git rev-parse HEAD)" \
+              ${advisory_flag:+"$advisory_flag"} \
+              2>&1 | tee artifacts/performance/regression-budget-rust.log
           fi
-          python3 scripts/performance/check_performance_budget.py \
-            --baseline benchmarks/macos27-arm64-product-baseline.json \
-            --benchmark artifacts/performance/product-benchmark.json \
-            --launches artifacts/performance/apple-adapter-launches.json \
-            --expected-head "$(git rev-parse HEAD)" \
-            ${advisory_flag:+"$advisory_flag"} \
-            2>&1 | tee artifacts/performance/regression-budget.log
-          target/release/examples/performance_numeric \
-            --baseline benchmarks/macos27-arm64-product-baseline.json \
-            --benchmark artifacts/performance/product-benchmark.json \
-            --launches artifacts/performance/apple-adapter-launches.json \
-            --expected-head "$(git rev-parse HEAD)" \
-            ${advisory_flag:+"$advisory_flag"} \
-            2>&1 | tee artifacts/performance/regression-budget-rust.log
-
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: xdremux-partial-receipt-apple-native-${{ env.EXPECTED_HEAD }}
+          path: ${{ runner.temp }}/receipts/apple-native.json
+          retention-days: 7
+          if-no-files-found: warn
       - name: Upload single-runner performance evidence
-        if: ${{ always() && needs.changes.outputs.product == 'true' }}
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: xdremux-ci-performance-${{ env.EXPECTED_HEAD }}
           if-no-files-found: warn
           retention-days: 14
           path: artifacts/performance/
-
-      - name: Upload completion receipt
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: xdremux-completion-receipt-${{ env.EXPECTED_HEAD }}
-          path: .codex/verification-receipts/*.json
-          if-no-files-found: warn
-          retention-days: 14
-
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v7
@@ -234,7 +395,6 @@ jobs:
             artifacts/product-integration/**/*.log
             artifacts/product-integration/orientation/*.json
             artifacts/product-integration/texture/result.json
-
       - name: Upload HDR-first Linear Thumbnail diagnostics
         if: always()
         uses: actions/upload-artifact@v7
@@ -243,3 +403,125 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
           path: artifacts/styles-acceptance/linear-thumbnail-roundtrip.json
+
+  exact-head:
+    name: exact-head
+    needs: [changes, docs-or-pvt, portable-checks, portable-tests, apple-native]
+    # Preserve the required `exact-head` check context for Ruleset 21932863 and release-gate.
+    # Defer on Draft PRs until ready_for_review, fail closed on any required upstream job failure.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+      XDREMUX_GATE_BASE: ${{ needs.changes.outputs.base }}
+    steps:
+      - name: Require all expected upstream jobs to succeed (fail-closed)
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          DOCS_PVT_RESULT: ${{ needs.docs-or-pvt.result }}
+          PORTABLE_CHECKS_RESULT: ${{ needs.portable-checks.result }}
+          PORTABLE_TESTS_RESULT: ${{ needs.portable-tests.result }}
+          APPLE_NATIVE_RESULT: ${{ needs.apple-native.result }}
+          IS_PRODUCT: ${{ needs.changes.outputs.product }}
+          IS_APPLE_NATIVE: ${{ needs.changes.outputs.apple_native }}
+        run: |
+          set -euo pipefail
+          test "$CHANGES_RESULT" = success
+          if [[ "$IS_PRODUCT" != "true" ]]; then
+            test "$DOCS_PVT_RESULT" = success
+          else
+            test "$PORTABLE_CHECKS_RESULT" = success
+            test "$PORTABLE_TESTS_RESULT" = success
+            if [[ "$IS_APPLE_NATIVE" == "true" ]]; then
+              test "$APPLE_NATIVE_RESULT" = success
+            fi
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: xdremux-partial-receipt-*-${{ env.EXPECTED_HEAD }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/partial-receipts
+      - name: Install Linux libheif for independent completion_receipt cross-check
+        if: needs.changes.outputs.product == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libheif-dev
+      - uses: ./.github/actions/setup-rust-ci
+        if: needs.changes.outputs.product == 'true'
+        with:
+          cache-group: system-hevc-debug
+          save-cache: false
+      - name: Build xdremux-ci runner for non-product merge
+        if: needs.changes.outputs.product != 'true'
+        shell: bash
+        run: |
+          CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" \
+            cargo build --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml
+          echo "$RUNNER_TEMP/xdremux-ci/debug" >> "$GITHUB_PATH"
+      - name: Merge and verify exact-HEAD completion receipt
+        shell: bash
+        env:
+          PLAN: ${{ needs.changes.outputs.plan }}
+          IS_PRODUCT: ${{ needs.changes.outputs.product }}
+          IS_APPLE_NATIVE: ${{ needs.changes.outputs.apple_native }}
+        run: |
+          set -euo pipefail
+          merged=".codex/verification-receipts/$(git rev-parse HEAD).json"
+          if [[ "$IS_PRODUCT" == "true" ]]; then
+            cargo build --locked -p xdremux-cli --example completion_receipt
+            export XDREMUX_RECEIPT_VERIFY="$GITHUB_WORKSPACE/target/debug/examples/completion_receipt"
+            if [[ "$IS_APPLE_NATIVE" == "true" ]]; then
+              xdremux-ci gate merge-verify \
+                --base "$XDREMUX_GATE_BASE" \
+                --expected-plan scripts/ci/portable-checks-plan.json \
+                --expected-plan scripts/ci/portable-tests-shard-1-plan.json \
+                --expected-plan scripts/ci/portable-tests-shard-2-plan.json \
+                --expected-plan scripts/ci/portable-tests-shard-3-plan.json \
+                --expected-plan scripts/ci/apple-native-plan.json \
+                --receipt "$RUNNER_TEMP/partial-receipts/portable-checks.json" \
+                --receipt "$RUNNER_TEMP/partial-receipts/portable-tests-1.json" \
+                --receipt "$RUNNER_TEMP/partial-receipts/portable-tests-2.json" \
+                --receipt "$RUNNER_TEMP/partial-receipts/portable-tests-3.json" \
+                --receipt "$RUNNER_TEMP/partial-receipts/apple-native.json" \
+                --output "$merged" \
+                --github-summary "$GITHUB_STEP_SUMMARY"
+            else
+              xdremux-ci gate merge-verify \
+                --base "$XDREMUX_GATE_BASE" \
+                --expected-plan scripts/ci/portable-checks-plan.json \
+                --expected-plan scripts/ci/portable-tests-shard-1-plan.json \
+                --expected-plan scripts/ci/portable-tests-shard-2-plan.json \
+                --expected-plan scripts/ci/portable-tests-shard-3-plan.json \
+                --receipt "$RUNNER_TEMP/partial-receipts/portable-checks.json" \
+                --receipt "$RUNNER_TEMP/partial-receipts/portable-tests-1.json" \
+                --receipt "$RUNNER_TEMP/partial-receipts/portable-tests-2.json" \
+                --receipt "$RUNNER_TEMP/partial-receipts/portable-tests-3.json" \
+                --output "$merged" \
+                --github-summary "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            xdremux-ci gate merge-verify \
+              --base "$XDREMUX_GATE_BASE" \
+              --expected-plan "scripts/ci/$PLAN-plan.json" \
+              --receipt "$RUNNER_TEMP/partial-receipts/docs-or-pvt.json" \
+              --output "$merged" \
+              --github-summary "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload completion receipt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: xdremux-completion-receipt-${{ env.EXPECTED_HEAD }}
+          path: .codex/verification-receipts/*.json
+          if-no-files-found: warn
+          retention-days: 14

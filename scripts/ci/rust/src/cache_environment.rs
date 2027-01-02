@@ -3,7 +3,7 @@
 use std::env;
 use std::ffi::OsStr;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, ExitCode, Stdio};
 
 fn version(
     program: impl AsRef<OsStr>,
@@ -12,6 +12,7 @@ fn version(
     let output = Command::new(program.as_ref())
         .args(args)
         .env("LC_ALL", "C")
+        .stdin(Stdio::null())
         .output()?;
     if !output.status.success() {
         return Err(format!(
@@ -58,14 +59,17 @@ fn host_abi() -> Result<String, Box<dyn std::error::Error>> {
             version("xcrun", &["--sdk", "macosx", "--show-sdk-version"])?,
         ]
         .join(" | ")),
-        // The Windows image also selects the MSVC toolset used by vcpkg.
+        // The Windows image also selects the MSVC toolset used by vcpkg/cmake.
         "windows" => Ok(env::var("ImageVersion").unwrap_or_default()),
         other => Err(format!("unsupported CI host: {other}").into()),
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let provider = env::args().nth(1).ok_or("a native provider is required")?;
+pub fn run(args: impl IntoIterator<Item = String>) -> Result<String, Box<dyn std::error::Error>> {
+    let provider = args
+        .into_iter()
+        .next()
+        .ok_or("a native provider is required")?;
     let native = match provider.as_str() {
         "pinned" => {
             let digest = env::var("XDREMUX_NATIVE_MANIFEST")?;
@@ -86,6 +90,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err(format!("unknown native provider: {provider}").into()),
     };
     let facts = format!("{native} | {}", host_abi()?);
-    println!("{}", facts.split_whitespace().collect::<Vec<_>>().join(" "));
-    Ok(())
+    Ok(facts.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+pub fn cli_main(args: impl IntoIterator<Item = String>) -> ExitCode {
+    match run(args) {
+        Ok(line) => {
+            println!("{line}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("cache-environment: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }

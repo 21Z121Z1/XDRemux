@@ -54,8 +54,8 @@
     "docs/cli.en.md",
     "docs/apple-features.en.md",
     "tests/README.en.md",
-    "scripts/validation/check_rust_motion_photo_real_fixtures.sh",
-    "scripts/validation/check_rust_cli_smoke.sh",
-    "scripts/ci/agent_completion_gate.py"
+    "scripts/ci/rust/src/portable_checks.rs",
+    "scripts/ci/rust/src/apple_checks.rs",
+    "scripts/ci/rust/src/gate.rs"
   ]
 }

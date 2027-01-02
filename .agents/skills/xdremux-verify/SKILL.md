@@ -37,7 +37,7 @@ Give each run its own temporary output directory. Never use the input path as th
 4. Capture the binary hash, source HEAD, dirty state, actual commands, stdout, stderr, and exit codes.
 5. If a prerequisite fails, repair or report the actual issue before exercising a feature.
 
-On macOS, read the feature's host requirements. Before relying on the adapter, run `bash scripts/apple/check_apple_adapter_handshake.sh`. Record `sw_vers`, architecture, SDK/Xcode, and helper identity. A successful generic handshake does not establish that every private feature API is available.
+On macOS, read the feature's host requirements. Before relying on the adapter, run `cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- apple-handshake`. Record `sw_vers`, architecture, SDK/Xcode, and helper identity. A successful generic handshake does not establish that every private feature API is available.
 
 ## Exercise the affected feature
 
@@ -53,7 +53,7 @@ Parsers, portable codecs, helper mocks, native frameworks, and device interfaces
 
 If error or publication behavior changes, run the owning negative regression. Observe that existing bytes or both pair members remain safe.
 
-If committed-HEAD evidence is required, follow the runbook. Use `scripts/ci/agent_completion_gate.py run --base <actual-base> --plan <reviewed-plan>` and its `verify` command. The plan must cover the actual changed paths and all required checks. A dirty tree or later source change prevents a final exact-HEAD claim. This skill does not authorize commits, pushes, workflow dispatch, or external publication.
+If committed-HEAD evidence is required, follow the runbook. Use `cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- gate run --base <actual-base> --plan <reviewed-plan>` and its `gate verify` command. The plan must cover the actual changed paths and all required checks. A dirty tree or later source change prevents a final exact-HEAD claim. This skill does not authorize commits, pushes, workflow dispatch, or external publication.
 
 ## Clean up owned state
 

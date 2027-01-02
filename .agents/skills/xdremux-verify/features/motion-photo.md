@@ -156,7 +156,7 @@ The recipe proves portable conversion and structural pair validation for the exe
 - Safe publication after interruption.
 - Acceptance of the final committed HEAD.
 
-For broader Motion Photo changes, use `scripts/validation/check_rust_motion_photo_real_fixtures.sh` and the owning negative tests. If an encoder or dependency is missing, retain the failed journey result. Do not weaken the check.
+For broader Motion Photo changes, use `cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- motion-fixtures --jobs auto` and the owning negative tests. If an encoder or dependency is missing, retain the failed journey result. Do not weaken the check.
 
 ## Check native PVT admission
 

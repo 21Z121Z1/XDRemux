@@ -1,0 +1,152 @@
+name: Set up checksum-pinned native HEVC dependencies
+description: Restore or build, seal, and fail-closed verify pinned libde265/x265/libwebp/libheif
+inputs:
+  platform:
+    description: Target platform (linux, windows, or macos)
+    required: true
+  arch:
+    description: Target architecture (x86_64 or arm64)
+    required: true
+  work:
+    description: Native build/install workspace directory
+    default: ""
+  evidence-log:
+    description: Optional log file path for build/cache output
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Compute exact native prefix cache key
+      id: key
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        ARCH: ${{ inputs.arch }}
+        WORK_INPUT: ${{ inputs.work }}
+      run: |
+        set -euo pipefail
+        work="${WORK_INPUT:-$RUNNER_TEMP/xdremux-native}"
+        # Bind to the OS/ABI family (ImageOS, e.g. ubuntu24 / win25) rather than
+        # weekly runner-image patch rollouts that otherwise cause spurious misses
+        # across identical runner pools. On macOS, bind to OS + Xcode version.
+        if [[ "$PLATFORM" == "macos" ]]; then
+          xcode_id="$(xcodebuild -version 2>/dev/null | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '_')"
+          image="${ImageOS:-macos}-${xcode_id:-default}"
+        else
+          image="${ImageOS:-default}"
+        fi
+        echo "work=$work" >> "$GITHUB_OUTPUT"
+        echo "image=$image" >> "$GITHUB_OUTPUT"
+
+    - name: Ensure xdremux-ci binary is built
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ ! -x "$RUNNER_TEMP/xdremux-ci/debug/xdremux-ci" && ! -x "$RUNNER_TEMP/xdremux-ci/debug/xdremux-ci.exe" ]]; then
+          CARGO_PROFILE_DEV_OPT_LEVEL=2 CARGO_PROFILE_DEV_DEBUG=0 \
+            CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" \
+            cargo build --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml
+        fi
+        echo "$RUNNER_TEMP/xdremux-ci/debug" >> "$GITHUB_PATH"
+
+    # Exact-key cache with NO fuzzy restore-keys: any change to dependency digests,
+    # build scripts, host image, or sealer logic forces a fresh pinned rebuild.
+    - name: Restore sealed native HEVC prefix
+      id: cache
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.key.outputs.work }}
+        key: v2-native-prefix-${{ inputs.platform }}-${{ inputs.arch }}-${{ steps.key.outputs.image }}-${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/common.py', 'scripts/distribution/linux.py', 'scripts/distribution/windows.py', 'scripts/distribution/build_native.py', 'scripts/distribution/setup-msvc.ps1', 'scripts/ci/rust/src/native_cache.rs') }}
+
+    - name: Verify sealed native HEVC cache (fail-closed)
+      if: steps.cache.outputs.cache-hit == 'true'
+      shell: bash
+      env:
+        WORK_DIR: ${{ steps.key.outputs.work }}
+        PLATFORM: ${{ inputs.platform }}
+        EVIDENCE_LOG: ${{ inputs.evidence-log }}
+      run: |
+        set -euo pipefail
+        if [[ -n "$EVIDENCE_LOG" ]]; then
+          mkdir -p "$(dirname "$EVIDENCE_LOG")"
+          xdremux-ci native-cache verify --work "$WORK_DIR" --platform "$PLATFORM" \
+            --manifest scripts/distribution/native-dependencies.json 2>&1 | tee "$EVIDENCE_LOG"
+        else
+          xdremux-ci native-cache verify --work "$WORK_DIR" --platform "$PLATFORM" \
+            --manifest scripts/distribution/native-dependencies.json
+        fi
+
+    - name: Build and seal pinned Linux native HEVC dependencies on cache miss
+      if: steps.cache.outputs.cache-hit != 'true' && inputs.platform == 'linux'
+      shell: bash
+      env:
+        WORK_DIR: ${{ steps.key.outputs.work }}
+        ARCH: ${{ inputs.arch }}
+        EVIDENCE_LOG: ${{ inputs.evidence-log }}
+      run: |
+        set -euo pipefail
+        sudo apt-get update
+        sudo apt-get install -y cmake ninja-build nasm pkg-config patchelf
+        rm -rf "$WORK_DIR"
+        if [[ -n "$EVIDENCE_LOG" ]]; then
+          mkdir -p "$(dirname "$EVIDENCE_LOG")"
+          python3 scripts/distribution/linux.py build-native --arch "$ARCH" --work "$WORK_DIR" \
+            2>&1 | tee "$EVIDENCE_LOG"
+        else
+          python3 scripts/distribution/linux.py build-native --arch "$ARCH" --work "$WORK_DIR"
+        fi
+        xdremux-ci native-cache seal --work "$WORK_DIR" --platform linux \
+          --manifest scripts/distribution/native-dependencies.json
+        xdremux-ci native-cache verify --work "$WORK_DIR" --platform linux \
+          --manifest scripts/distribution/native-dependencies.json
+
+    - name: Build and seal pinned macOS native HEVC dependencies on cache miss
+      if: steps.cache.outputs.cache-hit != 'true' && inputs.platform == 'macos'
+      shell: bash
+      env:
+        WORK_DIR: ${{ steps.key.outputs.work }}
+        ARCH: ${{ inputs.arch }}
+        EVIDENCE_LOG: ${{ inputs.evidence-log }}
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      run: |
+        set -euo pipefail
+        brew install cmake ninja nasm pkgconf
+        rm -rf "$WORK_DIR"
+        if [[ -n "$EVIDENCE_LOG" ]]; then
+          mkdir -p "$(dirname "$EVIDENCE_LOG")"
+          python3 scripts/distribution/build_native.py --arch "$ARCH" --work "$WORK_DIR" \
+            2>&1 | tee "$EVIDENCE_LOG"
+        else
+          python3 scripts/distribution/build_native.py --arch "$ARCH" --work "$WORK_DIR"
+        fi
+        xdremux-ci native-cache seal --work "$WORK_DIR" --platform macos \
+          --manifest scripts/distribution/native-dependencies.json
+        xdremux-ci native-cache verify --work "$WORK_DIR" --platform macos \
+          --manifest scripts/distribution/native-dependencies.json
+
+    - name: Build and seal pinned Windows native HEVC dependencies on cache miss
+      if: steps.cache.outputs.cache-hit != 'true' && inputs.platform == 'windows'
+      shell: pwsh
+      env:
+        WORK_DIR: ${{ steps.key.outputs.work }}
+        ARCH: ${{ inputs.arch }}
+        EVIDENCE_LOG: ${{ inputs.evidence-log }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        . ./scripts/distribution/setup-msvc.ps1
+        if (Test-Path -LiteralPath $env:WORK_DIR) {
+          Remove-Item -Recurse -Force -LiteralPath $env:WORK_DIR
+        }
+        if ($env:EVIDENCE_LOG) {
+          $dir = Split-Path -Parent $env:EVIDENCE_LOG
+          if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+          python scripts/distribution/windows.py build-native --arch $env:ARCH --work $env:WORK_DIR 2>&1 | Tee-Object -FilePath $env:EVIDENCE_LOG
+        } else {
+          python scripts/distribution/windows.py build-native --arch $env:ARCH --work $env:WORK_DIR
+        }
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & "$env:RUNNER_TEMP\xdremux-ci\debug\xdremux-ci.exe" native-cache seal --work $env:WORK_DIR --platform windows --manifest scripts/distribution/native-dependencies.json
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & "$env:RUNNER_TEMP\xdremux-ci\debug\xdremux-ci.exe" native-cache verify --work $env:WORK_DIR --platform windows --manifest scripts/distribution/native-dependencies.json
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
