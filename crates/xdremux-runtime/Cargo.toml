@@ -12,7 +12,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 same-file = "=1.0.6"
 tempfile = "=3.27.0"
-quick-xml = "=0.42.0"
+quick-xml = "=0.43.0"
 xdremux-classification = { path = "../xdremux-classification" }
 xdremux-codec = { path = "../xdremux-codec" }
 xdremux-container = { path = "../xdremux-container" }
@@ -25,7 +25,7 @@ xdremux-motion-photo = { path = "../xdremux-motion-photo" }
 xdremux-source = { path = "../xdremux-source" }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix = { version = "=1.1.6", features = ["event", "fs", "process"] }
+rustix = { version = "=1.1.7", features = ["event", "fs", "process"] }
 
 [lints]
 workspace = true
