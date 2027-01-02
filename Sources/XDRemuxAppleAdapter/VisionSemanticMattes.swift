@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import CoreVideo
 import Foundation
 import ImageIO
@@ -159,10 +160,8 @@ func generateVisionSemanticMattes(
     }
 
     let personRequest: VNGeneratePersonSegmentationRequest? = selectedRoles.contains("person")
-        ? VNGeneratePersonSegmentationRequest()
+        ? makePersonSegmentationRequest()
         : nil
-    personRequest?.qualityLevel = personSegmentationPrimitiveQuality
-    personRequest?.outputPixelFormat = kCVPixelFormatType_OneComponent8
 
     let glassesRequest: VNRequest? = selectedRoles.contains("glasses")
         ? (NSClassFromString("VNGenerateGlassesSegmentationRequest") as? VNRequest.Type)?.init()
@@ -292,4 +291,334 @@ func generateVisionSemanticMattes(
     }
 
     return masks.sorted { $0.role < $1.role }
+}
+
+private func makePersonSegmentationRequest() -> VNGeneratePersonSegmentationRequest {
+    let personRequest: VNGeneratePersonSegmentationRequest? = VNGeneratePersonSegmentationRequest()
+    personRequest?.qualityLevel = personSegmentationPrimitiveQuality
+    personRequest?.outputPixelFormat = kCVPixelFormatType_OneComponent8
+    return personRequest!
+}
+
+struct LiveStyleFaceObservation: Encodable {
+    let bboxXywh: [Double]
+    let confidence: Double
+    let pitchDeg: Double
+    let yawDeg: Double
+    let rollDeg: Double
+}
+
+struct LiveFrameVisionObservation {
+    let person: Data
+    let skin: Data
+    let sky: Data
+    let faces: [LiveStyleFaceObservation]
+    let requestSeconds: [String: Double]
+}
+
+private func resampleL8PixelBuffer(
+    _ pixelBuffer: CVPixelBuffer,
+    targetWidth: Int,
+    targetHeight: Int
+) -> Data {
+    let pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
+    guard pixelFormat == kCVPixelFormatType_OneComponent8 else {
+        return Data(count: targetWidth * targetHeight)
+    }
+    CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+    guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
+        return Data(count: targetWidth * targetHeight)
+    }
+    let srcW = CVPixelBufferGetWidth(pixelBuffer)
+    let srcH = CVPixelBufferGetHeight(pixelBuffer)
+    let stride = CVPixelBufferGetBytesPerRow(pixelBuffer)
+    guard srcW > 0, srcH > 0 else {
+        return Data(count: targetWidth * targetHeight)
+    }
+    let src = baseAddress.assumingMemoryBound(to: UInt8.self)
+    var out = Data(count: targetWidth * targetHeight)
+    out.withUnsafeMutableBytes { dstBytes in
+        guard let dst = dstBytes.bindMemory(to: UInt8.self).baseAddress else { return }
+        for y in 0..<targetHeight {
+            let fy = (Double(y) + 0.5) * Double(srcH) / Double(targetHeight) - 0.5
+            let y0 = max(0, min(srcH - 1, Int(floor(fy))))
+            let y1 = min(srcH - 1, y0 + 1)
+            let wy = max(0.0, min(1.0, fy - Double(y0)))
+            let row0 = src.advanced(by: y0 * stride)
+            let row1 = src.advanced(by: y1 * stride)
+            for x in 0..<targetWidth {
+                let fx = (Double(x) + 0.5) * Double(srcW) / Double(targetWidth) - 0.5
+                let x0 = max(0, min(srcW - 1, Int(floor(fx))))
+                let x1 = min(srcW - 1, x0 + 1)
+                let wx = max(0.0, min(1.0, fx - Double(x0)))
+                let top = Double(row0[x0]) * (1.0 - wx) + Double(row0[x1]) * wx
+                let bot = Double(row1[x0]) * (1.0 - wx) + Double(row1[x1]) * wx
+                let val = top * (1.0 - wy) + bot * wy
+                dst[y * targetWidth + x] = UInt8(max(0, min(255, Int(val.rounded()))))
+            }
+        }
+    }
+    return out
+}
+
+/// Keep request state local to one ordered clip and one serial execution lane.
+/// The three lanes run concurrently with each other, while frames within each
+/// lane are visited strictly in presentation order on one thread so stateful
+/// Vision requests see a deterministic timeline. `.balanced` avoids the extra
+/// hair-matting refinement pass that dominates CPU-only `.accurate` person runs
+/// on a 256 px matte thumbnail (measured mask MAD < 0.1/255 on the fixture).
+final class LiveFrameVisionObserver {
+    private static let personQueue = DispatchQueue(label: "xdremux.live-vision.person", qos: .userInitiated)
+    private static let humanQueue = DispatchQueue(label: "xdremux.live-vision.human", qos: .userInitiated)
+    private static let skyFaceQueue = DispatchQueue(label: "xdremux.live-vision.sky-face", qos: .userInitiated)
+
+    private let personRequest: VNGeneratePersonSegmentationRequest = {
+        let request = VNGeneratePersonSegmentationRequest()
+        request.qualityLevel = .balanced
+        request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+        return request
+    }()
+    private let humanRequest: VNRequest? = (NSClassFromString("VNGenerateHumanAttributesSegmentationRequest") as? VNRequest.Type)?.init()
+    private let skyRequest: VNRequest? = (NSClassFromString("VNGenerateSkySegmentationRequest") as? VNRequest.Type)?.init()
+    private let faceRequest = VNDetectFaceRectanglesRequest()
+
+    private final class LaneOutput<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: T?
+        func set(_ value: T) {
+            lock.lock()
+            stored = value
+            lock.unlock()
+        }
+        func get() -> T? {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+    }
+
+    private final class ErrorBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Error?
+        func record(_ error: Error) {
+            lock.lock()
+            if stored == nil { stored = error }
+            lock.unlock()
+        }
+        func get() -> Error? {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+    }
+
+    private var warmedUp = false
+    private let warmupLock = NSLock()
+
+    private func personItem(
+        _ pixelBuffer: CVPixelBuffer,
+        matteWidth: Int,
+        matteHeight: Int,
+        empty: Data
+    ) throws -> (Data, Double) {
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        let started = ProcessInfo.processInfo.systemUptime
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        try handler.perform([personRequest])
+        let elapsed = ProcessInfo.processInfo.systemUptime - started
+        let data: Data = (personRequest.results?.first).map {
+            resampleL8PixelBuffer($0.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
+        } ?? empty
+        return (data, elapsed)
+    }
+
+    private func skinItem(
+        _ pixelBuffer: CVPixelBuffer,
+        matteWidth: Int,
+        matteHeight: Int,
+        empty: Data,
+        humanRequest: VNRequest
+    ) throws -> (Data, Double) {
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        let started = ProcessInfo.processInfo.systemUptime
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        try handler.perform([humanRequest])
+        let elapsed = ProcessInfo.processInfo.systemUptime - started
+        let obsList = (humanRequest.results ?? []).compactMap { $0 as? VNPixelBufferObservation }
+        let data: Data = (obsList.first(where: { $0.featureName == "human_attribute_skin" })).map {
+            resampleL8PixelBuffer($0.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
+        } ?? empty
+        return (data, elapsed)
+    }
+
+    private func skyFaceItem(
+        _ pixelBuffer: CVPixelBuffer,
+        matteWidth: Int,
+        matteHeight: Int,
+        empty: Data,
+        skyRequest: VNRequest
+    ) throws -> (Data, [LiveStyleFaceObservation], Double, Double) {
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        let skyStart = ProcessInfo.processInfo.systemUptime
+        try handler.perform([skyRequest])
+        let skyElapsed = ProcessInfo.processInfo.systemUptime - skyStart
+        let skyData: Data = (skyRequest.results?.first as? VNPixelBufferObservation).map {
+            resampleL8PixelBuffer($0.pixelBuffer, targetWidth: matteWidth, targetHeight: matteHeight)
+        } ?? empty
+
+        let faceStart = ProcessInfo.processInfo.systemUptime
+        try handler.perform([faceRequest])
+        let faceElapsed = ProcessInfo.processInfo.systemUptime - faceStart
+        let faces: [LiveStyleFaceObservation] = (faceRequest.results ?? []).map { face in
+            let box = face.boundingBox
+            // Vision boundingBox origin is lower-left; normalize to upper-left [x, y, w, h].
+            let yTop = max(0.0, min(1.0, 1.0 - Double(box.origin.y + box.size.height)))
+            let pitchDeg = (face.pitch?.doubleValue ?? 0.0) * 180.0 / Double.pi
+            let yawDeg = (face.yaw?.doubleValue ?? 0.0) * 180.0 / Double.pi
+            let rollDeg = (face.roll?.doubleValue ?? 0.0) * 180.0 / Double.pi
+            return LiveStyleFaceObservation(
+                bboxXywh: [Double(box.origin.x), yTop, Double(box.size.width), Double(box.size.height)],
+                confidence: Double(face.confidence),
+                pitchDeg: pitchDeg,
+                yawDeg: yawDeg,
+                rollDeg: rollDeg
+            )
+        }
+        return (skyData, faces, skyElapsed, faceElapsed)
+    }
+
+    func observeBatch(
+        buffersByLane: [[CVPixelBuffer]],
+        matteWidth: Int,
+        matteHeight: Int
+    ) throws -> [LiveFrameVisionObservation] {
+        guard buffersByLane.count == 3, let firstLane = buffersByLane.first, !firstLane.isEmpty,
+              buffersByLane.allSatisfy({ $0.count == firstLane.count }) else { return [] }
+        guard let humanRequest, let skyRequest else {
+            throw NSError(
+                domain: "XDRemuxAppleAdapter",
+                code: 20,
+                userInfo: [NSLocalizedDescriptionKey: "Vision human-attributes or sky segmentation is unavailable"]
+            )
+        }
+        let count = firstLane.count
+        let empty = Data(count: matteWidth * matteHeight)
+        let errorBox = ErrorBox()
+        let group = DispatchGroup()
+
+        // Each lane receives its own disjoint IOSurface-backed CVPixelBuffer instances
+        // (Vision on macOS requires IOSurface backing) so lanes never share CGImage texture-cache
+        // keys or IOSurface objects concurrently. On the first batch
+        // of this observer, initialize each model pipeline sequentially on frame 0 before
+        // dispatching remaining frames concurrently to avoid concurrent cold-start
+        // CoreML/Metal pipeline compilation races on virtualized GPUs.
+        var seedPerson: (Data, Double)?
+        var seedSkin: (Data, Double)?
+        var seedSkyFace: (Data, [LiveStyleFaceObservation], Double, Double)?
+        var remainingStart = 0
+        warmupLock.lock()
+        if !warmedUp {
+            do {
+                seedPerson = try personItem(buffersByLane[0][0], matteWidth: matteWidth, matteHeight: matteHeight, empty: empty)
+                seedSkin = try skinItem(buffersByLane[1][0], matteWidth: matteWidth, matteHeight: matteHeight, empty: empty, humanRequest: humanRequest)
+                seedSkyFace = try skyFaceItem(buffersByLane[2][0], matteWidth: matteWidth, matteHeight: matteHeight, empty: empty, skyRequest: skyRequest)
+                warmedUp = true
+                remainingStart = 1
+            } catch {
+                warmupLock.unlock()
+                throw error
+            }
+        }
+        warmupLock.unlock()
+
+        let laneRemainder: ([CVPixelBuffer]) -> ArraySlice<CVPixelBuffer> = { lane in lane[remainingStart...] }
+
+        let personLane = LaneOutput<[(Data, Double)]>()
+        Self.personQueue.async(group: group) {
+            do {
+                var items: [(Data, Double)] = []
+                if let seedPerson { items.append(seedPerson) }
+                items.reserveCapacity(count)
+                for buffer in laneRemainder(buffersByLane[0]) {
+                    try autoreleasepool {
+                        items.append(try self.personItem(buffer, matteWidth: matteWidth, matteHeight: matteHeight, empty: empty))
+                    }
+                }
+                personLane.set(items)
+            } catch {
+                errorBox.record(error)
+            }
+        }
+
+        let skinLane = LaneOutput<[(Data, Double)]>()
+        Self.humanQueue.async(group: group) {
+            do {
+                var items: [(Data, Double)] = []
+                if let seedSkin { items.append(seedSkin) }
+                items.reserveCapacity(count)
+                for buffer in laneRemainder(buffersByLane[1]) {
+                    try autoreleasepool {
+                        items.append(try self.skinItem(buffer, matteWidth: matteWidth, matteHeight: matteHeight, empty: empty, humanRequest: humanRequest))
+                    }
+                }
+                skinLane.set(items)
+            } catch {
+                errorBox.record(error)
+            }
+        }
+
+        let skyFaceLane = LaneOutput<[(Data, [LiveStyleFaceObservation], Double, Double)]>()
+        Self.skyFaceQueue.async(group: group) {
+            do {
+                var items: [(Data, [LiveStyleFaceObservation], Double, Double)] = []
+                if let seedSkyFace { items.append(seedSkyFace) }
+                items.reserveCapacity(count)
+                for buffer in laneRemainder(buffersByLane[2]) {
+                    try autoreleasepool {
+                        items.append(try self.skyFaceItem(buffer, matteWidth: matteWidth, matteHeight: matteHeight, empty: empty, skyRequest: skyRequest))
+                    }
+                }
+                skyFaceLane.set(items)
+            } catch {
+                errorBox.record(error)
+            }
+        }
+
+        group.wait()
+        if let error = errorBox.get() {
+            throw error
+        }
+        guard let persons = personLane.get(), persons.count == count,
+              let skins = skinLane.get(), skins.count == count,
+              let skies = skyFaceLane.get(), skies.count == count else {
+            throw NSError(
+                domain: "XDRemuxAppleAdapter",
+                code: 21,
+                userInfo: [NSLocalizedDescriptionKey: "Vision lane did not produce one observation per frame"]
+            )
+        }
+
+        var result: [LiveFrameVisionObservation] = []
+        result.reserveCapacity(count)
+        for index in 0..<count {
+            result.append(LiveFrameVisionObservation(
+                person: persons[index].0,
+                skin: skins[index].0,
+                sky: skies[index].0,
+                faces: skies[index].1,
+                requestSeconds: [
+                    "person": persons[index].1,
+                    "human": skins[index].1,
+                    "sky": skies[index].2,
+                    "face": skies[index].3,
+                ]
+            ))
+        }
+        return result
+    }
 }

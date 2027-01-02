@@ -48,7 +48,8 @@ pub use semantic::{
 };
 pub use style_reconstruction::{
     extract_style_display_mattes, extract_style_reconstruction_resources, primary_image_signature,
-    validate_deltm_linear_thumbnail, StyleDisplayMatte, StyleReconstructionResources,
+    strip_apple_styles_still_heif, validate_deltm_linear_thumbnail, StyleDisplayMatte,
+    StyleReconstructionResources,
 };
 pub use styles::{assemble_photographic_styles_heif, PhotographicStylesAssembly};
 pub use texture::{

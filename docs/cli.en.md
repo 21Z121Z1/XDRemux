@@ -28,6 +28,7 @@ Built alongside `xdremux` for development, CI, and research; never bundled in re
 | `xdremux-dev inspect` | Parsed source facts. No conversion. |
 | `xdremux-dev validate` | Supported ISO HDR HEIF, two-image JPEG, Apple Portrait HEIF, Styles/Texture HEIF, a Live Photo member, or a PVT directory. No conversion. |
 | `xdremux-dev reconstruct-styles` | Reconstruct relative scene HDR from embedded Apple Styles data while preserving SDR (macOS). |
+| `xdremux-dev live-style-bench` | Strip, splice, or inspect Live Photo Photographic Styles resources for paired benchmarks. |
 
 ```bash
 xdremux --help
@@ -183,9 +184,12 @@ xdremux convert portrait.heic -o portrait_oppo.heic --apple portrait-oppo
 xdremux convert portrait.heic -o source_masks.heic --apple portrait-oppo --inference-backend portable
 xdremux convert portraits/ -r -o converted/ --apple portrait-oppo -j 2
 xdremux convert motion.jpg --apple styles --motion-format pvt -o motion.pvt
+xdremux convert motion.jpg --apple styles --motion-format pair -o motion.heic
 ```
 
-`--apple portrait` requests the complete 5-matte Apple Portrait resource set (macOS Apple adapter or cross-platform `--inference-backend portable`). `--apple portrait-oppo` uses OPPO depth and available masks without Vision (reduced effects). For a single input, select `--inference-backend portable` to write a new HEIC without an adapter or models. This path requires the original OPPO resources. It rejects in-place and batch requests. `--apple styles` supports HDR stills (macOS or portable), supported DNG previews (macOS), and Apple Live Photos (macOS).
+`--apple portrait` requests the complete 5-matte Apple Portrait resource set (macOS Apple adapter or cross-platform `--inference-backend portable`). `--apple portrait-oppo` uses OPPO depth and available masks without Vision (reduced effects). For a single input, select `--inference-backend portable` to write a new HEIC without an adapter or models. This path requires the original OPPO resources. It rejects in-place and batch requests. `--apple styles` supports HDR stills (macOS or portable), supported DNG previews (macOS), and Apple Live Photos (macOS 27 Apple adapter only).
+
+For Apple Live Photos, v1.5 ships non-destructive Mode A (`bypassed = 1`): it preserves the original compressed main video and AAC audio samples and their presentation timestamps, and attaches a Main10 Linear Thumbnail, Person/Skin/Sky matte, and `smartstyle`/Texture metadata tracks. It supports both HEIC/MOV `pair` and `.pvt` containers, plus batch conversion, `-j` concurrency, and `--resume`. Active primary-video re-encoding (Mode B, `bypassed = 0`) and portable Live Photo Styles remain research-only features and are not exposed as public CLI flags in v1.5. `--apple styles --inference-backend portable` applies to HDR stills (ProXDR/ISO HDR stills or supported OPPO DNG previews); Motion Photos always use the Apple adapter (or fail on non-macOS). Verify interactive editing, save and reopen on the target device before relying on Photos workflows.
 
 ### Batch and recovery options
 
@@ -291,6 +295,16 @@ xdremux-dev reconstruct-styles --input original.HEIC --output-dir reconstructed
 ```
 
 Reconstructs relative scene HDR from embedded Apple Photographic Styles data while preserving SDR (macOS). Supports `--max-edge` and `--display-headroom 2|4|8`. See [Photographic Styles HDR reconstruction](styles-reconstruction.en.md).
+
+### `xdremux-dev live-style-bench`
+
+```bash
+xdremux-dev live-style-bench strip native.pvt -o stripped/
+xdremux-dev live-style-bench splice --native native.mov --candidate candidate.mov --ablation D -o ablated_d.mov
+xdremux-dev live-style-bench inspect movie.mov --json
+```
+
+Supports self-supervised paired Live Photo Styles benchmarking and single-variable ablations (`A` Linear Thumbnail, `B` Key 3 GTC, `C` Key 4 + `h` + scaled Linear Thumbnail, `D` Person/Skin/Sky semantic mattes, `E` Texture metadata, `F` full candidate overlay) without modifying primary compressed video, audio, or `still-image-time` tracks.
 
 ## Exit status and JSON
 

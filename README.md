@@ -19,7 +19,7 @@ Rust `xdremux` CLI 自动识别源类型、HDR 结构和转换路径。源兼容
 | 批量转换集合 | 直接向 `xdremux convert` 传入多个文件或目录（可选 `-r`、`-o <DIR>`、`-j <N>`、`--resume`、`--categorize`、`--json`）。 |
 | 分类整理资源 | `xdremux categorize <INPUT>... -o <DIR>` 或 `xdremux convert --categorize` 按资源类型与拍摄模式归档。 |
 | 检查本地跨平台 ONNX 模型 | `xdremux models list` 与 `xdremux models verify` 离线检查 `--inference-backend portable` 所需的 `models.json`。 |
-| 内部诊断与验证 | 不随发布包分发的 `xdremux-dev`（`inspect`、`validate`、`reconstruct-styles`）供开发者与 CI 使用。 |
+| 内部诊断与验证 | 不随发布包分发的 `xdremux-dev`（`inspect`、`validate`、`reconstruct-styles`、`live-style-bench`）供开发者与 CI 使用。 |
 
 完整 Mac 产品面向 Apple silicon（`arm64`）与 macOS 27。同时为 Linux（`x86_64`）和 Windows（`x86_64`）构建附带固定版本原生 HEVC 库的 CLI 归档，并保留可移植源码构建和测试。可移植构建不能证明 Apple 框架支持或「照片」编辑行为。
 
@@ -126,4 +126,4 @@ CLI 调用 Rust 运行时，运行时通过媒体 crate 和平台适配器执行
 
 ## 许可证
 
-XDRemux 原创源代码采用 [GPL-3.0-only](LICENSE) 许可，并对作者在 v1.0–v1.4 中的代码附带补充授权。照片/视频样本及 Core ML 模型权重**不**适用 GPL 许可；详见[许可范围与历史版本](LICENSING.md)。
+XDRemux 原创源代码采用 [GPL-3.0-only](LICENSE) 许可，并对作者在 v1.0–v1.4 中的代码附带补充授权。照片/视频样本及 Core ML 模型权重**不**适用 GPL 许可；详见[许可范围与历史版本](LICENSING.zh-CN.md)。

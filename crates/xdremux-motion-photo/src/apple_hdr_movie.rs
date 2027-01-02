@@ -73,10 +73,22 @@ struct Movie<'a> {
 
 impl<'a> Movie<'a> {
     fn read(data: &'a [u8], track_id: Option<u32>) -> Result<Self> {
-        Self::read_video(data, track_id, b"hvc1")
+        Self::read_video_codec(data, track_id, Some(b"hvc1"))
     }
 
     fn read_video(data: &'a [u8], track_id: Option<u32>, codec: &[u8; 4]) -> Result<Self> {
+        Self::read_video_codec(data, track_id, Some(codec))
+    }
+
+    fn read_any_video(data: &'a [u8], track_id: Option<u32>) -> Result<Self> {
+        Self::read_video_codec(data, track_id, None)
+    }
+
+    fn read_video_codec(
+        data: &'a [u8],
+        track_id: Option<u32>,
+        codec: Option<&[u8; 4]>,
+    ) -> Result<Self> {
         let top = parse_boxes(data, 0..data.len())?;
         if top.iter().any(|b| {
             !matches!(
@@ -126,7 +138,20 @@ impl<'a> Movie<'a> {
             return Err(invalid("expected one primary sample description"));
         }
         let entries = parse_boxes(data, entry_start..stsd.data_end)?;
-        let entry = required(&entries, codec)?.clone();
+        let entry = match codec {
+            Some(expected) => required(&entries, expected)?.clone(),
+            None => {
+                if let Some(found) = optional(&entries, b"hvc1")? {
+                    found.clone()
+                } else if let Some(found) = optional(&entries, b"hev1")? {
+                    found.clone()
+                } else if let Some(found) = optional(&entries, b"avc1")? {
+                    found.clone()
+                } else {
+                    return Err(invalid("unsupported primary video codec sample entry"));
+                }
+            }
+        };
         if entries.len() != 1 || entry.payload_range().len() < 78 {
             return Err(invalid("unsupported primary video sample entry"));
         }
@@ -383,6 +408,128 @@ pub fn live_hlg_timeline(data: &[u8]) -> Result<LiveHlgTimeline> {
     })
 }
 
+/// Primary video timeline, color space hint, and AAC track list for any
+/// canonical Live Photo MOV (SDR or HLG, HEVC or H.264).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LivePrimaryVideoTimeline {
+    pub track_id: u32,
+    pub width: u16,
+    pub height: u16,
+    pub timescale: u32,
+    pub boundaries: Vec<u64>,
+    pub is_hlg: bool,
+    pub aac: Vec<crate::apple_style_movie::AppleLiveStyleAac>,
+}
+
+pub fn live_primary_video_timeline(data: &[u8]) -> Result<LivePrimaryVideoTimeline> {
+    let movie = Movie::read_any_video(data, None)?;
+    let (width, height) = movie.dimensions()?;
+    let ext = movie.sample_entry_children()?;
+    let is_hlg = optional(&ext, b"colr")?.is_some_and(|colr| {
+        let bytes = &data[colr.payload_range()];
+        matches!(bytes.get(..4), Some(b"nclc" | b"nclx"))
+            && bytes.get(4..10) == Some(&[0, 9, 0, 18, 0, 9])
+    });
+    let start = if optional(&movie.track_children, b"edts")?.is_some() {
+        movie.edit()?.0
+    } else {
+        0
+    };
+    let (count, _) = movie.sizes()?;
+    if count > 4096 {
+        return Err(invalid("too many Live Photo companion frames"));
+    }
+    let mut boundaries: Vec<u64> = movie
+        .full_presentation(start)?
+        .into_iter()
+        .map(|p| p as u64)
+        .collect();
+    if boundaries.is_empty() {
+        return Err(invalid("Live Photo primary track has no frames"));
+    }
+    let end = movie
+        .media_duration
+        .max(boundaries.last().copied().unwrap_or(0).saturating_add(1));
+    boundaries.push(end);
+
+    let mut aac = Vec::new();
+    for trak in movie
+        .header
+        .iter()
+        .filter(|atom| atom.kind == four(b"trak"))
+    {
+        let Ok(children) = parse_boxes(data, trak.payload_range()) else {
+            continue;
+        };
+        let Ok(tkhd_box) = required(&children, b"tkhd") else {
+            continue;
+        };
+        let tkhd = &data[tkhd_box.payload_range()];
+        let id = match tkhd.first() {
+            Some(0) => u32_at(tkhd, 12).ok(),
+            Some(1) => u32_at(tkhd, 20).ok(),
+            _ => None,
+        };
+        let Some(track_id) = id else { continue };
+        let Ok(mdia_box) = required(&children, b"mdia") else {
+            continue;
+        };
+        let Ok(media) = parse_boxes(data, mdia_box.payload_range()) else {
+            continue;
+        };
+        let Ok(hdlr) = required(&media, b"hdlr") else {
+            continue;
+        };
+        if data[hdlr.payload_range()].get(8..12) != Some(b"soun") {
+            continue;
+        }
+        let Ok(minf_box) = required(&media, b"minf") else {
+            continue;
+        };
+        let Ok(minf) = parse_boxes(data, minf_box.payload_range()) else {
+            continue;
+        };
+        let Ok(stbl_box) = required(&minf, b"stbl") else {
+            continue;
+        };
+        let Ok(stbl) = parse_boxes(data, stbl_box.payload_range()) else {
+            continue;
+        };
+        let Ok(stsd) = required(&stbl, b"stsd") else {
+            continue;
+        };
+        if stsd.data_start + 8 >= stsd.data_end {
+            continue;
+        }
+        let Ok(entries) = parse_boxes(data, stsd.data_start + 8..stsd.data_end) else {
+            continue;
+        };
+        for entry in entries {
+            if entry.kind == four(b"mp4a") {
+                let body = &data[entry.payload_range()];
+                if body.len() >= 28 {
+                    let channels = u32::from(u16::from_be_bytes([body[16], body[17]])).max(1);
+                    aac.push(crate::apple_style_movie::AppleLiveStyleAac {
+                        track_id,
+                        frames_per_packet: 1024,
+                        channel_count: channels,
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(LivePrimaryVideoTimeline {
+        track_id: movie.track_id,
+        width,
+        height,
+        timescale: movie.media_scale,
+        boundaries,
+        is_hlg,
+        aac,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveHdrPrimary {
     pub track_id: u32,
@@ -524,6 +671,52 @@ pub fn replace_live_hdr_primary(source: &[u8], donor: &[u8]) -> Result<Vec<u8>> 
         ));
     }
 
+    let output = transplant_primary(&src, &dst, None)?;
+    let published = Movie::read(&output, Some(src.track_id))?;
+    if published.presentation()? != src.presentation()? {
+        return Err(invalid(
+            "replacement movie did not preserve primary presentation timestamps",
+        ));
+    }
+    Ok(output)
+}
+
+/// The style encoders receive display-order frames and disable reordering.
+/// Keep the source clock even when the encoder assumes a constant frame rate.
+pub fn replace_live_styled_primary(source: &[u8], donor: &[u8]) -> Result<Vec<u8>> {
+    use crate::apple_style_movie::{boundary_deltas, time_to_sample};
+    let src = Movie::read_any_video(source, None)?;
+    let dst = Movie::read(donor, None)?;
+    let timing = live_primary_video_timeline(source)?;
+    if src.dimensions()? != dst.dimensions()? || src.sizes()?.0 != dst.sizes()?.0 {
+        return Err(invalid("Mode B changed coded dimensions or frame count"));
+    }
+    if timing.boundaries[0] != 0
+        || (optional(&src.track_children, b"edts")?.is_some() && src.edit()?.0 != 0)
+    {
+        return Err(invalid("Mode B requires a zero-origin video timeline"));
+    }
+    if optional(&dst.tables, b"ctts")?.is_some() {
+        return Err(invalid(
+            "Mode B requires a display-order encoder without composition offsets",
+        ));
+    }
+    let stts = time_to_sample(&boundary_deltas(&timing.boundaries)?)?;
+    let output = transplant_primary(&src, &dst, Some(stts))?;
+    let result = live_primary_video_timeline(&output)?;
+    if timing.timescale != result.timescale || timing.boundaries != result.boundaries {
+        return Err(invalid("Mode B changed primary presentation timestamps"));
+    }
+    Ok(output)
+}
+
+fn transplant_primary(
+    src: &Movie<'_>,
+    dst: &Movie<'_>,
+    style_timing: Option<Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let source = src.data;
+    let donor = dst.data;
     let mut output = source[..src.moov.box_start].to_vec();
     if src.moov.data_end != source.len() {
         let mut padding = source[src.moov.box_range()].to_vec();
@@ -540,15 +733,19 @@ pub fn replace_live_hdr_primary(source: &[u8], donor: &[u8]) -> Result<Vec<u8>> 
             output[mdat.box_start..mdat.box_start + 4].copy_from_slice(&size.to_be_bytes());
         }
     }
-    let (offset, co64) = relocated_offsets(&dst, output.len() as u64 + 8)?;
+    let (offset, co64) = relocated_offsets(dst, output.len() as u64 + 8)?;
     let data = &donor[required(&dst.top, b"mdat")?.payload_range()];
     if data.len() > (u32::MAX as usize) - 8 {
         return Err(invalid("encoded primary mdat exceeds 32-bit size"));
     }
-    let stsd = hdr_description(&src, &dst)?;
+    let stsd = hdr_description(src, dst)?;
     let tables = rebuild(donor, required(&dst.info, b"stbl")?, &dst.tables, |child| {
         Ok(if child.kind == four(b"stsd") {
             Some(stsd.clone())
+        } else if child.kind == four(b"stts") {
+            style_timing.clone()
+        } else if style_timing.is_some() && matches!(child.kind.as_bytes(), b"ctts" | b"cslg") {
+            Some(Vec::new())
         } else if child.box_start == offset.box_start {
             Some(co64.clone())
         } else {
@@ -558,24 +755,26 @@ pub fn replace_live_hdr_primary(source: &[u8], donor: &[u8]) -> Result<Vec<u8>> 
     let info = rebuild(source, required(&src.media, b"minf")?, &src.info, |child| {
         Ok((child.kind == four(b"stbl")).then(|| tables.clone()))
     })?;
-    let donor_header = &donor[required(&dst.media, b"mdhd")?.box_range()];
+    let clock = if style_timing.is_some() { src } else { dst };
+    let media_header = &clock.data[required(&clock.media, b"mdhd")?.box_range()];
     let media = rebuild(
         source,
         required(&src.track_children, b"mdia")?,
         &src.media,
         |child| {
             Ok(match child.kind.as_bytes() {
-                b"mdhd" => Some(donor_header.to_vec()),
+                b"mdhd" => Some(media_header.to_vec()),
                 b"minf" => Some(info.clone()),
                 _ => None,
             })
         },
     )?;
-    let donor_edit = optional(&dst.track_children, b"edts")?.map(|child| &donor[child.box_range()]);
+    let edits =
+        optional(&clock.track_children, b"edts")?.map(|child| &clock.data[child.box_range()]);
     let mut track_data = Vec::new();
     for child in &src.track_children {
         if child.kind == four(b"mdia") {
-            if let Some(edits) = donor_edit {
+            if let Some(edits) = edits {
                 track_data.extend_from_slice(edits);
             }
             track_data.extend_from_slice(&media);
@@ -589,12 +788,6 @@ pub fn replace_live_hdr_primary(source: &[u8], donor: &[u8]) -> Result<Vec<u8>> 
     })?;
     output.extend(atom(b"mdat", data)?);
     output.extend(moov);
-    let published = Movie::read(&output, Some(src.track_id))?;
-    if published.presentation()? != src.presentation()? {
-        return Err(invalid(
-            "replacement movie did not preserve primary presentation timestamps",
-        ));
-    }
     Ok(output)
 }
 
@@ -690,6 +883,18 @@ mod tests {
         };
         let moov = boxed(b"moov", &[&mvhd, &track, &other, &metadata]);
         [ftyp, mdat, moov].concat()
+    }
+
+    #[test]
+    fn styled_primary_preserves_source_timing_when_donor_deltas_differ() {
+        let source = fixture(false, 20);
+        let donor = fixture(true, 19);
+        let output = replace_live_styled_primary(&source, &donor).unwrap();
+        assert_eq!(
+            live_primary_video_timeline(&output).unwrap().boundaries,
+            live_primary_video_timeline(&source).unwrap().boundaries
+        );
+        assert!(replace_live_styled_primary(&source, &source).is_err());
     }
 
     #[test]

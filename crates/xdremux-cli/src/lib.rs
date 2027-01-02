@@ -3,6 +3,7 @@
 mod categorize;
 mod hdr_look;
 mod i18n;
+mod live_style_bench;
 mod models;
 mod reconstruct_styles;
 mod validate;
@@ -108,6 +109,8 @@ enum DevCommand {
     Validate(validate::ValidateArgs),
     /// Reconstruct relative scene HDR using a photo's embedded Photographic Styles resources (macOS).
     ReconstructStyles(reconstruct_styles::ReconstructStylesArgs),
+    /// Strip, splice, or inspect Live Photo Photographic Styles resources for paired benchmarks.
+    LiveStyleBench(live_style_bench::LiveStyleBenchArgs),
 }
 
 #[derive(Debug)]
@@ -1754,7 +1757,8 @@ fn run_single_convert(
         };
     }
 
-    let asset = match probe_bytes(&source) {
+    let probed = probe_bytes(&source);
+    let asset = match probed {
         Ok(value) => value,
         Err(error) => {
             if apple.portrait && !apple.portrait_oppo {
@@ -3364,6 +3368,7 @@ where
         DevCommand::ReconstructStyles(arguments) => {
             reconstruct_styles::run(arguments, stdout, stderr)
         }
+        DevCommand::LiveStyleBench(arguments) => live_style_bench::run(arguments, stdout, stderr),
     };
     outcome.exit_code()
 }
@@ -3461,6 +3466,10 @@ mod tests {
             vec!["convert", "a.heic", "--apple-portrait"],
             vec!["convert", "a.heic", "--apple-portrait-oppo"],
             vec!["convert", "a.heic", "--apple-styles"],
+            vec!["convert", "a.jpg", "--apply-style", "amber"],
+            vec!["convert", "a.jpg", "--style-tone", "0.2"],
+            vec!["convert", "a.jpg", "--style-color", "0.2"],
+            vec!["convert", "a.jpg", "--style-intensity", "0.8"],
             vec!["convert", "a.mp4", "--apple-cinematic"],
             vec![
                 "convert",
@@ -3820,5 +3829,59 @@ mod tests {
             panic!("expected convert");
         };
         assert!(!apple_args.uses_portable_dng_texture());
+    }
+
+    #[test]
+    fn convert_public_surface_keeps_non_destructive_live_styles_mode_a() {
+        use clap::CommandFactory;
+        let mut command = Cli::command();
+        command.build();
+        let convert = command
+            .find_subcommand("convert")
+            .expect("convert subcommand exists");
+        let help = convert.clone().render_help().to_string();
+        assert!(help.contains("--apple"));
+        for deferred in [
+            "--apply-style",
+            "--style-tone",
+            "--style-color",
+            "--style-intensity",
+        ] {
+            assert!(
+                !help.contains(deferred),
+                "public help must not expose {deferred}"
+            );
+            let result = parse_cli(
+                [
+                    "convert",
+                    "motion.jpg",
+                    "--apple",
+                    "styles",
+                    deferred,
+                    if deferred == "--apply-style" {
+                        "amber"
+                    } else {
+                        "0.2"
+                    },
+                ]
+                .into_iter()
+                .map(OsString::from),
+            );
+            assert!(result.is_err(), "{deferred} must be rejected by public CLI");
+        }
+
+        let parsed = parse(&[
+            "convert",
+            "motion.jpg",
+            "--apple",
+            "styles",
+            "--motion-format",
+            "pvt",
+        ]);
+        let RootCommand::Convert(args) = parsed.command else {
+            panic!("expected convert");
+        };
+        assert!(matches!(args.apple.as_slice(), [AppleFeature::Styles]));
+        assert_eq!(args.motion_format, Some(MotionFormat::Pvt));
     }
 }

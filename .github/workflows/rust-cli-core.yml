@@ -1,35 +1,6 @@
 name: Rust CLI portability
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "Package.swift"
-      - "Sources/**"
-      - "scripts/distribution/**"
-      - "tests/test_macos_distribution.py"
-      - "tests/test_cross_platform_distribution.py"
-      - "crates/xdremux-classification/**"
-      - "crates/test_support/**"
-      - "crates/xdremux-cli/**"
-      - "crates/xdremux-infer/**"
-      - "crates/xdremux-runtime/**"
-      - "models/**"
-      - "crates/xdremux-source/**"
-      - "crates/xdremux-engine/**"
-      - "crates/xdremux-codec/**"
-      - "crates/xdremux-heif/**"
-      - "crates/xdremux-hdr/**"
-      - "crates/xdremux-metadata/**"
-      - "crates/xdremux-format/**"
-      - "crates/xdremux-container/**"
-      - "crates/xdremux-motion-photo/**"
-      - ".github/actions/setup-rust-ci/**"
-      - "scripts/ci/rust/**"
-      - ".github/workflows/rust-cli-core.yml"
-      - "!**/*.md"
   pull_request:
     paths:
       - "Cargo.toml"
@@ -68,7 +39,6 @@ on:
         options:
           - all
           - ubuntu-latest
-          - macos-latest
           - windows-latest
           - linux-package
           - windows-package
@@ -79,7 +49,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   platforms:
@@ -121,9 +91,10 @@ jobs:
       matrix:
         os: >-
           ${{ (inputs.target == 'ubuntu-latest' && fromJSON('["ubuntu-latest"]')) ||
-              (inputs.target == 'macos-latest' && fromJSON('["macos-latest"]')) ||
               (inputs.target == 'windows-latest' && fromJSON('["windows-latest"]')) ||
-              fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+              fromJSON('["ubuntu-latest", "windows-latest"]') }}
+    # macOS CLI and native consumers run inside ci.yml exact-head on the single
+    # xcode-27 runner; portable-cli covers non-Apple OS portability here.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -151,47 +122,58 @@ jobs:
           brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
 
-      - name: Configure the vcpkg binary cache
-        if: runner.os == 'Windows'
-        id: vcpkg-cache
-        shell: pwsh
-        run: |
-          $cache = Join-Path $env:RUNNER_TEMP xdremux-vcpkg-archives
-          New-Item -ItemType Directory -Force -Path $cache | Out-Null
-          $baseline = Join-Path $env:VCPKG_INSTALLATION_ROOT 'versions\baseline.json'
-          if (-not (Test-Path -LiteralPath $baseline)) { return }
-          $ports = (Get-FileHash -Algorithm SHA256 -LiteralPath $baseline).Hash
-          "VCPKG_BINARY_SOURCES=clear;files,$cache,readwrite" >> $env:GITHUB_ENV
-          "XDREMUX_VCPKG_PORTS=$ports" >> $env:GITHUB_ENV
-          "ports=$ports" >> $env:GITHUB_OUTPUT
-          "image=$env:ImageVersion" >> $env:GITHUB_OUTPUT
-
-      - name: Restore vcpkg dependency archives
-        if: runner.os == 'Windows' && steps.vcpkg-cache.outputs.ports != ''
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/xdremux-vcpkg-archives
-          key: v1-vcpkg-libheif-hevc-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-md-${{ steps.vcpkg-cache.outputs.image }}-${{ steps.vcpkg-cache.outputs.ports }}
-          # vcpkg validates each archive against its own dependency ABI hash.
-          restore-keys: v1-vcpkg-libheif-hevc-${{ runner.os }}-${{ runner.arch }}-x64-windows-static-md-
-
-      - name: Install libheif + HEVC on Windows
+      - name: Build the Windows package codec provider for Main10 tests
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $triplet = "x64-windows-static-md"
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "libheif[hevc]:$triplet"
+          . ./scripts/distribution/setup-msvc.ps1
+          python scripts/distribution/windows.py build-native --arch x86_64 --work "$env:RUNNER_TEMP\xdremux-native"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "VCPKG_DEFAULT_TRIPLET=$triplet" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "$env:VCPKG_INSTALLATION_ROOT\installed\$triplet\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
+          "$env:RUNNER_TEMP\xdremux-native\prefix\bin" >> $env:GITHUB_PATH
+          Get-FileHash "$env:RUNNER_TEMP\xdremux-native\prefix\bin\*.dll" | Format-List
+          Select-String -Path "$env:RUNNER_TEMP\xdremux-native\build\x265-8\CMakeCache.txt" -Pattern '^LINKED_'
+          Select-String -Path "$env:RUNNER_TEMP\xdremux-native\build\libheif\CMakeCache.txt" -Pattern '^X265_LIBRARY'
+          $nativeLib = ("$env:RUNNER_TEMP\xdremux-native\prefix\lib") -replace '\\', '/'
+          $cargoConfig = "$env:RUNNER_TEMP\heif-links.toml"
+          @(
+            '[target.x86_64-pc-windows-msvc.heif]'
+            "rustc-link-search = [`"native=$nativeLib`"]"
+            'rustc-link-lib = ["heif"]'
+          ) | Set-Content -Path $cargoConfig -Encoding utf8
+          New-Item -ItemType Directory -Force .cargo | Out-Null
+          Copy-Item $cargoConfig .cargo/config.toml
       - uses: ./.github/actions/setup-rust-ci
+        if: runner.os != 'Windows'
         with:
           cache-group: system-hevc-debug
+      - uses: ./.github/actions/setup-rust-ci
+        if: runner.os == 'Windows'
+        with:
+          cache-group: pinned-hevc-debug
+          native-provider: pinned
+          native-manifest: ${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/windows.py', 'scripts/distribution/common.py', 'scripts/distribution/setup-msvc.ps1') }}
 
       - name: Build canonical Rust CLI and portable inference helper
         run: cargo build --locked -p xdremux-cli -p xdremux-infer
+
+      - name: Verify Windows codec imports and 10-bit HEVC output
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from scripts.distribution.windows import inspect_pe, matches_library_group, sha256
+
+          provider = Path(os.environ["RUNNER_TEMP"]) / "xdremux-native/prefix/bin"
+          binary = Path("target/debug/xdremux.exe")
+          for group in (("heif",), ("libx265", "x265")):
+              imported, = [name for name in inspect_pe(binary)["imports"] if matches_library_group(name, group)]
+              dependency = provider / imported
+              print(f"{binary.name} imports {dependency} sha256={sha256(dependency)}")
+              binary = dependency
+          PY
+          cargo test --locked -p xdremux-codec portable::main10::tests
 
       - name: Test portable Rust CLI and inference semantics
         run: cargo test --locked -p xdremux-classification -p xdremux-engine -p xdremux-source -p xdremux-infer -p xdremux-runtime -p xdremux-cli
@@ -264,10 +246,13 @@ jobs:
           set -euo pipefail
           export PKG_CONFIG_PATH="$RUNNER_TEMP/xdremux-native/prefix/lib/pkgconfig"
           export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
-          cargo build --locked --release --target x86_64-unknown-linux-gnu -p xdremux-cli
+          cargo build --locked --release --target x86_64-unknown-linux-gnu -p xdremux-cli -p xdremux-infer
+          python3 scripts/distribution/fetch_onnxruntime.py \
+            --target linux-x64 --output "$RUNNER_TEMP/ort-runtime"
           package="$RUNNER_TEMP/staging/XDRemux-linux-x86_64"
           python3 scripts/distribution/linux.py stage \
             --cli target/x86_64-unknown-linux-gnu/release/xdremux \
+            --infer target/x86_64-unknown-linux-gnu/release/xdremux-infer \
             --native "$RUNNER_TEMP/xdremux-native" --output "$package" \
             --arch x86_64 --head "$EXPECTED_HEAD"
           python3 scripts/distribution/linux.py archive --package "$package" \
@@ -282,6 +267,7 @@ jobs:
             --archive "$RUNNER_TEMP/distribution-artifacts/XDRemux-linux-x86_64.tar.gz" \
             --dev-cli target/x86_64-unknown-linux-gnu/release/xdremux-dev \
             --fixtures "$GITHUB_WORKSPACE/fixtures" --arch x86_64 \
+            --ort-library "$RUNNER_TEMP/ort-runtime/libonnxruntime.so" \
             --expected-head "$EXPECTED_HEAD" \
             --output "$RUNNER_TEMP/distribution-artifacts/evidence/relocated"
       - uses: actions/upload-artifact@v7
@@ -314,39 +300,13 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Install build tools and check cross-platform packaging contracts
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
-            choco install -y --no-progress ninja
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
-            choco install -y --no-progress nasm
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          foreach ($dir in @("C:\Program Files\NASM", "C:\ProgramData\chocolatey\bin")) {
-            if (Test-Path -LiteralPath $dir) {
-              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-              $env:PATH = "$dir;$env:PATH"
-            }
-          }
-          python -m unittest tests.test_cross_platform_distribution -v
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check cross-platform packaging contracts
+        run: python -m unittest tests.test_cross_platform_distribution -v
       - name: Build checksum-pinned native dependencies with MSVC
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $vsPath) { throw "Visual Studio C++ x64 build tools not found" }
-          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
-          cmd /c "`"$vcvars`" && set" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') {
-              [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process')
-            }
-          }
+          . ./scripts/distribution/setup-msvc.ps1
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\distribution-artifacts\evidence" | Out-Null
           python scripts/distribution/windows.py build-native --arch x86_64 `
             --work "$env:RUNNER_TEMP\xdremux-native" 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\distribution-artifacts\evidence\native-build.log"
@@ -368,12 +328,16 @@ jobs:
             'rustc-link-lib = ["heif"]'
           ) | Set-Content -Path $cargoConfig -Encoding utf8
           $env:RUSTFLAGS = "-C target-feature=+crt-static"
-          cargo build --locked --release --target x86_64-pc-windows-msvc -p xdremux-cli --config $cargoConfig
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p xdremux-cli -p xdremux-infer --config $cargoConfig
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/distribution/fetch_onnxruntime.py `
+            --target windows-x64 --output "$env:RUNNER_TEMP\ort-runtime"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $package = "$env:RUNNER_TEMP\staging\XDRemux-windows-x86_64"
           $epoch = (git show -s --format=%ct HEAD).Trim()
           python scripts/distribution/windows.py stage `
             --cli target/x86_64-pc-windows-msvc/release/xdremux.exe `
+            --infer target/x86_64-pc-windows-msvc/release/xdremux-infer.exe `
             --native "$env:RUNNER_TEMP\xdremux-native" --output $package `
             --arch x86_64 --head "$env:EXPECTED_HEAD"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -391,6 +355,7 @@ jobs:
             --archive "$env:RUNNER_TEMP\distribution-artifacts\XDRemux-windows-x86_64.zip" `
             --dev-cli target/x86_64-pc-windows-msvc/release/xdremux-dev.exe `
             --fixtures "$env:GITHUB_WORKSPACE\fixtures" --arch x86_64 `
+            --ort-library "$env:RUNNER_TEMP\ort-runtime\onnxruntime.dll" `
             --expected-head "$env:EXPECTED_HEAD" `
             --output "$env:RUNNER_TEMP\distribution-artifacts\evidence\relocated"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -404,9 +369,13 @@ jobs:
 
   macos-package:
     name: macos-package (arm64)
+    needs: platforms
+    # macOS packaging is owned by release.yml on release and by explicit manual replay;
+    # never contend for the single xcode-27 runner alongside ci.yml exact-head.
     if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.target == 'all' || inputs.target == 'macos-package'
+      needs.platforms.outputs.portable != 'false' &&
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.target == 'all' || inputs.target == 'macos-package')
     runs-on: xcode-27
     timeout-minutes: 120
     env:
@@ -465,12 +434,15 @@ jobs:
           export PKG_CONFIG_PATH="$RUNNER_TEMP/xdremux-native/prefix/lib/pkgconfig"
           export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
           export RUSTFLAGS='-C link-arg=-Wl,-headerpad_max_install_names'
-          cargo build --locked --release --target aarch64-apple-darwin -p xdremux-cli
+          cargo build --locked --release --target aarch64-apple-darwin -p xdremux-cli -p xdremux-infer
           swift build -c release --product xdremux-apple-adapter -Xlinker -headerpad_max_install_names
           adapter="$(swift build -c release --show-bin-path)/xdremux-apple-adapter"
+          python3 scripts/distribution/fetch_onnxruntime.py \
+            --target macos-arm64 --output "$RUNNER_TEMP/ort-runtime"
           package="$RUNNER_TEMP/staging/XDRemux-macOS-arm64"
           python3 scripts/distribution/macos.py stage \
             --cli target/aarch64-apple-darwin/release/xdremux --adapter "$adapter" \
+            --infer target/aarch64-apple-darwin/release/xdremux-infer \
             --native "$RUNNER_TEMP/xdremux-native" --output "$package" \
             --arch arm64 --head "$EXPECTED_HEAD"
           python3 scripts/distribution/macos.py archive --package "$package" \
@@ -494,6 +466,7 @@ jobs:
             --archive "$RUNNER_TEMP/distribution-artifacts/XDRemux-macOS-arm64.tar.gz" \
             --fixtures "$GITHUB_WORKSPACE/fixtures" --arch arm64 \
             --dev-cli target/aarch64-apple-darwin/release/xdremux-dev \
+            --ort-library "$RUNNER_TEMP/ort-runtime/libonnxruntime.dylib" \
             --expected-head "$EXPECTED_HEAD" \
             --output "$RUNNER_TEMP/distribution-artifacts/evidence/relocated"
       - name: Convert X9 Ultra fixtures and render Key 1 before and after

@@ -420,6 +420,7 @@ pub fn add_cinematic_center_focus(data: &[u8], focal: f32, aperture: f32) -> Res
         main_id: movie.track_id,
         timescale: movie.media_scale,
         canvas: None,
+        tag: None,
         deltas: &deltas,
     }
     .pack(&entry, &sizes, offset)?;

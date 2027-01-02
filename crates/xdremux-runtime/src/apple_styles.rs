@@ -1421,11 +1421,11 @@ fn mask_mean(mask: Option<&AppleL8Mask>) -> f32 {
     if mask.pixels.is_empty() {
         return 0.0;
     }
-    mask.pixels
-        .iter()
-        .map(|value| f32::from(*value))
-        .sum::<f32>()
-        / (mask.pixels.len() as f32 * 255.0)
+    // Accumulate exact integers before division: summing u8 codes in f32 loses
+    // precision once partial sums exceed 2^24 and can push a dense full-frame
+    // mask mean above 1.0 (e.g. rounding 255 additions to 256).
+    let sum: u64 = mask.pixels.iter().map(|value| u64::from(*value)).sum();
+    (sum as f64 / (mask.pixels.len() as f64 * 255.0)) as f32
 }
 
 fn style_scene_statistics(
@@ -1786,6 +1786,17 @@ fn style_grid_size(width: u32, height: u32) -> (u32, u32, u32, u32) {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mask_mean_stays_bounded_for_large_dense_masks() {
+        let full = AppleL8Mask::new(2048, 2048, vec![255_u8; 2048 * 2048]).unwrap();
+        assert_eq!(mask_mean(Some(&full)), 1.0);
+        let mixed = AppleL8Mask::new(2048, 2048, vec![128_u8; 2048 * 2048]).unwrap();
+        let mean = mask_mean(Some(&mixed));
+        assert!((0.0..=1.0).contains(&mean));
+        assert!((f64::from(mean) - 128.0 / 255.0).abs() < 1e-6);
+        assert_eq!(mask_mean(None), 0.0);
+    }
 
     #[test]
     fn standard_key1_stays_identity_when_rgb_gain_moves_thumbnail_chroma() {

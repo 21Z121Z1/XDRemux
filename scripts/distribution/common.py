@@ -456,3 +456,213 @@ def run_fixture_smoke_checks(
             if any(sha256(item) != record["sha256"] for item, record in zip(outputs, records)):
                 raise ValueError("Rejected conversion changed the existing pair")
         report["fixtures"].append({"source": relative, "sha256": original_hash, "outputs": records})
+
+
+def _onnx_varint(value: int) -> bytes:
+    result = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            result.append(byte | 0x80)
+        else:
+            result.append(byte)
+            return bytes(result)
+
+
+def _onnx_bytes(field: int, payload: bytes) -> bytes:
+    return _onnx_varint((field << 3) | 2) + _onnx_varint(len(payload)) + payload
+
+
+def _onnx_varint_field(field: int, value: int) -> bytes:
+    return _onnx_varint(field << 3) + _onnx_varint(value)
+
+
+def _onnx_value_info(name: str, dims: tuple[int, ...]) -> bytes:
+    shape = b"".join(_onnx_bytes(1, _onnx_varint_field(1, d)) for d in dims)
+    tensor_type = _onnx_varint_field(1, 1) + _onnx_bytes(2, shape)
+    return _onnx_bytes(1, name.encode("utf-8")) + _onnx_bytes(2, _onnx_bytes(1, tensor_type))
+
+
+def synthetic_styles_onnx() -> bytes:
+    """Minimal self-contained opset-17 ONNX Constant graph (ir_version 8) for smoke checks."""
+    import struct
+    raw = b"".join(struct.pack("<f", 1.0) for _ in range(256))
+    dims = b"".join(_onnx_varint(d) for d in (1, 1, 16, 16))
+    tensor = _onnx_bytes(1, dims) + _onnx_varint_field(2, 1) + _onnx_bytes(9, raw)
+    attr = _onnx_bytes(1, b"value") + _onnx_bytes(5, tensor) + _onnx_varint_field(20, 4)
+    node = _onnx_bytes(2, b"output") + _onnx_bytes(4, b"Constant") + _onnx_bytes(5, attr)
+    graph = (
+        _onnx_bytes(1, node)
+        + _onnx_bytes(2, b"xdremux-portable-smoke")
+        + _onnx_bytes(11, _onnx_value_info("input", (1, 3, 16, 16)))
+        + _onnx_bytes(12, _onnx_value_info("output", (1, 1, 16, 16)))
+    )
+    return _onnx_varint_field(1, 8) + _onnx_bytes(7, graph) + _onnx_bytes(8, _onnx_varint_field(2, 17))
+
+
+def stage_smoke_models(models_dir: Path) -> Path:
+    import hashlib
+    models_dir.mkdir(parents=True, exist_ok=True)
+    model_bytes = synthetic_styles_onnx()
+    (models_dir / "smoke-const.onnx").write_bytes(model_bytes)
+    digest = hashlib.sha256(model_bytes).hexdigest()
+    role = lambda kind: {
+        "kind": kind, "path": "smoke-const.onnx", "sha256": digest,
+        "license": "CC0-1.0", "input_width": 16, "input_height": 16,
+    }
+    manifest = {
+        "schema_version": 1,
+        "profiles": {"standard": {"person": role("modnet"), "sky": role("u2net_sky")}},
+    }
+    (models_dir / "models.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return models_dir
+
+
+def _parse_json_stdout(raw: bytes) -> dict:
+    text = raw.decode("utf-8", errors="replace")
+    start = text.find("{")
+    if start < 0:
+        raise ValueError(f"Expected JSON object on stdout, got: {text[:300]!r}")
+    return json.loads(text[start:])
+
+
+def run_portable_smoke_checks(
+    cli: Path,
+    work: Path,
+    evidence: Path,
+    report: dict,
+    *,
+    fixtures: Path,
+    ort_library: Path,
+    validator: Path,
+    validate_fn,
+) -> None:
+    """Exercise packaged xdremux-infer + ORT both with and without the runtime present.
+
+    ``ort_library`` must point to a verified ORT 1.23.2 shared library from
+    ``fetch_onnxruntime.py``. It is placed next to ``xdremux-infer`` inside the unpacked
+    smoke copy (never inside the staged archive closure) so the runtime's default sibling
+    discovery path is exercised without ``ORT_DYLIB_PATH``.
+    """
+    import sys
+    infer_name = "xdremux-infer.exe" if os.name == "nt" else "xdremux-infer"
+    infer = cli.with_name(infer_name)
+    if not infer.is_file():
+        raise ValueError(f"Packaged portable inference helper missing: {infer}")
+    ort_library = ort_library.resolve()
+    if not ort_library.is_file():
+        raise ValueError(f"--ort-library does not exist: {ort_library}")
+
+    if sys.platform == "darwin":
+        sibling_ort = infer.parent / "libonnxruntime.dylib"
+    elif os.name == "nt":
+        sibling_ort = infer.parent / "onnxruntime.dll"
+    else:
+        sibling_ort = infer.parent / "libonnxruntime.so"
+
+    home = work / "portable-home"
+    scratch = work / "portable-tmp"
+    home.mkdir(exist_ok=True)
+    scratch.mkdir(exist_ok=True)
+    clean_env = {"PATH": os.environ.get("SystemRoot", "") + "\\System32" if os.name == "nt" else "/usr/bin:/bin", "LANG": "C"}
+    if os.name == "nt":
+        clean_env.update({
+            "USERPROFILE": str(home), "TEMP": str(scratch), "TMP": str(scratch),
+            "SystemRoot": os.environ.get("SystemRoot", "C:\\Windows"),
+        })
+    else:
+        clean_env.update({"HOME": str(home), "TMPDIR": str(scratch)})
+
+    def invoke(name: str, args: list, success: bool = True) -> subprocess.CompletedProcess:
+        command = [str(arg) for arg in args]
+        result = subprocess.run(
+            command, cwd=work, capture_output=True, timeout=600, env=clean_env,
+        )
+        (evidence / f"{name}.stdout").write_bytes(result.stdout)
+        (evidence / f"{name}.stderr").write_bytes(result.stderr)
+        report["commands"].append({
+            "name": name, "command": command, "exit_code": result.returncode,
+            "scope": "portable-inference",
+        })
+        if (result.returncode == 0) != success:
+            raise RuntimeError(f"{name} exit {result.returncode}; see {evidence}")
+        return result
+
+    models_dir = stage_smoke_models(work / "portable-smoke-models")
+    summary: dict = {
+        "helper": infer.relative_to(cli.parent.parent).as_posix(),
+        "ort_library_sha256": sha256(ort_library),
+        "synthetic_models_sha256": sha256(models_dir / "smoke-const.onnx"),
+    }
+
+    missing_cli = invoke(
+        "portable-models-verify-missing-ort",
+        [cli, "models", "verify", "--models-dir", models_dir, "--json"],
+        success=False,
+    )
+    missing_json = _parse_json_stdout(missing_cli.stdout)
+    if missing_json.get("valid") is not False or missing_json.get("onnxruntime_available") is not False:
+        raise ValueError(f"models verify accepted an environment without ONNX Runtime: {missing_json}")
+
+    missing_helper = invoke(
+        "portable-infer-verify-missing-ort",
+        [infer, "verify-models", "--models-dir", models_dir],
+        success=False,
+    )
+    missing_helper_json = _parse_json_stdout(missing_helper.stdout)
+    if missing_helper_json.get("verified") is not False or missing_helper_json.get("onnxruntime_available") is not False:
+        raise ValueError(f"xdremux-infer verify-models accepted missing ONNX Runtime: {missing_helper_json}")
+    summary["missing_ort_rejected"] = True
+
+    if sibling_ort.exists() and sha256(sibling_ort) != sha256(ort_library):
+        raise ValueError(f"Unexpected pre-existing ONNX Runtime beside helper: {sibling_ort}")
+    shutil.copy2(ort_library, sibling_ort)
+    sibling_ort.chmod(0o755)
+    try:
+        ready = invoke(
+            "portable-models-verify-ready",
+            [cli, "models", "verify", "--models-dir", models_dir, "--json"],
+            success=True,
+        )
+        ready_json = _parse_json_stdout(ready.stdout)
+        if ready_json.get("valid") is not True or ready_json.get("onnxruntime_available") is not True:
+            raise ValueError(f"models verify failed with ONNX Runtime available: {ready_json}")
+        summary["models_verify"] = {
+            "valid": ready_json.get("valid"),
+            "onnxruntime_available": ready_json.get("onnxruntime_available"),
+            "execution_provider": ready_json.get("execution_provider"),
+        }
+
+        source = fixtures / SMOKE_FIXTURES[1]
+        source_hash = sha256(source)
+        input_path = work / "portable-input.heic"
+        output_path = work / "portable-styles.heic"
+        shutil.copy2(source, input_path)
+        invoke(
+            "portable-convert-styles",
+            [
+                cli, "convert", input_path, "-o", output_path,
+                "--apple", "styles", "--inference-backend", "portable",
+                "--models-dir", models_dir,
+            ],
+            success=True,
+        )
+        if not output_path.is_file() or output_path.stat().st_size == 0:
+            raise ValueError("Portable Styles smoke produced no output file")
+        if sha256(source) != source_hash or sha256(input_path) != source_hash:
+            raise ValueError("Portable Styles smoke modified the source fixture")
+        validation = json.loads(
+            validate_fn("validate-portable-styles", [validator, "validate", output_path, "--json"])
+        )
+        if validation.get("valid") is not True:
+            raise ValueError(f"Portable Styles output failed validation: {validation}")
+        summary["portable_styles"] = {
+            "bytes": output_path.stat().st_size,
+            "sha256": sha256(output_path),
+            "validated": True,
+        }
+    finally:
+        sibling_ort.unlink(missing_ok=True)
+    summary["passed"] = True
+    report["portable_inference"] = summary

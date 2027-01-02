@@ -7,6 +7,7 @@ use xdremux_motion_photo::{
     ParseOptions,
 };
 
+use super::StyleMode;
 use crate::{Result, RuntimeError};
 
 /// Immutable product-checked bytes. This does not prove native Photos acceptance.
@@ -23,7 +24,7 @@ impl CheckedPair {
         source_movie: &[u8],
         expected_identifier: &str,
         expected_presentation: MediaTime,
-        has_style_overlay: bool,
+        mode: Option<StyleMode>,
     ) -> Result<Self> {
         check_pair(
             &still,
@@ -31,7 +32,7 @@ impl CheckedPair {
             source_movie,
             expected_identifier,
             expected_presentation,
-            has_style_overlay,
+            mode,
         )?;
         Ok(Self { still, movie })
     }
@@ -43,7 +44,7 @@ pub(super) fn check_pair<'a>(
     source_movie: &[u8],
     expected_identifier: &str,
     expected_presentation: MediaTime,
-    has_style_overlay: bool,
+    mode: Option<StyleMode>,
 ) -> Result<MotionPhoto<'a>> {
     let pair = MotionPhoto::parse(Input::ApplePair { still, movie }, ParseOptions::strict())
         .map_err(|error| RuntimeError::external("Live Photo pair validation", error))?;
@@ -68,22 +69,17 @@ pub(super) fn check_pair<'a>(
         .map_err(|error| RuntimeError::external("source Motion Photo media validation", error))?;
     let output_media = apple::media_payloads(movie)
         .map_err(|error| RuntimeError::external("Live Photo media validation", error))?;
-    // The derived style payload is one appended mdat. Compare all source
-    // media payloads before it, in source order, including the audio.
-    let existing_output_media = if has_style_overlay {
-        output_media
-            .split_last()
-            .map(|(_, existing)| existing)
-            .ok_or_else(|| {
-                RuntimeError::new(
-                    "Live Photo media validation",
-                    "missing Styles overlay media",
-                )
-            })?
-    } else {
-        output_media.as_slice()
+    // Both modes keep all original media, including audio, in order. Mode B
+    // appends the new primary before the shared auxiliary track payload.
+    let appended = match mode {
+        None => 0,
+        Some(StyleMode::Overlay) => 1,
+        Some(StyleMode::Active) => 2,
     };
-    if source_media != existing_output_media {
+    if !output_media.starts_with(&source_media)
+        || output_media.len() != source_media.len() + appended
+        || output_media[source_media.len()..].iter().any(Vec::is_empty)
+    {
         return Err(RuntimeError::new(
             "Live Photo media validation",
             "compressed video/audio mdat payload changed during MOV remux",
@@ -302,7 +298,7 @@ mod tests {
 
     fn checked_fixture() -> CheckedPair {
         let (still, movie, source_movie, time) = fixture_pair();
-        CheckedPair::check(still, movie, &source_movie, IDENTIFIER, time, false).unwrap()
+        CheckedPair::check(still, movie, &source_movie, IDENTIFIER, time, None).unwrap()
     }
 
     #[test]
@@ -310,8 +306,7 @@ mod tests {
         let (still, movie, source_movie, time) = fixture_pair();
         let still_allocation = still.as_ptr();
         let movie_allocation = movie.as_ptr();
-        let pair =
-            CheckedPair::check(still, movie, &source_movie, IDENTIFIER, time, false).unwrap();
+        let pair = CheckedPair::check(still, movie, &source_movie, IDENTIFIER, time, None).unwrap();
         assert_eq!(pair.still.as_ptr(), still_allocation);
         assert_eq!(pair.movie.as_ptr(), movie_allocation);
     }
@@ -325,7 +320,7 @@ mod tests {
             &source_movie,
             IDENTIFIER,
             time,
-            false,
+            None,
         )
         .unwrap_err();
         let error = CheckedPair::check(
@@ -334,7 +329,7 @@ mod tests {
             &source_movie,
             "another identifier",
             time,
-            false,
+            None,
         )
         .unwrap_err();
         assert!(error.to_string().contains("pairing identifier changed"));
@@ -344,12 +339,71 @@ mod tests {
             &source_movie,
             IDENTIFIER,
             MediaTime::new(time.value + 1, time.timescale).unwrap(),
-            false,
+            None,
         )
         .unwrap_err();
         assert!(error
             .to_string()
             .contains("exact presentation time changed"));
+    }
+
+    #[test]
+    fn only_active_styles_allows_a_donor_before_the_overlay() {
+        let (still, mut movie, mut source, time) = fixture_pair();
+        movie.extend_from_slice(b"\0\0\0\x09mdatA");
+        check_pair(
+            &still,
+            &movie,
+            &source,
+            IDENTIFIER,
+            time,
+            Some(StyleMode::Overlay),
+        )
+        .unwrap();
+        assert!(check_pair(
+            &still,
+            &movie,
+            &source,
+            IDENTIFIER,
+            time,
+            Some(StyleMode::Active)
+        )
+        .is_err());
+        movie.extend_from_slice(b"\0\0\0\x09mdatB");
+        check_pair(
+            &still,
+            &movie,
+            &source,
+            IDENTIFIER,
+            time,
+            Some(StyleMode::Active),
+        )
+        .unwrap();
+        assert!(check_pair(
+            &still,
+            &movie,
+            &source,
+            IDENTIFIER,
+            time,
+            Some(StyleMode::Overlay)
+        )
+        .is_err());
+        let start = xdremux_format::isobmff::parse_boxes(&source, 0..source.len())
+            .unwrap()
+            .into_iter()
+            .find(|b| b.kind.as_bytes() == b"mdat")
+            .unwrap()
+            .data_start;
+        source[start] ^= 1;
+        assert!(check_pair(
+            &still,
+            &movie,
+            &source,
+            IDENTIFIER,
+            time,
+            Some(StyleMode::Active)
+        )
+        .is_err());
     }
 
     #[test]
@@ -362,7 +416,7 @@ mod tests {
             .unwrap();
         source_movie[mdat.data_start] ^= 1;
         let error =
-            CheckedPair::check(still, movie, &source_movie, IDENTIFIER, time, false).unwrap_err();
+            CheckedPair::check(still, movie, &source_movie, IDENTIFIER, time, None).unwrap_err();
         assert!(error
             .to_string()
             .contains("compressed video/audio mdat payload changed"));
@@ -457,7 +511,7 @@ mod tests {
         assert_eq!(fs::read(&video).unwrap(), movie);
         let (_, _, source_movie, time) = fixture_pair();
         let recovered = publish(
-            CheckedPair::check(still, movie, &source_movie, IDENTIFIER, time, false).unwrap(),
+            CheckedPair::check(still, movie, &source_movie, IDENTIFIER, time, None).unwrap(),
             &directory.path().join("recovered.heic"),
         )
         .unwrap();

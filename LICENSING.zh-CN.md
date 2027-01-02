@@ -32,6 +32,6 @@ GPLv3 涵盖本人拥有版权的 Rust、Swift、Objective-C、Python、构建�
 
 ## 分发
 
-当前 macOS 包的 `manifest.json` 记录精确提交，`CORRESPONDING_SOURCE.md` 提供源码地址和构建入口。原生依赖源码及许可文本随包提供；Rust 依赖声明从 Cargo 元数据汇总。打包测试通过不等于全部法律合规问题已自动解决。
+所有 macOS、Linux 与 Windows 预编译包的 `manifest.json` 均记录精确提交，`CORRESPONDING_SOURCE.md` 提供源码地址和构建入口。原生依赖源码及许可文本随包提供；Rust 依赖声明从 Cargo 元数据汇总。打包测试通过不等于全部法律合规问题已自动解决。
 
 Copyright © 2026 21Z121Z1（仅限本人持有版权的作品）。

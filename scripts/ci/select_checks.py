@@ -22,7 +22,7 @@ def load_rules() -> dict[str, tuple[str, ...]]:
 RESEARCH = load_rules()
 
 
-def select(paths: list[str], *, manual: bool = False) -> dict[str, str]:
+def select(paths: list[str], *, manual: bool = False, draft: bool = False) -> dict[str, str]:
     code_paths = [path for path in paths if not path.endswith(".md")]
     pvt_only = not manual and bool(code_paths) and all(
         path.startswith(("scripts/apple/pvt_native_import/", "tests/fixtures/pvt_boot_status/"))
@@ -41,13 +41,24 @@ def select(paths: list[str], *, manual: bool = False) -> dict[str, str]:
         "portable": str(manual or not apple_only).lower(),
     }
     for job, patterns in RESEARCH.items():
-        selected = manual or any(
+        # Draft PRs still run fast Linux policy regressions (portable-evidence)
+        # but defer heavy or macOS-only experiments until ready_for_review.
+        defer_draft = draft and not manual and job != "portable-evidence"
+        selected = manual or (not defer_draft and any(
             fnmatch.fnmatchcase(path, pattern)
             for path in code_paths for pattern in patterns
-        )
+        ))
         # The PVT plan already runs the portable replays, without the training stack.
         result[job] = str(selected and not (pvt_only and job == "portable-evidence")).lower()
     return result
+
+
+def _parse_bool(value: str) -> bool:
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    raise argparse.ArgumentTypeError(f"expected true or false, got {value!r}")
 
 
 def main() -> None:
@@ -55,7 +66,10 @@ def main() -> None:
     parser.add_argument("--base", required=True)
     parser.add_argument("--head", required=True)
     parser.add_argument("--event", choices=("pull_request", "push", "workflow_dispatch"), required=True)
+    parser.add_argument("--draft", type=_parse_bool, default=False)
     args = parser.parse_args()
+    if args.draft and args.event != "pull_request":
+        parser.error("--draft true is only valid for pull_request events")
     repo = repository_root()
     head = resolve_commit(repo, args.head)
     if head != resolve_commit(repo, "HEAD"):
@@ -65,7 +79,7 @@ def main() -> None:
     base = resolve_commit(repo, args.base or "HEAD^")
     paths = changed_files(repo, base, head)
     print("base=" + base)
-    for name, value in select(paths, manual=args.event == "workflow_dispatch").items():
+    for name, value in select(paths, manual=args.event == "workflow_dispatch", draft=args.draft).items():
         print(name + "=" + value)
 
 

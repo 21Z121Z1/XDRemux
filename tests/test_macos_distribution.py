@@ -17,7 +17,7 @@ class MacOSDistributionTests(unittest.TestCase):
     @staticmethod
     def package_fixture(root):
         package = root / "package"
-        for relative in ("bin/xdremux", "libexec/xdremux-apple-adapter",
+        for relative in ("bin/xdremux", "bin/xdremux-infer", "libexec/xdremux-apple-adapter",
                          "lib/libheif.1.dylib", "lib/libde265.0.dylib",
                          "lib/libx265.1.dylib", "lib/libsharpyuv.0.dylib"):
             path = package / relative
@@ -71,7 +71,10 @@ class MacOSDistributionTests(unittest.TestCase):
                  patch.object(macos.platform, "mac_ver", return_value=("27.0.1", (), "")), \
                  patch.object(macos, "call"), patch.object(macos, "inspect", return_value=baseline):
                 report = macos.audit(package, "arm64")
-                self.assertEqual(len(report["files"]), 6)
+                self.assertEqual(len(report["files"]), 7)
+                (package / "bin/xdremux-infer").unlink()
+                with self.assertRaisesRegex(ValueError, "Missing executable component"):
+                    macos.audit(package, "arm64")
                 for changed in cases:
                     with self.subTest(changed=changed), patch.object(macos, "inspect", return_value={**baseline, **changed}):
                         with self.assertRaisesRegex(ValueError, "architecture|deployment target"):

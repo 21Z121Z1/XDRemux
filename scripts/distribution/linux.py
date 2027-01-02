@@ -22,6 +22,7 @@ if __package__:
         extract_tar_gz,
         run_fixture_smoke_checks,
         run_logged,
+        run_portable_smoke_checks,
         rust_metadata,
         sha256,
         stage_native_licenses_and_sources,
@@ -41,6 +42,7 @@ else:
         extract_tar_gz,
         run_fixture_smoke_checks,
         run_logged,
+        run_portable_smoke_checks,
         rust_metadata,
         sha256,
         stage_native_licenses_and_sources,
@@ -155,6 +157,7 @@ def audit(package: Path, arch: str) -> dict:
     require_native_host(arch)
     package = package.resolve()
     cli = package / "bin/xdremux"
+    infer = package / "bin/xdremux-infer"
     libraries = sorted((package / "lib").glob("*.so*"))
     if (
         len(libraries) != len(LIBRARIES)
@@ -162,7 +165,7 @@ def audit(package: Path, arch: str) -> dict:
     ):
         raise ValueError(f"Expected exactly the pinned HEVC/SharpYUV closure, got {libraries}")
     bundled_names = {path.name for path in libraries}
-    files = [cli, *libraries]
+    files = [cli, infer, *libraries]
     records = []
     for path in files:
         if not path.is_file() or not os.access(path, os.X_OK):
@@ -172,14 +175,14 @@ def audit(package: Path, arch: str) -> dict:
         facts = inspect_elf(path)
         if facts.get("class") != "ELF64" or facts.get("machine") != "Advanced Micro Devices X86-64":
             raise ValueError(f"Unexpected ELF architecture: {path}: {facts}")
-        expected_runpath = ["$ORIGIN/../lib"] if path == cli else ["$ORIGIN"]
+        expected_runpath = ["$ORIGIN/../lib"] if path in (cli, infer) else ["$ORIGIN"]
         if facts["rpaths"]:
             raise ValueError(f"Unexpected legacy DT_RPATH survived relocation: {path}: {facts['rpaths']}")
         if facts["runpaths"] != expected_runpath:
             raise ValueError(
                 f"Unexpected DT_RUNPATH (require {expected_runpath}): {path}: {facts['runpaths']}"
             )
-        if path != cli and facts["soname"] != path.name:
+        if path not in (cli, infer) and facts["soname"] != path.name:
             raise ValueError(f"Bundled library filename does not match DT_SONAME: {path.name} != {facts['soname']}")
         for dep in facts["dependencies"]:
             if dep in SYSTEM_LIBRARIES:
@@ -291,7 +294,8 @@ def stage(args: argparse.Namespace) -> None:
         (package / subdir).mkdir(parents=True, exist_ok=True)
     prefix = (args.native / "prefix").resolve()
     cli_dest = package / "bin/xdremux"
-    queue = [(args.cli.resolve(), cli_dest)]
+    infer_dest = package / "bin/xdremux-infer"
+    queue = [(args.cli.resolve(), cli_dest), (args.infer.resolve(), infer_dest)]
     records: dict[Path, tuple[Path, dict]] = {}
     while queue:
         source, destination = queue.pop(0)
@@ -317,7 +321,7 @@ def stage(args: argparse.Namespace) -> None:
             queue.append((resolved, package / "lib" / dep))
 
     for destination in records:
-        target_rpath = "$ORIGIN/../lib" if destination == cli_dest else "$ORIGIN"
+        target_rpath = "$ORIGIN/../lib" if destination in (cli_dest, infer_dest) else "$ORIGIN"
         call("patchelf", "--set-rpath", target_rpath, destination)
 
     manifest = stage_native_licenses_and_sources(package, args.native)
@@ -439,6 +443,10 @@ def smoke(args: argparse.Namespace) -> None:
             report["cli_version"] = version_out
             dev_cli = args.dev_cli.resolve() if args.dev_cli else None
             run_fixture_smoke_checks(cli, args.fixtures, work, run_cmd, report, dev_cli=dev_cli, run_dev_fn=run_dev)
+            run_portable_smoke_checks(
+                cli, work, evidence, report, fixtures=args.fixtures,
+                ort_library=args.ort_library, validator=dev_cli or cli, validate_fn=run_dev,
+            )
             report["passed"] = True
     finally:
         report["scratch_removed"] = work is not None and not work.exists()
@@ -454,7 +462,7 @@ def main() -> None:
     native.add_argument("--arch", required=True, choices=(PRODUCT_ARCH,))
 
     build = commands.add_parser("stage")
-    for name in ("cli", "native", "output"):
+    for name in ("cli", "infer", "native", "output"):
         build.add_argument(f"--{name}", required=True, type=Path)
     build.add_argument("--head", required=True)
     build.add_argument("--arch", required=True, choices=(PRODUCT_ARCH,))
@@ -472,6 +480,7 @@ def main() -> None:
     verify.add_argument("--archive", required=True, type=Path)
     verify.add_argument("--dev-cli", type=Path)
     verify.add_argument("--fixtures", required=True, type=Path)
+    verify.add_argument("--ort-library", required=True, type=Path)
     verify.add_argument("--arch", required=True, choices=(PRODUCT_ARCH,))
     verify.add_argument("--expected-head", required=True)
     verify.add_argument("--output", required=True, type=Path)

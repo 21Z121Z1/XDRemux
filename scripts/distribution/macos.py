@@ -94,7 +94,11 @@ def bundled_reference(package: Path, image: Path, reference: str) -> Path:
 def audit(package: Path, arch: str) -> dict:
     require_native_host(arch)
     package = package.resolve()
-    files = [package / "bin/xdremux", package / "libexec/xdremux-apple-adapter"]
+    files = [
+        package / "bin/xdremux",
+        package / "bin/xdremux-infer",
+        package / "libexec/xdremux-apple-adapter",
+    ]
     libraries = sorted((package / "lib").glob("*.dylib"))
     if len(libraries) != len(LIBRARIES) or any(sum(path.name.startswith(prefix) for path in libraries) != 1 for prefix in LIBRARIES):
         raise ValueError(f"Expected exactly the pinned HEVC/SharpYUV closure, got {libraries}")
@@ -131,7 +135,11 @@ def stage(args: argparse.Namespace) -> None:
     for subdir in ("bin", "libexec", "lib", "share/licenses", "share/sources"):
         (package / subdir).mkdir(parents=True, exist_ok=True)
     prefix = (args.native / "prefix").resolve()
-    queue = [(args.cli.resolve(), package / "bin/xdremux"), (args.adapter.resolve(), package / "libexec/xdremux-apple-adapter")]
+    queue = [
+        (args.cli.resolve(), package / "bin/xdremux"),
+        (args.infer.resolve(), package / "bin/xdremux-infer"),
+        (args.adapter.resolve(), package / "libexec/xdremux-apple-adapter"),
+    ]
     records: dict[Path, tuple[Path, dict]] = {}
     while queue:
         source, destination = queue.pop(0)
@@ -190,7 +198,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     build = commands.add_parser("stage")
-    for name in ("cli", "adapter", "native", "output"):
+    for name in ("cli", "infer", "adapter", "native", "output"):
         build.add_argument(f"--{name}", required=True, type=Path)
     build.add_argument("--head", required=True)
     build.add_argument("--arch", required=True, choices=(PRODUCT_ARCH,))

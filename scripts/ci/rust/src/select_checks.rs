@@ -27,17 +27,20 @@ struct Request {
     head: String,
     manual: bool,
     research_job: Option<String>,
+    draft: bool,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Request, Error> {
     let mut args = args.into_iter();
-    let (mut base, mut head, mut event, mut research_job) = (None, None, None, None);
+    let (mut base, mut head, mut event, mut research_job, mut draft) =
+        (None, None, None, None, None);
     while let Some(option) = args.next() {
         let slot = match option.as_str() {
             "--base" => &mut base,
             "--head" => &mut head,
             "--event" => &mut event,
             "--research-job" => &mut research_job,
+            "--draft" => &mut draft,
             _ => return Err(Error::Input(format!("unexpected option {option}"))),
         };
         *slot = Some(
@@ -65,11 +68,26 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Request, Error> 
             return Err(Error::Input(format!("unknown research job: {job}")));
         }
     }
+    let draft = match draft.as_deref() {
+        None | Some("false") => false,
+        Some("true") if event == "pull_request" => true,
+        Some("true") => {
+            return Err(Error::Input(
+                "--draft true is only valid for pull_request events".into(),
+            ))
+        }
+        Some(other) => {
+            return Err(Error::Input(format!(
+                "expected true or false for --draft, got {other}"
+            )))
+        }
+    };
     Ok(Request {
         base: required("--base", base)?,
         head: required("--head", head)?,
         manual,
         research_job: research_job.filter(|job| job != "all"),
+        draft,
     })
 }
 
@@ -153,6 +171,7 @@ fn select(
     diff: &[u8],
     manual: bool,
     research_job: Option<&str>,
+    draft: bool,
 ) -> Result<Vec<(&'static str, &'static str)>, Error> {
     // Git's NUL-delimited names can contain whitespace or non-UTF-8 bytes.
     // The rules are ASCII and '*' matches across directory boundaries.
@@ -231,7 +250,11 @@ fn select(
                     job,
                     boolean(research_job.map_or(
                         // The PVT plan owns standalone replays without the training stack.
-                        manual || (matched && !(pvt_only && job == "portable-evidence")),
+                        // Draft PRs defer non-portable experiments until ready_for_review.
+                        manual
+                            || (!(draft && job != "portable-evidence")
+                                && matched
+                                && !(pvt_only && job == "portable-evidence")),
                         |requested| requested == job,
                     )),
                 )
@@ -274,7 +297,12 @@ fn run(request: Request) -> Result<(), Error> {
             "--",
         ],
     )?;
-    let outputs = select(&diff, request.manual, request.research_job.as_deref())?;
+    let outputs = select(
+        &diff,
+        request.manual,
+        request.research_job.as_deref(),
+        request.draft,
+    )?;
     println!("base={base}");
     for (name, value) in outputs {
         println!("{name}={value}");
@@ -324,7 +352,7 @@ mod tests {
                 "true",
             ),
         ] {
-            let outputs = select(files, false, None).expect("rules must be valid");
+            let outputs = select(files, false, None, false).expect("rules must be valid");
             assert_eq!(outputs[1], ("plan", plan));
             assert!(outputs
                 .iter()
@@ -358,7 +386,8 @@ mod tests {
         let paths = b".github/workflows/research.yml\0";
         for job in RESEARCH_JOBS {
             let args = request("workflow_dispatch", job).unwrap();
-            let outputs = select(paths, args.manual, args.research_job.as_deref()).unwrap();
+            let outputs =
+                select(paths, args.manual, args.research_job.as_deref(), args.draft).unwrap();
             assert_eq!(
                 outputs
                     .iter()
@@ -368,12 +397,46 @@ mod tests {
             );
         }
         let all = request("workflow_dispatch", "all").unwrap();
-        assert!(select(paths, all.manual, all.research_job.as_deref())
-            .unwrap()
-            .iter()
-            .filter(|(name, _)| RESEARCH_JOBS.contains(name))
-            .all(|(_, value)| *value == "true"));
+        assert!(
+            select(paths, all.manual, all.research_job.as_deref(), all.draft)
+                .unwrap()
+                .iter()
+                .filter(|(name, _)| RESEARCH_JOBS.contains(name))
+                .all(|(_, value)| *value == "true")
+        );
         assert!(request("workflow_dispatch", "unknown-job").is_err());
         assert!(request("pull_request", "pvt-native-import").is_err());
+    }
+
+    #[test]
+    fn draft_pull_requests_defer_non_portable_research_only() {
+        let draft_args = |event: &str, value: &str| {
+            parse_args(
+                [
+                    "--base", "abc", "--head", "def", "--event", event, "--draft", value,
+                ]
+                .map(str::to_owned),
+            )
+        };
+        let pr = draft_args("pull_request", "true").expect("draft PR flag is valid");
+        assert!(pr.draft);
+        let paths = b"scripts/apple/check_style_tone_response.py scripts/ci/product-plan.json ";
+        let full = select(paths, false, None, false).unwrap();
+        let draft = select(paths, pr.manual, pr.research_job.as_deref(), pr.draft).unwrap();
+        for ((name, full_value), (draft_name, draft_value)) in full.iter().zip(draft.iter()) {
+            assert_eq!(name, draft_name);
+            if *name == "style-tone-response" {
+                assert_eq!(*full_value, "true");
+                assert_eq!(*draft_value, "false");
+            } else {
+                assert_eq!(
+                    full_value, draft_value,
+                    "non-experiment output {name} unchanged"
+                );
+            }
+        }
+        assert!(draft_args("push", "true").is_err());
+        assert!(draft_args("workflow_dispatch", "true").is_err());
+        assert!(draft_args("pull_request", "yes").is_err());
     }
 }

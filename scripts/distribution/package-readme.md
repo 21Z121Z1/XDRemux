@@ -29,6 +29,16 @@ The selection order is `--lang`, `XDREMUX_LANG`, `LC_ALL`, `LC_MESSAGES`, `LANG`
 
 Unsupported environment locales fall back to English. An unsupported explicit `--lang` value is a usage error. JSON, subcommands, option names, enum values, schemas, and exit codes remain unchanged. Clap parser details and lower-level library diagnostics may remain English.
 
+### Portable ONNX inference (`xdremux-infer`)
+
+`bin/xdremux-infer` is bundled beside `bin/xdremux` and is found automatically (`XDREMUX_INFER` overrides the path). Model weights are bring-your-own: supply a `models.json` manifest and ONNX files with matching SHA-256 digests and licenses, then check readiness with:
+
+```bash
+./bin/xdremux models verify --models-dir "/path/to/models" --json
+```
+
+ONNX Runtime itself (version **1.23.2**, MIT license) is not bundled in this archive so the HEVC library closure stays fixed. Use the repository script `scripts/distribution/fetch_onnxruntime.py` (pinned official URL + SHA-256 verification, extracts the library and Microsoft MIT `LICENSE`), or download `onnxruntime-osx-arm64-1.23.2.tgz` from the Microsoft GitHub release directly and verify SHA-256 `b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856`. Place the shared library at `bin/libonnxruntime.dylib` next to `xdremux-infer` (or set `ORT_DYLIB_PATH` to its absolute path). Keep the MIT `LICENSE` file alongside the library if you redistribute it. `models verify` exits non-zero when ONNX Runtime is missing or unloadable, even if model file hashes match.
+
 ### Signatures and notices
 
 The binaries have ad-hoc signatures. They do not have Developer ID signatures or notarization. Gatekeeper, download quarantine, and interactive Photos editing require separate acceptance checks. Do not disable system-wide security protections.
@@ -65,6 +75,16 @@ The binaries have ad-hoc signatures. They do not have Developer ID signatures or
 选择顺序为 `--lang`、`XDREMUX_LANG`、`LC_ALL`、`LC_MESSAGES`、`LANG`，最后为 `en`。空环境变量会被忽略。`zh_CN.UTF-8` 等受支持的 `zh` 区域设置选择简体中文，`C` 和 `POSIX` 选择英文。
 
 不支持的环境语言回退到英文。显式指定不支持的 `--lang` 值时返回用法错误。JSON、子命令、选项名、枚举值、模式和退出码保持不变。Clap 参数诊断详情及底层库诊断仍可能使用英文。
+
+### 跨平台 ONNX 推理（`xdremux-infer`）
+
+包内 `bin/xdremux-infer` 与 `bin/xdremux` 同级放置并会被自动查找（也可用 `XDREMUX_INFER` 指定）。模型权重由用户自备：准备包含 SHA-256 与许可证信息的 `models.json` 和对应 ONNX 文件后，运行：
+
+```bash
+./bin/xdremux models verify --models-dir "/path/to/models" --json
+```
+
+压缩包内不捆绑 ONNX Runtime（版本固定为 **1.23.2**，MIT 许可证），以保持 HEVC 动态库闭包固定。请使用仓库脚本 `scripts/distribution/fetch_onnxruntime.py`（内置官方 URL 与 SHA-256 校验，并提取 Microsoft MIT `LICENSE`），或直接从微软 GitHub Release 下载 `onnxruntime-osx-arm64-1.23.2.tgz` 并核对 SHA-256 `b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856`。将动态库放到 `bin/libonnxruntime.dylib`（与 `xdremux-infer` 同目录），或设置 `ORT_DYLIB_PATH` 指向其绝对路径。若再分发该动态库，请同时保留 MIT `LICENSE` 文件。当 ONNX Runtime 缺失或无法加载时，即使模型文件哈希匹配，`models verify` 也会返回非零退出码。
 
 ### 签名与许可声明
 

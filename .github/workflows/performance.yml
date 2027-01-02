@@ -1,72 +1,6 @@
 name: XDRemux Rust Performance and Design
 
 on:
-  pull_request:
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "crates/*/Cargo.toml"
-      - "crates/*/src/**"
-      - "crates/xdremux-codec/**"
-      - "crates/xdremux-container/**"
-      - "crates/xdremux-hdr/**"
-      - "crates/xdremux-heif/**"
-      - "crates/xdremux-motion-photo/**"
-      - "crates/xdremux-runtime/**"
-      - "Sources/XDRemuxAppleAdapter/**"
-      - "Sources/XDTextureNative/**"
-      - "Package.swift"
-      - "fixtures/proxdr/**"
-      - "fixtures/motion-photo/**"
-      - "benchmarks/macos26-arm64-product-baseline.json"
-      - "benchmarks/macos27-arm64-product-baseline.json"
-      - "tests/test_performance_design.py"
-      - "tests/test_performance_budget.py"
-      - "tests/test_product_benchmark.py"
-      - "scripts/performance/benchmark_rust_product.py"
-      - "scripts/performance/compare_apple_styles_revisions.py"
-      - "scripts/diagnostics/inspect_oppo_heif.py"
-      - "tests/test_styles_revision_comparison.py"
-      - "scripts/performance/benchmark_apple_videotoolbox_primitive.py"
-      - "scripts/performance/characterize_apple_adapter_launches.py"
-      - "scripts/performance/check_performance_budget.py"
-      - "crates/xdremux-cli/examples/performance_numeric.rs"
-      - "crates/xdremux-cli/examples/performance_measure.rs"
-      - "crates/xdremux-cli/examples/performance_support/**"
-      - ".github/actions/setup-rust-ci/**"
-      - "scripts/ci/rust/**"
-      - ".github/workflows/performance.yml"
-      - "!**/*.md"
-  push:
-    branches:
-      - main
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "crates/**"
-      - "Sources/XDRemuxAppleAdapter/**"
-      - "Sources/XDTextureNative/**"
-      - "Package.swift"
-      - "fixtures/proxdr/**"
-      - "fixtures/motion-photo/**"
-      - "benchmarks/macos26-arm64-product-baseline.json"
-      - "benchmarks/macos27-arm64-product-baseline.json"
-      - "tests/test_performance_design.py"
-      - "tests/test_performance_budget.py"
-      - "tests/test_product_benchmark.py"
-      - "scripts/performance/benchmark_rust_product.py"
-      - "scripts/performance/compare_apple_styles_revisions.py"
-      - "scripts/diagnostics/inspect_oppo_heif.py"
-      - "tests/test_styles_revision_comparison.py"
-      - "scripts/performance/benchmark_apple_videotoolbox_primitive.py"
-      - "scripts/performance/characterize_apple_adapter_launches.py"
-      - "scripts/performance/check_performance_budget.py"
-      - "crates/xdremux-cli/examples/performance_numeric.rs"
-      - "crates/xdremux-cli/examples/performance_measure.rs"
-      - ".github/actions/setup-rust-ci/**"
-      - "scripts/ci/rust/**"
-      - ".github/workflows/performance.yml"
-      - "!**/*.md"
   workflow_dispatch:
     inputs:
       comparison_base:
@@ -86,10 +20,12 @@ permissions:
 
 concurrency:
   group: xdremux-performance-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   rust-performance:
+    # Draft PRs skip macOS performance runs until marked ready for review.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: xcode-27
     timeout-minutes: 120
     steps:
@@ -227,23 +163,26 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          advisory_args=()
+          # Hosted macOS runners still ship bash 3.2, where expanding an empty
+          # array is unsafe. Keep the optional flag scalar and expand it with
+          # `${flag:+...}` so it is omitted when empty.
+          advisory_flag=""
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            advisory_args+=(--advisory-timing)
+            advisory_flag="--advisory-timing"
           fi
           python3 scripts/performance/check_performance_budget.py \
             --baseline benchmarks/macos27-arm64-product-baseline.json \
             --benchmark artifacts/performance/product-benchmark.json \
             --launches artifacts/performance/apple-adapter-launches.json \
             --expected-head "$(git rev-parse HEAD)" \
-            "${advisory_args[@]}" \
+            ${advisory_flag:+"$advisory_flag"} \
             2>&1 | tee artifacts/performance/regression-budget.log
           target/release/examples/performance_numeric \
             --baseline benchmarks/macos27-arm64-product-baseline.json \
             --benchmark artifacts/performance/product-benchmark.json \
             --launches artifacts/performance/apple-adapter-launches.json \
             --expected-head "$(git rev-parse HEAD)" \
-            "${advisory_args[@]}" \
+            ${advisory_flag:+"$advisory_flag"} \
             2>&1 | tee artifacts/performance/regression-budget-rust.log
 
       - name: Compare exact Styles revisions on the same runner

@@ -19,7 +19,7 @@ The Rust `xdremux` CLI detects source type, HDR structure, and conversion routin
 | Convert a collection | Pass multiple files or directories (with optional `-r`, `-o <DIR>`, `-j <N>`, `--resume`, `--categorize`, `--json`) directly to `xdremux convert`. |
 | Sort assets | `xdremux categorize <INPUT>... -o <DIR>` or `xdremux convert --categorize` organizes assets by type and capture mode. |
 | Inspect local portable ONNX models | `xdremux models list` and `xdremux models verify` inspect local `models.json` manifests for `--inference-backend portable`. |
-| Internal diagnostics and validation | Unpackaged `xdremux-dev` (`inspect`, `validate`, `reconstruct-styles`) supports contributor checks. |
+| Internal diagnostics and validation | Unpackaged `xdremux-dev` (`inspect`, `validate`, `reconstruct-styles`, `live-style-bench`) supports contributor checks. |
 
 The complete Mac product targets Apple silicon (`arm64`) and macOS 27. Prebuilt CLI archives are also produced for Linux (`x86_64`) and Windows (`x86_64`) with pinned native HEVC libraries, alongside portable source builds and tests. A portable build does not establish Apple framework support or Photos editing behavior.
 

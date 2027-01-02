@@ -28,6 +28,7 @@ Swift 包提供 Apple 适配器，Python 工具用于研究和训练，不再定
 | `xdremux-dev inspect` | 输出解析得到的源文件事实。不执行转换。 |
 | `xdremux-dev validate` | 验证受支持的 ISO HDR HEIF、双图 JPEG、Apple Portrait HEIF、摄影/纹理风格 HEIF、Live Photo 成员文件或 PVT 目录。不执行转换。 |
 | `xdremux-dev reconstruct-styles` | 在保留 SDR 的前提下使用内嵌 Apple 摄影风格数据重建相对场景 HDR（macOS）。 |
+| `xdremux-dev live-style-bench` | 剥离、拼接或检查实况照片摄影风格资源，用于配对基准与消融实验。 |
 
 ```bash
 xdremux --help
@@ -183,9 +184,12 @@ xdremux convert portrait.heic -o portrait_oppo.heic --apple portrait-oppo
 xdremux convert portrait.heic -o source_masks.heic --apple portrait-oppo --inference-backend portable
 xdremux convert portraits/ -r -o converted/ --apple portrait-oppo -j 2
 xdremux convert motion.jpg --apple styles --motion-format pvt -o motion.pvt
+xdremux convert motion.jpg --apple styles --motion-format pair -o motion.heic
 ```
 
-`--apple portrait` 生成完整 5 路语义蒙版（macOS Apple 适配器或跨平台 `--inference-backend portable`）；`--apple portrait-oppo` 使用 OPPO 深度与已有蒙版而不调用 Vision（效果受限）。单文件可指定 `--inference-backend portable`，无须适配器或模型即可写出新 HEIC。此路径要求原始 OPPO 资源，拒绝原地替换和批处理。`--apple styles` 支持 HDR 静态图（macOS 或 portable）、受支持的 DNG 预览图（macOS）与 Apple 实况照片（macOS）。
+`--apple portrait` 生成完整 5 路语义蒙版（macOS Apple 适配器或跨平台 `--inference-backend portable`）；`--apple portrait-oppo` 使用 OPPO 深度与已有蒙版而不调用 Vision（效果受限）。单文件可指定 `--inference-backend portable`，无须适配器或模型即可写出新 HEIC。此路径要求原始 OPPO 资源，拒绝原地替换和批处理。`--apple styles` 支持 HDR 静态图（macOS 或 portable）、受支持的 DNG 预览图（macOS）与 Apple 实况照片（仅 macOS 27 Apple 适配器路径）。
+
+Apple 实况照片在 v1.5 中提供非破坏性 Mode A（`bypassed = 1`）：保留原始压缩主视频与 AAC 音频样本及其展示时间，附加 Main10 Linear Thumbnail、人物/皮肤/天空蒙版与 `smartstyle`/纹理元数据轨道。支持 HEIC/MOV `pair` 与 `.pvt` 容器，以及批处理、`-j` 并发和 `--resume` 断点续传。主动向主视频重编码的 Mode B（`bypassed = 0`）与跨平台 portable 实况照片摄影风格仍属研究功能，v1.5 公开 CLI 不提供对应参数；`--apple styles --inference-backend portable` 仅作用于 HDR 静态图（ProXDR/ISO HDR 静态图或受支持的 OPPO DNG 预览），对动态照片始终走 Apple 适配器（非 macOS 平台报错）。在依赖“照片”App 编辑、保存或重新打开结果前，请先按[验证手册](validation/README.md)在目标设备上验证。
 
 ### 批量与恢复选项
 
@@ -291,6 +295,16 @@ xdremux-dev reconstruct-styles --input original.HEIC --output-dir reconstructed
 ```
 
 在保留 SDR 的前提下，根据内嵌 Apple 摄影风格资源重建相对场景 HDR（macOS），支持 `--max-edge` 与 `--display-headroom 2|4|8`。详见[摄影风格 HDR 重建](styles-reconstruction.md)。
+
+### `xdremux-dev live-style-bench`
+
+```bash
+xdremux-dev live-style-bench strip native.pvt -o stripped/
+xdremux-dev live-style-bench splice --native native.mov --candidate candidate.mov --ablation D -o ablated_d.mov
+xdremux-dev live-style-bench inspect movie.mov --json
+```
+
+用于实况照片摄影风格自监督配对基准测试与单变量消融实验（`A` Linear Thumbnail、`B` Key 3 GTC、`C` Key 4 + `h` + 匹配缩略图尺度、`D` Person/Skin/Sky 语义蒙版、`E` Texture 元数据、`F` 完整候选叠加），不修改原始主视频压缩数据、音频或 `still-image-time` 轨道。
 
 ## 退出码与 JSON
 

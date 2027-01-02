@@ -21,6 +21,7 @@ if __package__:
         extract_zip,
         run_fixture_smoke_checks,
         run_logged,
+        run_portable_smoke_checks,
         rust_metadata,
         sha256,
         stage_native_licenses_and_sources,
@@ -39,6 +40,7 @@ else:
         extract_zip,
         run_fixture_smoke_checks,
         run_logged,
+        run_portable_smoke_checks,
         rust_metadata,
         sha256,
         stage_native_licenses_and_sources,
@@ -240,7 +242,7 @@ def audit(package: Path, arch: str) -> dict:
     ):
         raise ValueError(f"Expected exactly the pinned HEVC/SharpYUV DLL closure, got {dlls}")
     bundled_names = {path.name.casefold() for path in dlls}
-    files = [cli, *dlls]
+    files = [cli, package / "bin/xdremux-infer.exe", *dlls]
     records = []
     for path in files:
         if not path.is_file():
@@ -376,7 +378,7 @@ def stage(args: argparse.Namespace) -> None:
     prefix_bin = prefix / "bin"
     available_dlls = {path.name.casefold(): path for path in prefix_bin.glob("*.dll")}
     cli_dest = package / "bin/xdremux.exe"
-    queue = [(args.cli.resolve(), cli_dest)]
+    queue = [(args.cli.resolve(), cli_dest), (args.infer.resolve(), package / "bin/xdremux-infer.exe")]
     records: dict[Path, tuple[Path, dict]] = {}
     while queue:
         source, destination = queue.pop(0)
@@ -520,6 +522,10 @@ def smoke(args: argparse.Namespace) -> None:
             report["cli_version"] = version_out
             dev_cli = args.dev_cli.resolve() if args.dev_cli else None
             run_fixture_smoke_checks(cli, args.fixtures, work, run_cmd, report, dev_cli=dev_cli, run_dev_fn=run_dev)
+            run_portable_smoke_checks(
+                cli, work, evidence, report, fixtures=args.fixtures,
+                ort_library=args.ort_library, validator=dev_cli or cli, validate_fn=run_dev,
+            )
             report["passed"] = True
     finally:
         report["scratch_removed"] = work is not None and not work.exists()
@@ -535,7 +541,7 @@ def main() -> None:
     native.add_argument("--arch", required=True, choices=(PRODUCT_ARCH,))
 
     build = commands.add_parser("stage")
-    for name in ("cli", "native", "output"):
+    for name in ("cli", "infer", "native", "output"):
         build.add_argument(f"--{name}", required=True, type=Path)
     build.add_argument("--head", required=True)
     build.add_argument("--arch", required=True, choices=(PRODUCT_ARCH,))
@@ -553,6 +559,7 @@ def main() -> None:
     verify.add_argument("--archive", required=True, type=Path)
     verify.add_argument("--dev-cli", type=Path)
     verify.add_argument("--fixtures", required=True, type=Path)
+    verify.add_argument("--ort-library", required=True, type=Path)
     verify.add_argument("--arch", required=True, choices=(PRODUCT_ARCH,))
     verify.add_argument("--expected-head", required=True)
     verify.add_argument("--output", required=True, type=Path)

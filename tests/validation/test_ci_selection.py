@@ -108,6 +108,26 @@ class CheckSelectionTests(unittest.TestCase):
             with self.subTest(extra=extra):
                 self.assertEqual(select([*paths, extra])["portable"], "true")
 
+    def test_draft_flag_only_defers_non_portable_research(self):
+        paths = [
+            "scripts/apple/check_style_tone_response.py",
+            "scripts/ci/product-plan.json",
+        ]
+        full = select(paths)
+        draft = select(paths, draft=True)
+        self.assertEqual(full["style-tone-response"], "true")
+        self.assertEqual(draft["style-tone-response"], "false")
+        for key in full:
+            if key == "style-tone-response":
+                continue
+            self.assertEqual(full[key], draft[key], key)
+        self.assertEqual(draft["portable-evidence"], "true")
+        # PVT-only diffs still suppress portable-evidence on draft PRs.
+        pvt = select(["scripts/apple/pvt_native_import/probe.py"], draft=True)
+        self.assertEqual(pvt["portable-evidence"], "false")
+        # Direct programmatic manual selection still overrides draft.
+        self.assertTrue(all(select(paths, draft=True, manual=True)[job] == "true" for job in RESEARCH))
+
     def test_manual_replay_preserves_every_experiment(self):
         result = select([], manual=True)
         self.assertEqual(result["plan"], "product")
@@ -162,10 +182,12 @@ class GitSelectionCommandTests(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", "selection fixture")
 
-    def run_selector(self, *, base=None, head=None, event="pull_request"):
+    def run_selector(self, *, base=None, head=None, event="pull_request", draft=False):
         request = ["--base", self.base if base is None else base,
                    "--head", self.git("rev-parse", "HEAD") if head is None else head,
                    "--event", event]
+        if draft:
+            request += ["--draft", "true"]
         result = subprocess.run(
             [sys.executable, "-m", "scripts.ci.select_checks", *request],
             cwd=self.repo, env=dict(os.environ, PYTHONPATH=str(ROOT)),
@@ -273,6 +295,17 @@ class GitSelectionCommandTests(unittest.TestCase):
         self.assertEqual(result["plan"], "product")
         self.assertEqual({name for name in RESEARCH if result[name] == "true"},
                          {"portable-evidence", "pvt-native-import"})
+
+    def test_draft_cli_matches_selector_rules_and_rejects_non_pr_events(self):
+        self.write("scripts/apple/check_style_tone_response.py", "tone")
+        self.commit()
+        draft = self.outputs(self.run_selector(draft=True))
+        self.assertEqual(draft["style-tone-response"], "false")
+        self.assertEqual(draft["portable-evidence"], "true")
+        self.assertEqual(draft["plan"], "product")
+        for event in ("push", "workflow_dispatch"):
+            rejected = self.run_selector(event=event, draft=True)
+            self.assertEqual(rejected.returncode, 2)
 
     def test_manual_replay_uses_a_real_parent_and_runs_all_consumers(self):
         self.write("README.md", "second commit")

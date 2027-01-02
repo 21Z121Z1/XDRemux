@@ -108,6 +108,7 @@ class LinuxDistributionTests(unittest.TestCase):
         package = root / "package"
         for relative in (
             "bin/xdremux",
+            "bin/xdremux-infer",
             "lib/libheif.so.1",
             "lib/libde265.so.0",
             "lib/libx265.so.215",
@@ -148,7 +149,7 @@ class LinuxDistributionTests(unittest.TestCase):
 
     def test_linux_audit_validates_closure_and_rejects_violations(self) -> None:
         def good_facts(path: Path) -> dict:
-            if path.name == "xdremux":
+            if path.name in ("xdremux", "xdremux-infer"):
                 return {
                     "class": "ELF64",
                     "machine": "Advanced Micro Devices X86-64",
@@ -173,7 +174,7 @@ class LinuxDistributionTests(unittest.TestCase):
                  patch.object(linux.platform, "machine", return_value="x86_64"), \
                  patch.object(linux, "inspect_elf", side_effect=good_facts):
                 report = linux.audit(package, "x86_64")
-                self.assertEqual(len(report["files"]), 5)
+                self.assertEqual(len(report["files"]), 6)
 
             bad_cases = [
                 ("arch", {"machine": "AArch64"}, "ELF architecture"),
@@ -262,6 +263,7 @@ class WindowsDistributionTests(unittest.TestCase):
             bin_dir = package / "bin"
             bin_dir.mkdir(parents=True)
             (bin_dir / "xdremux.exe").write_bytes(make_minimal_pe(imports=["KERNEL32.dll", "heif.dll"]))
+            (bin_dir / "xdremux-infer.exe").write_bytes(make_minimal_pe(imports=["KERNEL32.dll"]))
             (bin_dir / "heif.dll").write_bytes(
                 make_minimal_pe(imports=["KERNEL32.dll", "libde265.dll", "libx265.dll", "libsharpyuv.dll"])
             )
@@ -272,7 +274,7 @@ class WindowsDistributionTests(unittest.TestCase):
             with patch.object(windows.platform, "system", return_value="Windows"), \
                  patch.object(windows.platform, "machine", return_value="AMD64"):
                 report = windows.audit(package, "x86_64")
-                self.assertEqual(len(report["files"]), 5)
+                self.assertEqual(len(report["files"]), 6)
 
                 # Reject dynamic CRT dependency (enforces /MT + crt-static).
                 (bin_dir / "heif.dll").write_bytes(
