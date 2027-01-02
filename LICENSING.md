@@ -32,6 +32,6 @@ Do not rewrite historical tags to suggest that notices were present when they we
 
 ## Distribution
 
-For the current macOS package, `manifest.json` identifies the exact source commit. `CORRESPONDING_SOURCE.md` gives its source URL and build entry points. Native dependency source archives and license notices are included in the package; Rust dependency licenses are inventoried from the resolved Cargo metadata. A binary or package test alone does not certify complete legal compliance.
+For every prebuilt macOS, Linux, and Windows package, `manifest.json` identifies the exact source commit. `CORRESPONDING_SOURCE.md` gives its source URL and build entry points. Native dependency source archives and license notices are included in the package; Rust dependency licenses are inventoried from the resolved Cargo metadata. A binary or package test alone does not certify complete legal compliance.
 
 Copyright © 2026 21Z121Z1, for the works owned by this copyright holder.

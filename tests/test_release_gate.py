@@ -11,7 +11,7 @@ from scripts.distribution.release_gate import (
 
 SHA = "7ede8c74fb2061653f5be3ad6f347bf89a0cec41"
 OTHER_SHA = "0000000000000000000000000000000000000000"
-META = {"tag": "v1.5", "semver": "1.5.0", "notes": "docs/releases/v1.5.md", "english_notes": "docs/releases/v1.5.en.md"}
+META = {"tag": "v1.5", "semver": "1.5.0", "notes": "docs/releases/v1.5.md"}
 
 
 def _runs(conclusion: str = "success", status: str = "completed") -> list[dict]:

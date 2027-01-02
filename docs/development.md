@@ -39,7 +39,7 @@ CLI 将任务交给运行时。运行时根据引擎生成的计划，调用输�
 
 ## 通过适配器使用 Apple 框架
 
-Swift package 对外提供一个可执行产品 `xdremux-apple-adapter`，其 Swift 源码位于 `Sources/XDRemuxAppleAdapter/`。包内还包含 `XDCinematicNative` 和 `XDTextureNative` 两个目标，用于执行 Apple 原生操作。原有 Swift 转换、核心和验证器产品已删除。
+Swift package 对外提供一个可执行产品 `xdremux-apple-adapter`，其 Swift 源码位于 `Sources/XDRemuxAppleAdapter/`。包内还包含 `XDStylesNative`、`XDCinematicNative` 和 `XDTextureNative` 三个目标，用于执行 Apple 原生操作。原有 Swift 转换、核心和验证器产品已删除。
 
 保持以下职责边界：
 
@@ -70,11 +70,11 @@ Swift package 对外提供一个可执行产品 `xdremux-apple-adapter`，其 Sw
 
 每个压缩包包含：
 
-- Rust CLI 可执行文件（macOS 包另含 `libexec/xdremux-apple-adapter`）。
+- Rust `bin/xdremux` CLI 与 `bin/xdremux-infer` ONNX Runtime 辅助可执行文件（macOS 包另含 `libexec/xdremux-apple-adapter`）。
 - 以校验和固定的原生 HEVC/SharpYUV 库（`libde265`、8/10/12-bit `x265`、`libwebp` 与关闭动态插件加载的 `libheif`）、对应上游源码归档（`share/sources/`）以及项目、Rust 依赖和原生依赖许可文本（`share/licenses/`、`CORRESPONDING_SOURCE.md`）。
 - 经审计的自包含动态链接闭环：macOS 采用 `@loader_path` Mach-O 重定位与临时签名；Linux 采用 `$ORIGIN` ELF 重定位并经 `readelf` 审计；Windows 采用静态 CRT 与同级 DLL，并经 PE32+ 导入表解析器审计。
 
-上传前，CI 在检出目录之外解包，并在仅含系统目录的隔离环境中启动包内程序。检查会转换真实 Samsung HEIF Motion Photo 和 OPPO ProXDR 样本，验证 Live Photo 文件对及 HDR 输出，确认输入未被修改，并拒绝再次写入已有文件对。
+上传前，CI 在检出目录之外解包，并在仅含系统目录的隔离环境中启动包内程序。检查会转换真实 Samsung HEIF Motion Photo 和 OPPO ProXDR 样本，验证 Live Photo 文件对及 HDR 输出，确认输入未被修改，拒绝再次写入已有文件对，并执行隔离的 `bin/xdremux-infer` ONNX Runtime 冒烟检查（无 ORT 时拒绝通过、放入同级 ORT 1.23.2 后校验通过，并完成可移植 `--apple styles` 转换与验证）。
 
 macOS 通过 `DYLD_PRINT_LIBRARIES`、Linux 通过 `LD_DEBUG=libs` 验证包内 `libheif` 实际被加载，且没有从包外加载任何非系统库。可移植打包单元测试命令为：
 
@@ -109,7 +109,7 @@ python -m unittest tests.test_apple_reverse_key1_training
 | `crates/` | Rust 产品实现、跨平台 `xdremux-infer` 辅助程序与 Rust 测试。 |
 | `models/` | 本地 ONNX 清单示例（`manifest.example.json`），记录模型角色、许可与研究用途显式准入字段。 |
 | `Sources/XDRemuxAppleAdapter/` | 运行时调用的 Swift Apple 框架适配器。 |
-| `Sources/XDCinematicNative/` 与 `Sources/XDTextureNative/` | 适配器使用的原生操作。 |
+| `Sources/XDStylesNative/`、`Sources/XDCinematicNative/` 与 `Sources/XDTextureNative/` | 适配器使用的原生操作。 |
 | `model_adapters/` | 向 Rust 返回观测的本地模型原语。 |
 | `xdremux_py/` | Python 研究和训练工具。 |
 | `tests/` | Python 回归、仓库规则检查、验证框架自测和小型合成样本。 |

@@ -507,7 +507,6 @@ final class LiveFrameVisionObserver {
             )
         }
         let count = firstLane.count
-        liveVideoTrace("observeBatch enter count=\(count) matte=\(matteWidth)x\(matteHeight)")
         let empty = Data(count: matteWidth * matteHeight)
         let errorBox = ErrorBox()
         let group = DispatchGroup()
@@ -525,13 +524,11 @@ final class LiveFrameVisionObserver {
         warmupLock.lock()
         if !warmedUp {
             do {
-                liveVideoTrace("sequential warmup frame 0 begin")
                 seedPerson = try personItem(buffersByLane[0][0], matteWidth: matteWidth, matteHeight: matteHeight, empty: empty)
                 seedSkin = try skinItem(buffersByLane[1][0], matteWidth: matteWidth, matteHeight: matteHeight, empty: empty, humanRequest: humanRequest)
                 seedSkyFace = try skyFaceItem(buffersByLane[2][0], matteWidth: matteWidth, matteHeight: matteHeight, empty: empty, skyRequest: skyRequest)
                 warmedUp = true
                 remainingStart = 1
-                liveVideoTrace("sequential warmup frame 0 end")
             } catch {
                 warmupLock.unlock()
                 throw error
@@ -540,7 +537,6 @@ final class LiveFrameVisionObserver {
         warmupLock.unlock()
 
         let laneRemainder: ([CVPixelBuffer]) -> ArraySlice<CVPixelBuffer> = { lane in lane[remainingStart...] }
-        let remainingCount = count - remainingStart
 
         let personLane = LaneOutput<[(Data, Double)]>()
         Self.personQueue.async(group: group) {
@@ -594,7 +590,6 @@ final class LiveFrameVisionObserver {
         }
 
         group.wait()
-        liveVideoTrace("observeBatch group.wait returned remainingCount=\(remainingCount)")
         if let error = errorBox.get() {
             throw error
         }

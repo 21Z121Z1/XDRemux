@@ -4,8 +4,8 @@
 Before ``release.yml`` creates a Draft Release, ``ci.yml`` must have a completed,
 successful push/workflow_dispatch run on the exact commit SHA being packaged and its
 single-runner ``exact-head`` check must have completed successfully on that same SHA.
-That one job runs the full product plan, real-fixture corpus verification, performance
-budget and strict Styles revision equivalence on one ``xcode-27`` runner instead of
+That one job runs the full product plan, real-fixture corpus verification, and performance
+budget on one ``xcode-27`` runner instead of
 spawning competing sibling macOS jobs. Cancelled, skipped, in-progress, missing, or
 foreign-SHA evidence is never accepted as success.
 

@@ -39,7 +39,7 @@ A format operation in a lower crate does not automatically become a product mode
 
 ## Use Apple frameworks through the adapter
 
-The Swift package publishes one executable, `xdremux-apple-adapter`. Its Swift source is in `Sources/XDRemuxAppleAdapter/`. The package also contains the `XDCinematicNative` and `XDTextureNative` targets, which provide native Apple operations. The former Swift conversion, core, and oracle products have been removed.
+The Swift package publishes one executable, `xdremux-apple-adapter`. Its Swift source is in `Sources/XDRemuxAppleAdapter/`. The package also contains the `XDStylesNative`, `XDCinematicNative`, and `XDTextureNative` targets, which provide native Apple operations. The former Swift conversion, core, and oracle products have been removed.
 
 Keep the boundary narrow:
 
@@ -70,11 +70,11 @@ The [`rust-cli-core.yml`](../.github/workflows/rust-cli-core.yml) workflow build
 
 Each package includes:
 
-- The Rust CLI binary (plus `libexec/xdremux-apple-adapter` in the macOS package).
+- The Rust `bin/xdremux` CLI and `bin/xdremux-infer` ONNX Runtime helper binary (plus `libexec/xdremux-apple-adapter` in the macOS package).
 - Checksum-pinned native HEVC/SharpYUV libraries (`libde265`, 8/10/12-bit `x265`, `libwebp`, `libheif` with plugin loading disabled), their upstream source archives (`share/sources/`), and project, Rust, and native license notices (`share/licenses/`, `CORRESPONDING_SOURCE.md`).
 - Audited self-contained dynamic linkage: `@loader_path` Mach-O relocation with ad-hoc signatures on macOS, `$ORIGIN` ELF relocation audited with `readelf` on Linux, and static-CRT binaries with co-located DLLs audited with a PE32+ import parser on Windows.
 
-Before upload, CI extracts each archive outside the checkout with a clean system-only environment. It converts a real Samsung HEIF Motion Photo and an OPPO ProXDR fixture, validates the Live Photo pair and HDR output, checks input preservation, and rejects a second write to the existing pair.
+Before upload, CI extracts each archive outside the checkout with a clean system-only environment. It converts a real Samsung HEIF Motion Photo and an OPPO ProXDR fixture, validates the Live Photo pair and HDR output, checks input preservation, rejects a second write to the existing pair, and runs isolated `bin/xdremux-infer` ONNX Runtime checks (rejecting missing ORT, verifying with sibling ORT 1.23.2, and running portable `--apple styles` conversion and validation).
 
 macOS checks `DYLD_PRINT_LIBRARIES` and Linux checks `LD_DEBUG=libs` to prove that bundled `libheif` loads from inside the package and no non-system library loads from outside it. Run the portable packaging unit tests with:
 
@@ -109,7 +109,7 @@ The separate `model_adapters/geocalib/` component is a runtime ML primitive, out
 | `crates/` | Rust product implementation, portable `xdremux-infer` helper, and Rust tests. |
 | `models/` | Example local ONNX manifest (`manifest.example.json`) documenting model roles, licenses, and research-only opt-in fields. |
 | `Sources/XDRemuxAppleAdapter/` | Swift Apple framework adapter called by the runtime. |
-| `Sources/XDCinematicNative/` and `Sources/XDTextureNative/` | Native operations used by the adapter. |
+| `Sources/XDStylesNative/`, `Sources/XDCinematicNative/`, and `Sources/XDTextureNative/` | Native operations used by the adapter. |
 | `model_adapters/` | Local model primitives that return observations to Rust. |
 | `xdremux_py/` | Python research and training tools. |
 | `tests/` | Python regressions, repository policy tests, verification self-tests, and small synthetic fixtures. |

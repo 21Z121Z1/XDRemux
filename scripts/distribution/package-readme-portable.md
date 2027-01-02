@@ -9,9 +9,9 @@ Keep the complete directory together. Running this package does not require a re
 - **Linux (`x86_64`)**: requires a compatible glibc and libstdc++ runtime (see `manifest.json` for the exact build host and glibc version). `bin/xdremux` loads its bundled shared libraries from `lib/` via `$ORIGIN/../lib`.
 - **Windows (`x86_64`)**: runs on 64-bit Windows 10/11. `bin\xdremux.exe` loads its bundled DLLs from `bin\`. The binaries are unsigned.
 
-This portable package covers Rust CLI commands: ProXDR to ISO/TS 21496-1 HDR conversion, dual-layer HDR HEIF/JPEG output, Motion Photo to Live Photo or Android Motion Photo conversion, unified single/batch `convert`, `categorize`, and `models`.
+This portable package covers Rust CLI commands: ProXDR to ISO/TS 21496-1 HDR conversion, dual-layer HDR HEIF/JPEG output, Motion Photo to Live Photo or Android Motion Photo conversion, unified single/batch `convert`, `hdr-look`, `categorize`, and `models` (plus cross-platform still-image `--apple portrait` and `--apple styles` via `--inference-backend portable` with bring-your-own ONNX models and ONNX Runtime).
 
-Apple-framework editing features (`--apple portrait-oppo`, `--apple cinematic`, Live Photo `--apple styles`, and native Apple inference) require the macOS arm64 package on Apple silicon and macOS 27.
+Apple-framework editing features — including `--apple portrait-oppo` (requires macOS ImageIO/Core Image), `--apple cinematic` (requires macOS Apple adapter / AVFoundation and Cinematic metadata), Live Photo `--apple styles`, OPPO DNG preview `--apple styles`, and native Apple Vision/Core ML inference — require the macOS arm64 package on Apple silicon and macOS 27.
 
 ### Run a conversion
 
@@ -65,9 +65,9 @@ The Windows package is unsigned. SmartScreen or download-origin warnings require
 - **Linux（`x86_64`）**：需要兼容版本的 glibc 与 libstdc++ 运行时（构建环境与 glibc 版本见 `manifest.json`）。`bin/xdremux` 通过 `$ORIGIN/../lib` 从 `lib/` 加载随包附带的动态库。
 - **Windows（`x86_64`）**：运行于 64 位 Windows 10/11。`bin\xdremux.exe` 直接从 `bin\` 同级目录加载随包 DLL。二进制文件未签名。
 
-此可移植包包含 Rust CLI 通用能力：ProXDR 转 ISO/TS 21496-1 HDR、双层 HDR HEIF/JPEG 输出、Motion Photo 转 Live Photo 或 Android Motion Photo、统一的单文件/批量 `convert`、`categorize` 与 `models`。
+此可移植包包含 Rust CLI 通用能力：ProXDR 转 ISO/TS 21496-1 HDR、双层 HDR HEIF/JPEG 输出、Motion Photo 转 Live Photo 或 Android Motion Photo、统一的单文件/批量 `convert`、`hdr-look`、`categorize` 与 `models`（并支持通过 `--inference-backend portable` 搭配自备 ONNX 模型与 ONNX Runtime 跨平台生成静态图 `--apple portrait` 与 `--apple styles`）。
 
-依赖 Apple 框架的编辑功能（`--apple portrait-oppo`、`--apple cinematic`、实况 `--apple styles` 与 macOS 原生推理）需要 Apple silicon 与 macOS 27 上的 macOS arm64 包。
+依赖 Apple 框架的编辑功能——包括 `--apple portrait-oppo`（需 macOS ImageIO/Core Image）、`--apple cinematic`（需 macOS Apple 适配器 / AVFoundation 与电影效果元数据）、实况 `--apple styles`、OPPO DNG 预览 `--apple styles` 以及 macOS 原生 Vision/Core ML 推理——需要 Apple silicon 与 macOS 27 上的 macOS arm64 包。
 
 ### 执行转换
 

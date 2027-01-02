@@ -197,7 +197,6 @@ def check(options, temp):
     probe = compile_probe(temp)
     capability = json.loads(run(probe, "--probe-style-capability"))
     semantic_style_supported = bool(capability.get("semanticStyleSupported"))
-    runtime_tags = json.loads(run(probe, "--probe-runtime-tags")) if options.probe_runtime_tags else None
     env = dict(os.environ, XDREMUX_APPLE_ADAPTER=str(options.adapter))
     _, unstyled_path = convert(options, temp, env, "base", "pair", False)
     cover, movie_path = convert(options, temp, env, "styled", "pvt", True)
@@ -323,8 +322,6 @@ def check(options, temp):
             "inspectedAuxTracks": inspect_report.get("aux_tracks", []),
             "semanticStyleCandidates": tone_up_full.get("semanticStyleCandidates", {}),
         }
-    if runtime_tags is not None:
-        summary["runtimeTags"] = runtime_tags
     print(json.dumps(summary, indent=2))
 
 
@@ -333,7 +330,6 @@ def main():
     parser.add_argument("--cli", required=True, type=Path)
     parser.add_argument("--adapter", required=True, type=Path)
     parser.add_argument("--ffprobe", default="ffprobe")
-    parser.add_argument("--probe-runtime-tags", action="store_true")
     parser.add_argument("--require-semantic-candidates", action="store_true")
     options = parser.parse_args()
     options.cli = options.cli.resolve()

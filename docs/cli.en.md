@@ -28,6 +28,7 @@ Built alongside `xdremux` for development, CI, and research; never bundled in re
 | `xdremux-dev inspect` | Parsed source facts. No conversion. |
 | `xdremux-dev validate` | Supported ISO HDR HEIF, two-image JPEG, Apple Portrait HEIF, Styles/Texture HEIF, a Live Photo member, or a PVT directory. No conversion. |
 | `xdremux-dev reconstruct-styles` | Reconstruct relative scene HDR from embedded Apple Styles data while preserving SDR (macOS). |
+| `xdremux-dev live-style-bench` | Strip, splice, or inspect Live Photo Photographic Styles resources for paired benchmarks. |
 
 ```bash
 xdremux --help

@@ -28,6 +28,7 @@ Swift 包提供 Apple 适配器，Python 工具用于研究和训练，不再定
 | `xdremux-dev inspect` | 输出解析得到的源文件事实。不执行转换。 |
 | `xdremux-dev validate` | 验证受支持的 ISO HDR HEIF、双图 JPEG、Apple Portrait HEIF、摄影/纹理风格 HEIF、Live Photo 成员文件或 PVT 目录。不执行转换。 |
 | `xdremux-dev reconstruct-styles` | 在保留 SDR 的前提下使用内嵌 Apple 摄影风格数据重建相对场景 HDR（macOS）。 |
+| `xdremux-dev live-style-bench` | 剥离、拼接或检查实况照片摄影风格资源，用于配对基准与消融实验。 |
 
 ```bash
 xdremux --help
