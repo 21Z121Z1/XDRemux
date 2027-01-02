@@ -162,7 +162,7 @@
       "command": [
         "bash",
         "-c",
-        "set -euo pipefail\n(cd fixtures && if command -v shasum >/dev/null 2>&1; then shasum -a 256 -c SHA256SUMS; else sha256sum -c SHA256SUMS; fi)\ntarget/debug/examples/revision_equivalence --check-only target/debug/xdremux"
+        "set -euo pipefail\n(cd fixtures && if command -v shasum >/dev/null 2>&1; then shasum -a 256 -c SHA256SUMS; else sha256sum -c SHA256SUMS; fi)\ncargo test --locked -p xdremux-cli --example revision_equivalence\ntarget/debug/examples/revision_equivalence --check-only target/debug/xdremux"
       ],
       "timeout_seconds": 1200,
       "log_file": "artifacts/product-integration/real-fixture-corpus.log"

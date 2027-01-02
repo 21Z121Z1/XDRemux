@@ -130,24 +130,50 @@ fn build_test_binaries(
     ];
     if packages.is_empty() {
         if macos_only {
+            // Compile only genuinely macOS-gated test targets plus orientation_roundtrip
+            // (reused immediately by `apple-orientation`) instead of all 40+ portable targets.
             args.extend([
                 "-p".into(),
                 "xdremux-runtime".into(),
+                "--lib".into(),
+                "--test".into(),
+                "apple_adapter".into(),
+                "--test".into(),
+                "apple_portrait_rend".into(),
+                "--test".into(),
+                "cinematic_envelope".into(),
+                "--test".into(),
+                "native_gtc_consumer".into(),
+                "--test".into(),
+                "native_thumbnail_decode".into(),
+                "--test".into(),
+                "system_heif_hdr".into(),
                 "-p".into(),
                 "xdremux-cli".into(),
+                "--test".into(),
+                "dng_styles".into(),
+                "--test".into(),
+                "cinematic_envelope".into(),
                 "-p".into(),
                 "xdremux-codec".into(),
-                "--all-targets".into(),
+                "--test".into(),
+                "orientation_roundtrip".into(),
             ]);
         } else {
-            args.extend(["--workspace".into(), "--all-targets".into()]);
+            // Match `cargo test --workspace` (--lib --bins --tests; examples run in their owning gates).
+            args.extend([
+                "--workspace".into(),
+                "--lib".into(),
+                "--bins".into(),
+                "--tests".into(),
+            ]);
         }
     } else {
         for pkg in packages {
             args.push("-p".into());
             args.push(pkg.clone());
         }
-        args.push("--all-targets".into());
+        args.extend(["--lib".into(), "--bins".into(), "--tests".into()]);
     }
 
     let res = run_command(
@@ -254,9 +280,7 @@ fn is_macos_only_test(bin: &TestBinary, test_name: &str) -> bool {
         return true;
     }
     if bin.package == "xdremux-cli"
-        && (bin.target == "dng_styles"
-            || test_name.contains("macos")
-            || test_name.contains("apple"))
+        && matches!(bin.target.as_str(), "dng_styles" | "cinematic_envelope")
     {
         return true;
     }

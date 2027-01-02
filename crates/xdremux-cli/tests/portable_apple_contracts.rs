@@ -508,11 +508,16 @@ fn live_photo_pair_pvt_batch_resume_provenance_isolation_hdr_look_and_mode_a_tra
     let fixture =
         repo_root().join("fixtures/motion-photo/oppo/coloros16-dualstream-ultrahdr-01.jpg");
 
-    // 1. Plain batch conversion + --resume reuse + plain-vs-styled provenance isolation for pair & pvt.
-    for (fmt, live_output) in [
+    // 1. Plain batch conversion + --resume reuse + plain-vs-styled provenance isolation.
+    // Atomic exclusive `.pvt` directory publication is Linux/macOS-only (matching `live_photo_pvt.rs`).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let formats = [
         ("pair", LivePhotoOutput::Pair),
         ("pvt", LivePhotoOutput::Pvt),
-    ] {
+    ];
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let formats = [("pair", LivePhotoOutput::Pair)];
+    for (fmt, live_output) in formats {
         let out_dir = dir.path().join(format!("batch-{fmt}"));
         fs::create_dir(&out_dir).unwrap();
 
@@ -529,7 +534,8 @@ fn live_photo_pair_pvt_batch_resume_provenance_isolation_hdr_look_and_mode_a_tra
         ]));
         assert!(
             first.status.success(),
-            "{}",
+            "convert ({fmt}) failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&first.stdout),
             String::from_utf8_lossy(&first.stderr)
         );
         let first_json: Value = serde_json::from_slice(&first.stdout).unwrap();
@@ -560,7 +566,8 @@ fn live_photo_pair_pvt_batch_resume_provenance_isolation_hdr_look_and_mode_a_tra
         ]));
         assert!(
             resumed.status.success(),
-            "{}",
+            "resume ({fmt}) failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&resumed.stdout),
             String::from_utf8_lossy(&resumed.stderr)
         );
         let resumed_json: Value = serde_json::from_slice(&resumed.stdout).unwrap();
