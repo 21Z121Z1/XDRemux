@@ -68,7 +68,7 @@ Mode A preserves the original compressed video and audio samples and their prese
 
 v1.5 ships non-destructive Mode A only; experimental Mode B (`bypassed = 0`) primary video re-encoding and the cross-platform portable Live Photo Styles path are deferred to a later release and are not exposed on the public `xdremux convert` CLI. See the [CLI guide](cli.en.md) and verification boundary before relying on interactive editing, save and reopen.
 
-The [headless Photos check](../scripts/apple/check_live_photo_styles.py) exercises the public ColorOS 16 HLG fixture. It always verifies Mode A Live Photo validation and native `--apple-styles` readback, auxiliary Styles track structure and coverage, and bit-identical primary HEVC/AAC streams over the exact 89-frame PTS timeline. On hosts whose private Photos Neutrino stack admits the `SemanticStyle` adjustment, it also checks headless rendering, Tone and Color response, on/off state, and edited export. Hosts or virtualized runners where Apple gates `SemanticStyle` admission (`NUError Code=9 Unsupported adjustment 'SemanticStyle'`) are explicitly reported as `unsupported-on-host` with Photos Tone/Color/save admission left UNVERIFIED there rather than claimed as passed; passing `--require-semantic-candidates` on such a host still fails. The [paired benchmark](../scripts/apple/benchmark_live_photo_styles.py) and `xdremux-dev live-style-bench` support controlled experiments. Interactive editing, save and reopen, display brightness and agreement with an iPhone capture require separate device evidence.
+The [headless Photos check](../scripts/ci/rust/src/apple_checks.rs) (`xdremux-ci apple-styles`, driving [`live_style_headless.m`](../scripts/apple/live_style_headless.m)) exercises the public ColorOS 16 HLG fixture. It always verifies Mode A Live Photo validation and native `--apple-styles` readback, auxiliary Styles track structure and coverage, and bit-identical primary HEVC/AAC streams over the exact 89-frame PTS timeline. On hosts whose private Photos Neutrino stack admits the `SemanticStyle` adjustment, it also checks headless rendering, Tone and Color response, on/off state, and edited export. Hosts or virtualized runners where Apple gates `SemanticStyle` admission (`NUError Code=9 Unsupported adjustment 'SemanticStyle'`) are explicitly reported as `unsupported-on-host` with Photos Tone/Color/save admission left UNVERIFIED there rather than claimed as passed; passing `--require-semantic-candidates` on such a host still fails. The [paired benchmark](../scripts/apple/benchmark_live_photo_styles.py) and `xdremux-dev live-style-bench` support controlled experiments. Interactive editing, save and reopen, display brightness and agreement with an iPhone capture require separate device evidence.
 
 ### Texture Styles from the same switch
 
@@ -97,7 +97,7 @@ After relocation, the writer checks every original item payload. Before atomic p
 On macOS 27, run the fixture check:
 
 ```bash
-python3 scripts/apple/check_texture_styles.py --all-fixtures --output /absolute/path/new-texture-results
+cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- apple-texture --all-fixtures --output /absolute/path/new-texture-results
 ```
 
 This checks real ProXDR conversion, batch conversion, unchanged primary and Gain Map HEVC, and preservation of existing output after failure. Earlier SDR research candidates have user-reported Photos activation. That feedback does not certify every full-resolution HDR product output, effect response, save, or reopen.
@@ -183,7 +183,7 @@ The report records mean luminance, channel means, monotonicity, tone-related pli
 The product consumer regression uses RGB UHDR and monochrome LHDR fixtures. It decodes the encoded thumbnail and checks the HDR Log target and unchanged primary HEVC. Run it on the required Mac host:
 
 ```bash
-bash scripts/apple/check_rust_style_consumer.sh
+cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- apple-styles --release
 ```
 
 When `XDREMUX_STYLES_ACCEPTANCE_DIR` is set, the check retains the actual v15 product HEIC and its native Texture resources. It also retains each fixture's `linear-thumbnail-roundtrip.json` report. These files are diagnostics, not Photos acceptance evidence.
@@ -258,7 +258,7 @@ The source-native profile never falls back to Vision. Missing required depth or 
 The native regression uses two real OPPO Portrait fixtures. ImageIO checks single-file and serial or parallel batch output. The test rejects any attempted Vision operation. It also checks that failed preflight preserves existing output. Run it on the required Mac host:
 
 ```bash
-python3 scripts/apple/check_rust_cli_oppo_portrait.py
+cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- apple-oppo-portrait --release
 ```
 
 ## Live Photo processing responsibilities

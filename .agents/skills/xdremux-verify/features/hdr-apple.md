@@ -31,13 +31,13 @@ For ImageIO readback of the emitted artifact, use the existing product CI step t
 
 ### Styles and Texture
 
-For Styles and HDR thumbnails, run `bash scripts/apple/check_rust_style_consumer.sh`.
+For Styles and HDR thumbnails, run `cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- apple-styles --release`.
 
-For Texture, run `python3 scripts/apple/check_texture_styles.py --all-fixtures --output NEW_EVIDENCE_DIRECTORY` on the required macOS 27 host. This check covers conversion, batch, the app bridge, feature validation, and media preservation. It also injects a failure and checks that an existing output is preserved.
+For Texture, run `cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- apple-texture --release --all-fixtures --output NEW_EVIDENCE_DIRECTORY` on the required macOS 27 host. Portable behavioral invariants (batch, concurrency, atomic non-clobber) run cross-platform in `crates/xdremux-cli/tests/portable_apple_contracts.rs`, while `apple-texture` exercises real `XDTextureNative` SPI inference, statistics, and readback.
 
 ### Portrait
 
-For the affected profile, run `bash scripts/apple/check_rust_cli_apple_portrait.sh` or `python3 scripts/apple/check_rust_cli_oppo_portrait.py`. Do not silently substitute one profile for the other.
+For the affected profile, run `cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- apple-portrait --release` or `cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- apple-oppo-portrait --release`. Do not silently substitute one profile for the other.
 
 ### Cinematic and app behavior
 

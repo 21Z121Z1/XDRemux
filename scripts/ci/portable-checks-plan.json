@@ -1,0 +1,171 @@
+{
+  "schema_version": 1,
+  "scope": "Portable static, policy, CLI smoke, conformance, Motion Photo corpus, and ProXDR corpus checks",
+  "checks": [
+    {
+      "name": "rust-workspace-lock",
+      "kind": "static",
+      "command": [
+        "cargo",
+        "metadata",
+        "--locked",
+        "--no-deps",
+        "--format-version",
+        "1"
+      ],
+      "timeout_seconds": 300
+    },
+    {
+      "name": "rust-workspace-format",
+      "kind": "static",
+      "command": [
+        "bash",
+        "-c",
+        "set -euo pipefail\ncargo fmt --all -- --check\ncargo fmt --manifest-path scripts/ci/rust/Cargo.toml --all -- --check"
+      ],
+      "timeout_seconds": 300
+    },
+    {
+      "name": "xdremux-ci-unit-and-clippy",
+      "kind": "regression",
+      "command": [
+        "bash",
+        "-c",
+        "set -euo pipefail\ncargo test --offline --locked --manifest-path scripts/ci/rust/Cargo.toml\ncargo clippy --offline --locked --manifest-path scripts/ci/rust/Cargo.toml --all-targets -- --deny warnings"
+      ],
+      "timeout_seconds": 300,
+      "log_file": "artifacts/product-integration/xdremux-ci-tests.log"
+    },
+    {
+      "name": "repository-policy-regressions",
+      "kind": "regression",
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "tests.validation.test_repository_layout",
+        "tests.test_product_ownership",
+        "tests.test_public_documentation",
+        "tests.test_categorization_documentation",
+        "tests.test_performance_design",
+        "tests.test_rust_artifact_lifecycle",
+        "tests.test_rust_apple_semantic_policy",
+        "tests.test_apple_device_acceptance",
+        "tests.test_rust_portrait_translation",
+        "tests.validation.test_workflow_configuration",
+        "tests.validation.test_texture_ci_diagnostics",
+        "tests.test_macos_distribution",
+        "tests.test_cross_platform_distribution",
+        "tests.test_fetch_onnxruntime",
+        "tests.test_styles_revision_comparison",
+        "tests.test_live_photo_styles_benchmark"
+      ],
+      "timeout_seconds": 300,
+      "log_file": "artifacts/product-integration/policy-tests.log"
+    },
+    {
+      "name": "rust-workspace-clippy",
+      "kind": "static",
+      "command": [
+        "cargo",
+        "clippy",
+        "--locked",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "--deny",
+        "warnings"
+      ],
+      "timeout_seconds": 1200,
+      "log_file": "artifacts/product-integration/clippy.log"
+    },
+    {
+      "name": "rust-cli-build",
+      "kind": "functional",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "-p",
+        "xdremux-cli",
+        "--bin",
+        "xdremux",
+        "--bin",
+        "xdremux-dev",
+        "--example",
+        "revision_equivalence"
+      ],
+      "timeout_seconds": 1200,
+      "log_file": "artifacts/product-integration/rust-cli-build.log"
+    },
+    {
+      "name": "canonical-rust-cli-entrypoint",
+      "kind": "functional",
+      "depends_on": [
+        "rust-cli-build"
+      ],
+      "command": [
+        "xdremux-ci",
+        "cli-smoke"
+      ],
+      "timeout_seconds": 600,
+      "log_file": "artifacts/product-integration/rust-cli-smoke.log"
+    },
+    {
+      "name": "rust-component-conformance",
+      "kind": "integration",
+      "depends_on": [
+        "rust-cli-build"
+      ],
+      "command": [
+        "xdremux-ci",
+        "conformance"
+      ],
+      "timeout_seconds": 1200,
+      "log_file": "artifacts/product-integration/conformance.log"
+    },
+    {
+      "name": "engine-plan-vectors",
+      "kind": "integration",
+      "depends_on": [
+        "rust-component-conformance"
+      ],
+      "command": [
+        "xdremux-ci",
+        "conformance",
+        "--engine-only"
+      ],
+      "timeout_seconds": 300,
+      "log_file": "artifacts/product-integration/engine-plan-vectors.log"
+    },
+    {
+      "name": "rust-motion-photo-real-fixtures",
+      "kind": "functional",
+      "depends_on": [
+        "rust-cli-build"
+      ],
+      "command": [
+        "xdremux-ci",
+        "motion-fixtures",
+        "--jobs",
+        "auto"
+      ],
+      "timeout_seconds": 1200,
+      "log_file": "artifacts/product-integration/motion-photo-fixtures.log"
+    },
+    {
+      "name": "real-fixture-corpus",
+      "kind": "functional",
+      "depends_on": [
+        "rust-cli-build"
+      ],
+      "command": [
+        "bash",
+        "-c",
+        "set -euo pipefail\n(cd fixtures && if command -v shasum >/dev/null 2>&1; then shasum -a 256 -c SHA256SUMS; else sha256sum -c SHA256SUMS; fi)\ntarget/debug/examples/revision_equivalence --check-only target/debug/xdremux"
+      ],
+      "timeout_seconds": 1200,
+      "log_file": "artifacts/product-integration/real-fixture-corpus.log"
+    }
+  ]
+}

@@ -26,6 +26,7 @@ on:
       - "crates/xdremux-container/**"
       - "crates/xdremux-motion-photo/**"
       - ".github/actions/setup-rust-ci/**"
+      - ".github/actions/setup-native-hevc/**"
       - "scripts/ci/rust/**"
       - ".github/workflows/rust-cli-core.yml"
       - "!**/*.md"
@@ -93,8 +94,6 @@ jobs:
           ${{ (inputs.target == 'ubuntu-latest' && fromJSON('["ubuntu-latest"]')) ||
               (inputs.target == 'windows-latest' && fromJSON('["windows-latest"]')) ||
               fromJSON('["ubuntu-latest", "windows-latest"]') }}
-    # macOS CLI and native consumers run inside ci.yml exact-head on the single
-    # xcode-27 runner; portable-cli covers non-Apple OS portability here.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -115,20 +114,29 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libheif-dev libheif-plugin-x265 libheif-plugin-libde265
 
-      - name: Install libheif + HEVC on macOS
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          brew install libheif
-          echo "PKG_CONFIG_PATH=$(brew --prefix libheif)/lib/pkgconfig" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-rust-ci
+        if: runner.os != 'Windows'
+        with:
+          cache-group: system-hevc-debug
+      - uses: ./.github/actions/setup-rust-ci
+        if: runner.os == 'Windows'
+        with:
+          cache-group: pinned-hevc-debug
+          native-provider: pinned
+          native-manifest: ${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/windows.py', 'scripts/distribution/common.py', 'scripts/distribution/setup-msvc.ps1') }}
 
-      - name: Build the Windows package codec provider for Main10 tests
+      - name: Restore or build sealed Windows pinned HEVC codec provider
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/setup-native-hevc
+        with:
+          platform: windows
+          arch: x86_64
+
+      - name: Configure Windows Cargo link search for sealed HEVC provider
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          . ./scripts/distribution/setup-msvc.ps1
-          python scripts/distribution/windows.py build-native --arch x86_64 --work "$env:RUNNER_TEMP\xdremux-native"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ErrorActionPreference = 'Stop'
           "$env:RUNNER_TEMP\xdremux-native\prefix\bin" >> $env:GITHUB_PATH
           Get-FileHash "$env:RUNNER_TEMP\xdremux-native\prefix\bin\*.dll" | Format-List
           Select-String -Path "$env:RUNNER_TEMP\xdremux-native\build\x265-8\CMakeCache.txt" -Pattern '^LINKED_'
@@ -142,16 +150,6 @@ jobs:
           ) | Set-Content -Path $cargoConfig -Encoding utf8
           New-Item -ItemType Directory -Force .cargo | Out-Null
           Copy-Item $cargoConfig .cargo/config.toml
-      - uses: ./.github/actions/setup-rust-ci
-        if: runner.os != 'Windows'
-        with:
-          cache-group: system-hevc-debug
-      - uses: ./.github/actions/setup-rust-ci
-        if: runner.os == 'Windows'
-        with:
-          cache-group: pinned-hevc-debug
-          native-provider: pinned
-          native-manifest: ${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/windows.py', 'scripts/distribution/common.py', 'scripts/distribution/setup-msvc.ps1') }}
 
       - name: Build canonical Rust CLI and portable inference helper
         run: cargo build --locked -p xdremux-cli -p xdremux-infer
@@ -175,8 +173,8 @@ jobs:
           PY
           cargo test --locked -p xdremux-codec portable::main10::tests
 
-      - name: Test portable Rust CLI and inference semantics
-        run: cargo test --locked -p xdremux-classification -p xdremux-engine -p xdremux-source -p xdremux-infer -p xdremux-runtime -p xdremux-cli
+      - name: Test portable Rust CLI and inference semantics (parallel)
+        run: xdremux-ci test-runner --jobs auto --packages xdremux-classification,xdremux-engine,xdremux-source,xdremux-infer,xdremux-runtime,xdremux-cli
 
       - name: Verify Android-compatible HEIF Exif emission
         if: runner.os == 'Linux'
@@ -190,7 +188,7 @@ jobs:
       (github.event_name != 'workflow_dispatch' ||
       inputs.target == 'all' || inputs.target == 'linux-package')
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     env:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
@@ -204,46 +202,34 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Install build tools and check cross-platform packaging contracts
-        id: native-tools
+      - name: Install patchelf and check cross-platform packaging contracts
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build nasm pkg-config patchelf ccache
-          printf 'image=%s\n' "${ImageVersion:-ubuntu}" >> "$GITHUB_OUTPUT"
+          sudo apt-get install -y patchelf pkg-config
           python3 -m unittest tests.test_cross_platform_distribution -v
-      - name: Restore native compiler objects
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/xdremux-native-ccache
-          key: v1-native-ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-tools.outputs.image }}-${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/linux.py', 'scripts/distribution/common.py') }}
-          restore-keys: v1-native-ccache-${{ runner.os }}-${{ runner.arch }}-
-      - name: Build checksum-pinned native dependencies
-        shell: bash
-        env:
-          CCACHE_DIR: ${{ runner.temp }}/xdremux-native-ccache
-          CCACHE_BASEDIR: ${{ runner.temp }}/xdremux-native
-          CCACHE_COMPILERCHECK: content
-          CCACHE_MAXSIZE: 256M
-          CMAKE_C_COMPILER_LAUNCHER: ccache
-          CMAKE_CXX_COMPILER_LAUNCHER: ccache
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/distribution-artifacts/evidence"
-          python3 scripts/distribution/linux.py build-native --arch x86_64 \
-            --work "$RUNNER_TEMP/xdremux-native" \
-            2>&1 | tee "$RUNNER_TEMP/distribution-artifacts/evidence/native-build.log"
-          ccache --show-stats | tee -a "$RUNNER_TEMP/distribution-artifacts/evidence/native-build.log"
       - uses: ./.github/actions/setup-rust-ci
         with:
           cache-group: pinned-hevc-release
           native-provider: pinned
           native-manifest: ${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/linux.py', 'scripts/distribution/common.py') }}
+      - name: Restore or build sealed Linux pinned HEVC dependencies
+        uses: ./.github/actions/setup-native-hevc
+        with:
+          platform: linux
+          arch: x86_64
+          evidence-log: ${{ runner.temp }}/distribution-artifacts/evidence/native-build.log
+      - name: Restore cached ONNX Runtime 1.23.2 (SHA-256 verified)
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/ort-runtime
+          key: v1-ort-linux-x64-${{ hashFiles('scripts/distribution/fetch_onnxruntime.py') }}
       - name: Build and archive the current Linux x86_64 Rust CLI package
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/distribution-artifacts/evidence"
           export PKG_CONFIG_PATH="$RUNNER_TEMP/xdremux-native/prefix/lib/pkgconfig"
           export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
           cargo build --locked --release --target x86_64-unknown-linux-gnu -p xdremux-cli -p xdremux-infer
@@ -286,7 +272,7 @@ jobs:
       (github.event_name != 'workflow_dispatch' ||
       inputs.target == 'all' || inputs.target == 'windows-package')
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
@@ -302,24 +288,27 @@ jobs:
           python-version: "3.12"
       - name: Check cross-platform packaging contracts
         run: python -m unittest tests.test_cross_platform_distribution -v
-      - name: Build checksum-pinned native dependencies with MSVC
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          . ./scripts/distribution/setup-msvc.ps1
-          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\distribution-artifacts\evidence" | Out-Null
-          python scripts/distribution/windows.py build-native --arch x86_64 `
-            --work "$env:RUNNER_TEMP\xdremux-native" 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\distribution-artifacts\evidence\native-build.log"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: ./.github/actions/setup-rust-ci
         with:
           cache-group: pinned-hevc-release
           native-provider: pinned
           native-manifest: ${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/windows.py', 'scripts/distribution/common.py') }}
+      - name: Restore or build sealed Windows pinned HEVC dependencies
+        uses: ./.github/actions/setup-native-hevc
+        with:
+          platform: windows
+          arch: x86_64
+          evidence-log: ${{ runner.temp }}/distribution-artifacts/evidence/native-build.log
+      - name: Restore cached ONNX Runtime 1.23.2 (SHA-256 verified)
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/ort-runtime
+          key: v1-ort-windows-x64-${{ hashFiles('scripts/distribution/fetch_onnxruntime.py') }}
       - name: Build and archive the current Windows x86_64 Rust CLI package
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\distribution-artifacts\evidence" | Out-Null
           $nativeLib = ("$env:RUNNER_TEMP\xdremux-native\prefix\lib") -replace '\\', '/'
           $cargoConfig = "$env:RUNNER_TEMP\heif-links.toml"
           @(
@@ -370,17 +359,17 @@ jobs:
   macos-package:
     name: macos-package (arm64)
     needs: platforms
-    # macOS packaging is owned by release.yml on release and by explicit manual replay;
-    # never contend for the single xcode-27 runner alongside ci.yml exact-head.
     if: >-
       needs.platforms.outputs.portable != 'false' &&
       github.event_name == 'workflow_dispatch' &&
       (inputs.target == 'all' || inputs.target == 'macos-package')
     runs-on: xcode-27
-    timeout-minutes: 120
+    timeout-minutes: 90
     env:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
       MACOSX_DEPLOYMENT_TARGET: "27.0"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -392,45 +381,42 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Install build tools and check portable packaging contracts
-        id: native-tools
+      - name: Check portable macOS packaging contracts
+        id: macos-env
         shell: bash
-        run: |
-          brew install cmake ninja nasm pkgconf ccache
-          printf 'image=%s\n' "$ImageVersion" >> "$GITHUB_OUTPUT"
-          python3 -m unittest tests.test_macos_distribution -v
-      - name: Restore native compiler objects
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/xdremux-native-ccache
-          key: v1-native-ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-tools.outputs.image }}-${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/build_native.py', 'scripts/distribution/common.py') }}
-          # ccache checks compiler content, compilation arguments and headers.
-          restore-keys: v1-native-ccache-${{ runner.os }}-${{ runner.arch }}-
-      - name: Build checksum-pinned native dependencies
-        shell: bash
-        env:
-          CCACHE_DIR: ${{ runner.temp }}/xdremux-native-ccache
-          CCACHE_BASEDIR: ${{ runner.temp }}/xdremux-native
-          CCACHE_COMPILERCHECK: content
-          CCACHE_MAXSIZE: 256M
-          CMAKE_C_COMPILER_LAUNCHER: ccache
-          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/distribution-artifacts/evidence"
-          python3 scripts/distribution/build_native.py --arch arm64 \
-            --work "$RUNNER_TEMP/xdremux-native" \
-            2>&1 | tee "$RUNNER_TEMP/distribution-artifacts/evidence/native-build.log"
-          ccache --show-stats | tee -a "$RUNNER_TEMP/distribution-artifacts/evidence/native-build.log"
+          brew install pkgconf
+          xcode_id="$(xcodebuild -version | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '_')"
+          printf 'xcode=%s\n' "$xcode_id" >> "$GITHUB_OUTPUT"
+          python3 -m unittest tests.test_macos_distribution -v
       - uses: ./.github/actions/setup-rust-ci
         with:
           cache-group: pinned-hevc-release
           native-provider: pinned
           native-manifest: ${{ hashFiles('scripts/distribution/native-dependencies.json', 'scripts/distribution/build_native.py', 'scripts/distribution/common.py') }}
+      - name: Restore or build sealed macOS pinned HEVC dependencies
+        uses: ./.github/actions/setup-native-hevc
+        with:
+          platform: macos
+          arch: arm64
+          evidence-log: ${{ runner.temp }}/distribution-artifacts/evidence/native-build.log
+      - name: Cache Swift adapter build tree
+        uses: actions/cache@v6
+        with:
+          path: .build
+          key: v1-swift-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.macos-env.outputs.xcode }}-${{ hashFiles('Package.swift', 'Sources/**') }}
+          restore-keys: v1-swift-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.macos-env.outputs.xcode }}-
+      - name: Restore cached ONNX Runtime 1.23.2 (SHA-256 verified)
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/ort-runtime
+          key: v1-ort-macos-arm64-${{ hashFiles('scripts/distribution/fetch_onnxruntime.py') }}
       - name: Build and archive the current Rust CLI and complete Apple adapter
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/distribution-artifacts/evidence"
           export PKG_CONFIG_PATH="$RUNNER_TEMP/xdremux-native/prefix/lib/pkgconfig"
           export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
           export RUSTFLAGS='-C link-arg=-Wl,-headerpad_max_install_names'

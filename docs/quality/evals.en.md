@@ -18,13 +18,15 @@ The corpus covers several JPEG and HEIC/HEIF layouts. Read the workflow and test
 - Publication does not silently reuse a pair whose source provenance is unknown.
 - Applicable macOS checks load generated pairs through the tested Apple framework interface.
 
-## Select an existing script
+## Select an existing check
 
-Portable validation scripts are in `scripts/validation/`.
+Portable checks run through the zero-dependency Rust CI runner (`cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- <subcommand>`) and the remaining CLI harnesses in `scripts/validation/`.
 
-| Script | Purpose |
+| Command or script | Purpose |
 | --- | --- |
-| `scripts/validation/check_rust_motion_photo_real_fixtures.sh` | Convert every versioned Motion Photo through the Rust CLI and validate both output members. |
+| `xdremux-ci motion-fixtures --jobs auto` | Convert every versioned Motion Photo through the Rust CLI in parallel and validate both output members. |
+| `xdremux-ci cli-smoke` | Run the canonical CLI smoke, JSON receipt, and categorization journey. |
+| `xdremux-ci conformance` | Run all component conformance and engine plan-vector suites against a shared build. |
 | `scripts/validation/verify_error_messages.sh` | Check selected help and error behavior through the real CLI. |
 | `scripts/validation/verify_batch_categorize_idempotence.sh` | Check repeated batch conversion with categorized output. |
 | `scripts/validation/verify_validate_only_harness.sh` | Check validation-only behavior. |

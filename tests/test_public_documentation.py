@@ -150,11 +150,12 @@ class PublicDocumentationTests(unittest.TestCase):
             self.assertNotIn("Real samples are not in the repository", text)
 
     def test_public_documentation_is_wired_into_completion_gate(self) -> None:
-        for name in ("product", "documentation"):
+        for name in ("portable-checks", "product", "documentation"):
             plan = (ROOT / "scripts" / "ci" / (name + "-plan.json")).read_text(encoding="utf-8")
             self.assertIn("tests.test_public_documentation", plan)
-        self.assertIn('scripts/ci/$PLAN-plan.json',
-                      (ROOT / ".github/workflows/ci.yml").read_text())
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn('scripts/ci/$PLAN-plan.json', ci)
+        self.assertIn('scripts/ci/portable-checks-plan.json', ci)
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,13 +18,15 @@
 - 输出发布不会静默复用来源未知的文件对。
 - 适用的 macOS 检查通过被测 Apple 框架接口加载生成的文件对。
 
-## 选择现有脚本
+## 选择现有检查
 
-可移植验证脚本位于 `scripts/validation/`。
+可移植检查通过零依赖 Rust CI 工具（`cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- <subcommand>`）及 `scripts/validation/` 中保留的独立 CLI 验收脚本运行。
 
-| 脚本 | 用途 |
+| 命令或脚本 | 用途 |
 | --- | --- |
-| `scripts/validation/check_rust_motion_photo_real_fixtures.sh` | 通过 Rust CLI 转换全部版本化 Motion Photo，并验证两个输出成员。 |
+| `xdremux-ci motion-fixtures --jobs auto` | 并行通过 Rust CLI 转换全部版本化 Motion Photo，并验证两个输出成员。 |
+| `xdremux-ci cli-smoke` | 运行标准 CLI 冒烟、JSON 回执与分类路径检查。 |
+| `xdremux-ci conformance` | 复用单次构建运行全部组件一致性与引擎计划向量检查。 |
 | `scripts/validation/verify_error_messages.sh` | 通过实际 CLI 检查部分帮助和错误行为。 |
 | `scripts/validation/verify_batch_categorize_idempotence.sh` | 检查重复执行带分类输出的批量转换。 |
 | `scripts/validation/verify_validate_only_harness.sh` | 检查仅验证模式的行为。 |

@@ -24,15 +24,97 @@ import subprocess
 import tempfile
 from typing import Any
 
-from scripts.apple.check_live_photo_styles import (
-    compile_probe,
-    compressed_packets,
-    dev_cli_for,
-    main_track,
-    probe_movie,
-    pts as track_pts,
-    run as run_cmd,
-)
+def run_cmd(*args, env=None, timeout=180):
+    try:
+        process = subprocess.run(
+            args, text=True, capture_output=True, env=env, timeout=timeout
+        )
+    except subprocess.TimeoutExpired as error:
+        stderr = error.stderr or ""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(errors="replace")
+        raise RuntimeError(f"{error}\n{stderr[-16000:]}") from None
+    if process.returncode:
+        raise RuntimeError(
+            f"{Path(args[0]).name} returned {process.returncode}\n{process.stderr}"
+        )
+    return process.stdout
+
+
+def probe_movie(ffprobe, path, *options):
+    return json.loads(
+        run_cmd(
+            ffprobe,
+            "-v",
+            "error",
+            *options,
+            "-show_packets",
+            "-show_streams",
+            "-show_entries",
+            "stream=index,codec_name,codec_type,codec_tag_string,profile,color_transfer,color_primaries,time_base"
+            ":packet=stream_index,pts,dts,duration,data_hash",
+            "-show_data_hash",
+            "sha256",
+            "-of",
+            "json",
+            path,
+        )
+    )
+
+
+def _track_packets(movie, track):
+    index = track["index"]
+    return [packet for packet in movie["packets"] if packet["stream_index"] == index]
+
+
+def track_pts(movie, track):
+    scale = Fraction(track["time_base"])
+    return sorted(packet["pts"] * scale for packet in _track_packets(movie, track))
+
+
+def compressed_packets(movie, track):
+    scale = Fraction(track["time_base"])
+    return [
+        (p["pts"] * scale, p["dts"] * scale, p["duration"] * scale, p["data_hash"])
+        for p in _track_packets(movie, track)
+    ]
+
+
+def main_track(movie, kind):
+    return next(track for track in movie["streams"] if track["codec_type"] == kind)
+
+
+def compile_probe(temp):
+    probe = temp / "live-style-headless"
+    run_cmd(
+        "xcrun",
+        "clang",
+        "-O2",
+        "-fobjc-arc",
+        "-Wno-deprecated-declarations",
+        Path(__file__).with_name("live_style_headless.m"),
+        "-o",
+        probe,
+        "-lz",
+        "-framework",
+        "Foundation",
+        "-framework",
+        "AVFoundation",
+        "-framework",
+        "CoreGraphics",
+        "-framework",
+        "CoreMedia",
+        "-framework",
+        "CoreVideo",
+        "-framework",
+        "ImageIO",
+    )
+    return probe
+
+
+def dev_cli_for(cli):
+    candidate = Path(cli).with_name("xdremux-dev")
+    return candidate if candidate.is_file() else Path(cli)
 
 # Stage-1 research targets (from roadmap Section 6; experimental baseline, not Apple spec).
 STAGE1_TARGETS = {

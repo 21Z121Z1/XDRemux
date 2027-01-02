@@ -6,12 +6,16 @@ version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-only"
 publish = false
-default-run = "select-checks"
+default-run = "xdremux-ci"
+
+[[bin]]
+name = "xdremux-ci"
+path = "src/main.rs"
 
 [[bin]]
 name = "select-checks"
-path = "src/select_checks.rs"
+path = "src/bin/select_checks.rs"
 
 [[bin]]
 name = "cache-environment"
-path = "src/cache_environment.rs"
+path = "src/bin/cache_environment.rs"

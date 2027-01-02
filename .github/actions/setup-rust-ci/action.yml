@@ -1,5 +1,5 @@
 name: Set up Rust CI build cache
-description: Reuse compatible Cargo dependencies across workflows
+description: Reuse compatible Cargo dependencies and build xdremux-ci across workflows
 inputs:
   cache-group:
     description: Shared build profile and dependency provider
@@ -24,18 +24,27 @@ runs:
         toolchain: stable
         components: ${{ inputs.components }}
         cache: false
-    # Optimize the per-pixel loops in dev and test builds. Keep overflow and
-    # debug assertions active. Release packaging and benchmarks use their own profiles.
+    # Optimize per-pixel media loops in dev/test builds while keeping overflow
+    # and debug assertions active. Release packaging and benchmarks keep their
+    # own profiles.
     - name: Configure checked CI builds
       if: endsWith(inputs.cache-group, '-debug')
       shell: bash
       run: |
         {
-          echo "CARGO_PROFILE_DEV_OPT_LEVEL=1"
+          echo "CARGO_PROFILE_DEV_OPT_LEVEL=2"
           echo "CARGO_PROFILE_DEV_DEBUG=0"
           echo "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=true"
           echo "CARGO_PROFILE_DEV_OVERFLOW_CHECKS=true"
         } >> "$GITHUB_ENV"
+    - name: Build unified zero-dependency xdremux-ci runner
+      shell: bash
+      run: |
+        set -euo pipefail
+        CARGO_PROFILE_DEV_OPT_LEVEL=2 CARGO_PROFILE_DEV_DEBUG=0 \
+          CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" \
+          cargo build --quiet --offline --locked --manifest-path scripts/ci/rust/Cargo.toml
+        echo "$RUNNER_TEMP/xdremux-ci/debug" >> "$GITHUB_PATH"
     - name: Fingerprint the native provider
       id: native
       shell: bash
@@ -43,8 +52,7 @@ runs:
         PROVIDER: ${{ inputs.native-provider }}
         XDREMUX_NATIVE_MANIFEST: ${{ inputs.native-manifest }}
       run: |
-        if version=$(CARGO_TARGET_DIR="$RUNNER_TEMP/xdremux-ci" cargo run --quiet --offline --locked \
-          --manifest-path scripts/ci/rust/Cargo.toml --bin cache-environment -- "$PROVIDER"); then
+        if version=$("$RUNNER_TEMP/xdremux-ci/debug/xdremux-ci" cache-environment "$PROVIDER"); then
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
         else
           echo "::warning::Native provider fingerprint unavailable. Building without a shared Cargo cache."

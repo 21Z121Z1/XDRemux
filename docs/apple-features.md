@@ -68,7 +68,7 @@ Mode A 保留原始压缩视频和音频样本及其展示时间。它按视频�
 
 v1.5 仅发布非破坏性 Mode A；主动重编码主视频的实验性 Mode B（`bypassed = 0`）与跨平台 portable 实况照片路径延期到后续版本，不进入 v1.5 公开 `xdremux convert` 参数面。交互式编辑、保存与重新打开的验收前请先阅读 [CLI 指南](cli.md) 与验证边界。
 
-仓库的[无头「照片」检查](../scripts/apple/check_live_photo_styles.py)使用公开的 ColorOS 16 HLG 样本，无条件验证 Mode A Live Photo 结构校验、原生 `--apple-styles` 回读、辅助 Styles 轨道结构与覆盖范围，以及 89 帧精确 PTS 时间线上主 HEVC 视频与 AAC 音频压缩包字节完全一致。在私有「照片」Neutrino 栈接受 `SemanticStyle` adjustment 的宿主上，还会进一步检查无头原生渲染、Tone 和 Color 响应、开关状态与编辑导出。对于 Apple 按 OS/硬件门控拒绝 `SemanticStyle` 准入的环境（返回 `NUError Code=9 Unsupported adjustment 'SemanticStyle'`，例如 `VirtualMac2,1` macOS 27.0.1 跑手），明确记为 `unsupported-on-host`，该宿主上的 Photos Tone/Color 与保存后预览准入保持未验证（UNVERIFIED）而不计为通过；若显式传入 `--require-semantic-candidates` 则仍然判失败。[配对基准](../scripts/apple/benchmark_live_photo_styles.py)与 `xdremux-dev live-style-bench` 用于对照实验。交互式编辑、保存后重新打开、显示亮度以及与 iPhone 原片的一致性仍需单独在设备上验证。
+仓库的[无头「照片」检查](../scripts/ci/rust/src/apple_checks.rs)（`xdremux-ci apple-styles`，驱动 [`live_style_headless.m`](../scripts/apple/live_style_headless.m)）使用公开的 ColorOS 16 HLG 样本，无条件验证 Mode A Live Photo 结构校验、原生 `--apple-styles` 回读、辅助 Styles 轨道结构与覆盖范围，以及 89 帧精确 PTS 时间线上主 HEVC 视频与 AAC 音频压缩包字节完全一致。在私有「照片」Neutrino 栈接受 `SemanticStyle` adjustment 的宿主上，还会进一步检查无头原生渲染、Tone 和 Color 响应、开关状态与编辑导出。对于 Apple 按 OS/硬件门控拒绝 `SemanticStyle` 准入的环境（返回 `NUError Code=9 Unsupported adjustment 'SemanticStyle'`，例如 `VirtualMac2,1` macOS 27.0.1 跑手），明确记为 `unsupported-on-host`，该宿主上的 Photos Tone/Color 与保存后预览准入保持未验证（UNVERIFIED）而不计为通过；若显式传入 `--require-semantic-candidates` 则仍然判失败。[配对基准](../scripts/apple/benchmark_live_photo_styles.py)与 `xdremux-dev live-style-bench` 用于对照实验。交互式编辑、保存后重新打开、显示亮度以及与 iPhone 原片的一致性仍需单独在设备上验证。
 
 ### 同一开关生成纹理风格
 
@@ -97,7 +97,7 @@ Rust HEIF 写入器添加版本 3 的 Texture plist、单独编码的蒙版和�
 在 macOS 27 上运行样本检查：
 
 ```bash
-python3 scripts/apple/check_texture_styles.py --all-fixtures --output /absolute/path/new-texture-results
+cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- apple-texture --all-fixtures --output /absolute/path/new-texture-results
 ```
 
 检查覆盖真实 ProXDR 转换、批处理、主图与 Gain Map HEVC 保持不变，以及失败时保留已有输出。此前的 SDR 研究候选有用户报告 Photos 激活成功。这不能证明每份完整分辨率 HDR 产品输出、效果响应、保存和重新打开均已通过。
@@ -183,7 +183,7 @@ Apple 样本为 `Apple_Native_Samples/IMG_0032.HEIC`、`IMG_0033.HEIC`，以及 
 产品消费端回归采用 RGB UHDR 和单色 LHDR 样本，解码已编码的缩略图，检查 HDR Log 目标及主图 HEVC 是否保持不变。在符合要求的 Mac 上运行：
 
 ```bash
-bash scripts/apple/check_rust_style_consumer.sh
+cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- apple-styles --release
 ```
 
 设置 `XDREMUX_STYLES_ACCEPTANCE_DIR` 时，检查保留真实的 v15 产品 HEIC、原生纹理资源和各样本的 `linear-thumbnail-roundtrip.json` 报告。这些是诊断文件，不是 Photos 验收证据。
@@ -258,7 +258,7 @@ Rust 负责源数据预检、OPPO 数据块解析、焦点与方向策略、容�
 原生回归采用两张真实 OPPO 人像样本。ImageIO 检查单文件转换及串行、并行批处理输出，测试会拒绝任何 Vision 操作。测试还检查预检失败后已有输出是否保持完整。在符合要求的 Mac 上运行：
 
 ```bash
-python3 scripts/apple/check_rust_cli_oppo_portrait.py
+cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- apple-oppo-portrait --release
 ```
 
 ## 实况照片处理分工

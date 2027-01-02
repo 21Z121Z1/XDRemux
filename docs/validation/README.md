@@ -18,7 +18,7 @@
 
 ## 准备并运行完成门禁
 
-提交目标修改后，使用 [`scripts/ci/agent_completion_gate.py`](../../scripts/ci/agent_completion_gate.py)。已跟踪文件的工作树必须干净。计划中声明的每项检查都必须通过。
+提交目标修改后，使用零依赖的统一 Rust CI 工具 [`xdremux-ci`](../../scripts/ci/rust/Cargo.toml)。已跟踪文件的工作树必须干净。计划中声明的每项检查都必须通过。
 
 1. 根据修改的行为选择检查。
 2. 编写验证计划，以参数数组表示每条命令。
@@ -51,11 +51,11 @@
 本例将计划保存为 `/tmp/xdremux-agent-verification.json`。在仓库根目录运行：
 
 ```bash
-python3 scripts/ci/agent_completion_gate.py run \
+cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- gate run \
   --base origin/main \
   --plan /tmp/xdremux-agent-verification.json
 
-python3 scripts/ci/agent_completion_gate.py verify \
+cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- gate verify \
   .codex/verification-receipts/$(git rev-parse HEAD).json
 ```
 

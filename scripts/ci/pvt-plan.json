@@ -19,6 +19,9 @@
     {
       "name": "pvt-portable-replays",
       "kind": "regression",
+      "depends_on": [
+        "pvt-boot-observer"
+      ],
       "command": [
         "python3",
         "-m",
@@ -45,8 +48,7 @@
         "unittest",
         "tests.test_public_documentation",
         "tests.validation.test_repository_layout",
-        "tests.validation.test_workflow_configuration",
-        "tests.validation.test_ci_selection"
+        "tests.validation.test_workflow_configuration"
       ],
       "timeout_seconds": 300
     }

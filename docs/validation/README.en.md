@@ -18,7 +18,7 @@ A higher-level test can include lower-level checks. It does not extend the scope
 
 ## Prepare and run the completion gate
 
-Use [`scripts/ci/agent_completion_gate.py`](../../scripts/ci/agent_completion_gate.py) after committing the intended change. The tracked worktree must be clean. Every check declared in the plan is mandatory.
+Use the unified zero-dependency Rust CI tool [`xdremux-ci`](../../scripts/ci/rust/Cargo.toml) after committing the intended change. The tracked worktree must be clean. Every check declared in the plan is mandatory.
 
 1. Select checks for the behavior that changed.
 2. Write a plan with an argument array for each command.
@@ -51,11 +51,11 @@ A documentation plan can use the existing policy and link checks:
 Save the plan as `/tmp/xdremux-agent-verification.json` for this example. Run these commands from the repository root:
 
 ```bash
-python3 scripts/ci/agent_completion_gate.py run \
+cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- gate run \
   --base origin/main \
   --plan /tmp/xdremux-agent-verification.json
 
-python3 scripts/ci/agent_completion_gate.py verify \
+cargo run --offline --locked --manifest-path scripts/ci/rust/Cargo.toml -- gate verify \
   .codex/verification-receipts/$(git rev-parse HEAD).json
 ```
 

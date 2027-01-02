@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "scope": "Portable Rust workspace unit, integration, and doc tests (shard 1/3)",
+  "checks": [
+    {
+      "name": "rust-workspace-tests-shard-1",
+      "kind": "regression",
+      "command": [
+        "xdremux-ci",
+        "test-runner",
+        "--shard",
+        "1/3",
+        "--jobs",
+        "auto",
+        "--include-doctests",
+        "--log",
+        "artifacts/product-integration/rust-tests-shard-1.log"
+      ],
+      "timeout_seconds": 1800
+    }
+  ]
+}
