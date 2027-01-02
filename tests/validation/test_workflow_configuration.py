@@ -357,9 +357,11 @@ class WorkflowConfigurationTests(unittest.TestCase):
         self.assertNotIn("vcpkg.exe", portable)
         self.assertIn("scripts/distribution/smoke_macos.py", workflow)
         self.assertNotIn("cache-hit", workflow)
-        # Sealed exact-key native prefix cache: no fuzzy restore-keys, fail-closed verify on hit.
+        # Sealed exact-key native prefix cache: no fuzzy restore-keys, no ImageVersion churn, fail-closed verify on hit.
         self.assertIn("uses: actions/cache@v6", native_action)
         self.assertIsNone(re.search(r"(?m)^\s*restore-keys:", native_action))
+        self.assertNotIn("ImageVersion", native_action)
+        self.assertIn("ImageOS", native_action)
         self.assertIn("xdremux-ci native-cache verify", native_action)
         self.assertIn("xdremux-ci native-cache seal", native_action)
         self.assertIn("scripts/distribution/linux.py build-native", native_action)

@@ -26,7 +26,15 @@ runs:
       run: |
         set -euo pipefail
         work="${WORK_INPUT:-$RUNNER_TEMP/xdremux-native}"
-        image="${ImageVersion:-default}"
+        # Bind to the OS/ABI family (ImageOS, e.g. ubuntu24 / win25) rather than
+        # weekly runner-image patch rollouts that otherwise cause spurious misses
+        # across identical runner pools. On macOS, bind to OS + Xcode version.
+        if [[ "$PLATFORM" == "macos" ]]; then
+          xcode_id="$(xcodebuild -version 2>/dev/null | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '_')"
+          image="${ImageOS:-macos}-${xcode_id:-default}"
+        else
+          image="${ImageOS:-default}"
+        fi
         echo "work=$work" >> "$GITHUB_OUTPUT"
         echo "image=$image" >> "$GITHUB_OUTPUT"
 
